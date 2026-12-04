@@ -1,0 +1,15 @@
+[package]
+name = "zldsp-fft"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Safe, no_std Rust port of ZL-Audio/zldsp_fft using fearless_simd"
+
+[features]
+default = ["std"]
+std = ["fearless_simd/std"]
+
+[dependencies]
+fearless_simd = { version = "1.3", default-features = false, features = ["libm"] }
+
+[dev-dependencies]
