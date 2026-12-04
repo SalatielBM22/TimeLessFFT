@@ -1,0 +1,7 @@
+zldsp-fft
+
+This crate is a Rust translation of zldsp::fft by ZL Audio
+(https://github.com/ZL-Audio/zldsp_fft), licensed under the Apache License,
+Version 2.0. It is a derivative work: the C++ sources were rewritten in safe
+Rust on top of fearless_simd, so every source file here is a modified version
+of the original. See LICENSE for the license text.

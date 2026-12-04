@@ -49,4 +49,4 @@ Measured on Android ARM64 (Motorola Edge 40 Neo, Termux, `rustc 1.100.1`, `fearl
 
 ## License
 
-Apache-2.0 (matching upstream `ZL-Audio/zldsp_fft`).
+Apache-2.0, matching upstream `ZL-Audio/zldsp_fft`. See [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE).
