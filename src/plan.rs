@@ -1,0 +1,286 @@
+//! Plan initialization, stage scheduling, and workspace sizing.
+//! Direct port of `zldsp_fft_common_init.hpp` and `zldsp_fft_common_system.hpp`.
+
+use alloc::vec;
+use alloc::vec::Vec;
+
+use crate::twiddle::{generate_dense_radix4_w, generate_order_4_5_w};
+use crate::types::Float;
+
+pub(crate) const K_HYBRID_TRANSPOSE_TILE_ROWS: usize = 64;
+const DEFAULT_L1D_CACHE_BYTES: usize = 32_768;
+const CACHE_LINE_BYTES: usize = 64;
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum StageType {
+    Radix8FirstPass,
+    Radix4FirstPass,
+    Radix4Width4,
+    Radix4,
+    Radix4LastPass,
+}
+
+#[derive(Copy, Clone, Debug, Default)]
+pub(crate) struct MacroTwiddleStage {
+    pub w_stride: usize,
+}
+
+/// Padded workspace stride for one CFFT component (in scalar elements).
+#[inline(always)]
+pub(crate) fn get_cfft_stride<F: Float>(cfft_size: usize) -> usize {
+    cfft_size + (64 / F::BYTE_SIZE) + 16
+}
+
+/// Padding for each terminal-transpose row (in scalar elements).
+#[inline(always)]
+pub(crate) fn get_transpose_padding<F: Float>() -> usize {
+    64 / (2 * F::BYTE_SIZE)
+}
+
+/// Cache-line color padding (in scalar elements).
+#[inline(always)]
+pub(crate) fn get_cache_color_padding<F: Float>() -> usize {
+    CACHE_LINE_BYTES / F::BYTE_SIZE
+}
+
+/// `(max_l1_order, hybrid_switch_order)` matching `zldsp_fft_common_system.hpp`.
+#[inline(always)]
+pub(crate) fn get_hybrid_order_thresholds<F: Float>() -> (usize, usize) {
+    let max_l1_elements = DEFAULT_L1D_CACHE_BYTES / (8 * F::BYTE_SIZE);
+    let max_l1_order = if max_l1_elements == 0 {
+        0
+    } else {
+        (usize::BITS - max_l1_elements.leading_zeros() - 1) as usize
+    };
+    (max_l1_order, max_l1_order + 4)
+}
+
+pub(crate) struct CfftState<F: Float> {
+    pub cfft_size: usize,
+    pub cfft_order: usize,
+    pub workspace: Vec<F>,
+
+    pub micro_order: usize,
+    pub micro_stages: Vec<StageType>,
+    pub micro_w: Vec<F>,
+    pub micro_w_strides: Vec<usize>,
+    pub micro_stride: usize,
+
+    pub num_macro_stages: usize,
+    pub macro_w: Vec<F>,
+    pub macro_stages: Vec<MacroTwiddleStage>,
+    pub macro_stride: usize,
+
+    pub num_micro_ffts: usize,
+    pub transpose_tile_stride: usize,
+    pub radix4_digit_reversal: Vec<usize>,
+}
+
+fn generate_stockham_w<F: Float>(stages: &[StageType]) -> (Vec<F>, Vec<usize>) {
+    let lanes = F::LANES;
+    let width4_size = 4usize.max(lanes);
+    let mut w_strides = vec![0usize; stages.len()];
+
+    let mut width = if stages[0] == StageType::Radix4FirstPass {
+        4
+    } else {
+        8
+    };
+    for i in 1..stages.len() {
+        match stages[i] {
+            StageType::Radix4Width4 => {
+                w_strides[i] = 6 * width4_size;
+                width <<= 2;
+            }
+            StageType::Radix4 | StageType::Radix4LastPass => {
+                let num_blocks = 1usize.max(width / lanes);
+                w_strides[i] = num_blocks * 6 * lanes;
+                width <<= 2;
+            }
+            _ => {}
+        }
+    }
+
+    let w_size: usize = w_strides.iter().sum();
+    let mut w = vec![F::ZERO; w_size];
+
+    let mut offset = 0usize;
+    let mut width = if stages[0] == StageType::Radix4FirstPass {
+        4
+    } else {
+        8
+    };
+    for i in 1..stages.len() {
+        match stages[i] {
+            StageType::Radix4Width4 => {
+                generate_dense_radix4_w::<F>(
+                    width,
+                    width4_size,
+                    &mut w[offset..offset + w_strides[i]],
+                );
+                offset += w_strides[i];
+                width <<= 2;
+            }
+            StageType::Radix4 | StageType::Radix4LastPass => {
+                generate_dense_radix4_w::<F>(width, lanes, &mut w[offset..offset + w_strides[i]]);
+                offset += w_strides[i];
+                width <<= 2;
+            }
+            _ => {}
+        }
+    }
+
+    (w, w_strides)
+}
+
+fn init_stockham_cfft_state<F: Float>(order: usize) -> (Vec<StageType>, Vec<F>, Vec<usize>, usize) {
+    if order < 4 {
+        (Vec::new(), Vec::new(), Vec::new(), 0)
+    } else if order < 6 {
+        let w = generate_order_4_5_w::<F>(order);
+        (Vec::new(), w, Vec::new(), 0)
+    } else {
+        let mut stages = Vec::new();
+        if (order & 1) != 0 {
+            stages.push(StageType::Radix8FirstPass);
+            let mut i = 3;
+            while i < order - 2 {
+                stages.push(StageType::Radix4);
+                i += 2;
+            }
+        } else {
+            stages.push(StageType::Radix4FirstPass);
+            stages.push(StageType::Radix4Width4);
+            let mut i = 4;
+            while i < order - 2 {
+                stages.push(StageType::Radix4);
+                i += 2;
+            }
+        }
+        stages.push(StageType::Radix4LastPass);
+
+        let (w, w_strides) = generate_stockham_w::<F>(&stages);
+        let stride = get_cfft_stride::<F>(1usize << order);
+        (stages, w, w_strides, stride)
+    }
+}
+
+fn init_cooley_tukey_cfft_state<F: Float>(
+    order: usize,
+    num_stages: usize,
+) -> (Vec<F>, Vec<MacroTwiddleStage>, usize) {
+    let lanes = F::LANES;
+    let n = 1usize << order;
+    let mut stages = vec![MacroTwiddleStage::default(); num_stages];
+
+    for (i, stage) in stages.iter_mut().enumerate() {
+        let sub_n = n >> (2 * i);
+        let width = sub_n >> 2;
+        let num_blocks = 1usize.max(width / lanes);
+        stage.w_stride = num_blocks * 6 * lanes;
+    }
+
+    let w_size: usize = stages.iter().map(|s| s.w_stride).sum();
+    let mut w = vec![F::ZERO; w_size];
+
+    let mut offset = 0usize;
+    for (i, stage) in stages.iter().enumerate() {
+        let sub_n = n >> (2 * i);
+        let width = sub_n >> 2;
+        generate_dense_radix4_w::<F>(width, lanes, &mut w[offset..offset + stage.w_stride]);
+        offset += stage.w_stride;
+    }
+
+    (w, stages, get_cfft_stride::<F>(n))
+}
+
+fn init_radix4_digit_reversal(num_micro_ffts: usize, num_macro_stages: usize) -> Vec<usize> {
+    let mut table = vec![0usize; num_micro_ffts];
+    for (i, slot) in table.iter_mut().enumerate() {
+        let mut reversed = 0usize;
+        let mut idx = i;
+        for _ in 0..num_macro_stages {
+            let digit = idx & 3;
+            idx >>= 2;
+            reversed = (reversed << 2) | digit;
+        }
+        *slot = reversed;
+    }
+    table
+}
+
+impl<F: Float> CfftState<F> {
+    pub(crate) fn new(cfft_order: usize) -> Self {
+        let cfft_size = 1usize << cfft_order;
+        let (max_l1_order, hybrid_switch_order) = get_hybrid_order_thresholds::<F>();
+
+        if cfft_order < hybrid_switch_order {
+            let (micro_stages, micro_w, micro_w_strides, micro_stride) =
+                init_stockham_cfft_state::<F>(cfft_order);
+            let workspace = if micro_stride > 0 {
+                vec![F::ZERO; 4 * micro_stride]
+            } else {
+                Vec::new()
+            };
+            Self {
+                cfft_size,
+                cfft_order,
+                workspace,
+                micro_order: cfft_order,
+                micro_stages,
+                micro_w,
+                micro_w_strides,
+                micro_stride,
+                num_macro_stages: 0,
+                macro_w: Vec::new(),
+                macro_stages: Vec::new(),
+                macro_stride: 0,
+                num_micro_ffts: 0,
+                transpose_tile_stride: 0,
+                radix4_digit_reversal: Vec::new(),
+            }
+        } else {
+            let micro_order = if (cfft_order - max_l1_order) % 2 != 0 {
+                max_l1_order - 1
+            } else {
+                max_l1_order
+            };
+            let num_macro_stages = (cfft_order - micro_order) / 2;
+
+            let (micro_stages, micro_w, micro_w_strides, micro_stride) =
+                init_stockham_cfft_state::<F>(micro_order);
+            let (macro_w, macro_stages, macro_stride) =
+                init_cooley_tukey_cfft_state::<F>(cfft_order, num_macro_stages);
+
+            let num_micro_ffts = 1usize << (cfft_order - micro_order);
+            let micro_fft_size = 1usize << micro_order;
+            let transpose_tile_rows = K_HYBRID_TRANSPOSE_TILE_ROWS.min(num_micro_ffts);
+            let transpose_tile_stride = transpose_tile_rows
+                * (micro_fft_size + get_transpose_padding::<F>())
+                + get_cache_color_padding::<F>();
+
+            let workspace_size = 2 * macro_stride + 2 * transpose_tile_stride + 2 * micro_stride;
+            let workspace = vec![F::ZERO; workspace_size];
+            let radix4_digit_reversal =
+                init_radix4_digit_reversal(num_micro_ffts, num_macro_stages);
+
+            Self {
+                cfft_size,
+                cfft_order,
+                workspace,
+                micro_order,
+                micro_stages,
+                micro_w,
+                micro_w_strides,
+                micro_stride,
+                num_macro_stages,
+                macro_w,
+                macro_stages,
+                macro_stride,
+                num_micro_ffts,
+                transpose_tile_stride,
+                radix4_digit_reversal,
+            }
+        }
+    }
+}
