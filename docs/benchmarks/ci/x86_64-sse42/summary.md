@@ -1,6 +1,6 @@
 ### Architecture: `x86_64-sse42` (AMD EPYC 9V74 80-Core Processor)
 
-| Domain / Type | Peak `zldsp-fft-rs` | Geo Mean vs C++ `zldsp_fft` | Geo Mean vs `realfft 3.5` | Geo Mean vs `microfft 0.6` |
+| Domain / Type | Peak `TimeLessFFT` | Geo Mean vs C++ `zldsp_fft` | Geo Mean vs `realfft 3.5` | Geo Mean vs `microfft 0.6` |
 | :--- | ---: | ---: | ---: | ---: |
 | `CFFT f32` | 31.87 GFLOPS | **0.747x** | — | **3.646x** |
 | `CFFT f64` | 18.41 GFLOPS | **0.858x** | — | — |

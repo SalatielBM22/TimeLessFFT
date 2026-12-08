@@ -1,10 +1,10 @@
-# Comparative Benchmarks (`zldsp-fft-rs` vs C++ `zldsp_fft`, `realfft 3.5`, `microfft 0.6`)
+# Comparative Benchmarks (`TimeLessFFT` vs C++ `zldsp_fft`, `realfft 3.5`, `microfft 0.6`)
 
 All comparative benchmarks are separated by **architecture**, **instruction set**, and **reference library** (`N = 64..65536`, 11-round median latency in `µs`, p95 latency, and effective throughput `MFLOPS = c * N * log2(N) / t`, with `c = 5.0` for CFFT and `c = 2.5` for RFFT).
 
 ## 1. Multi-ISA Comparative CI Artifacts (`docs/benchmarks/ci/`)
 
-Generated automatically by [`.github/workflows/bench.yml`](../../.github/workflows/bench.yml) using `benches/compare_cpp/cpp_bench.cpp` (upstream `ZL-Audio/zldsp_fft` + Google Highway), `benches/compare_rs/` (`zldsp-fft-rs`, `realfft 3.5`, `microfft 0.6`), and `scripts/plot_ci_benchmarks.py`.
+Generated automatically by [`.github/workflows/bench.yml`](../../.github/workflows/bench.yml) using `benches/compare_cpp/cpp_bench.cpp` (upstream `ZL-Audio/zldsp_fft` + Google Highway), `benches/compare_rs/` (`TimeLessFFT`, `realfft 3.5`, `microfft 0.6`), and `scripts/plot_ci_benchmarks.py`.
 
 ### 1.1 `aarch64-neon-128bit` (ARM Neoverse-V3)
 

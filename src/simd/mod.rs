@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 SalatielBM22
+
 //! Safe 128-bit & 256-bit SIMD operations built on `fearless_simd`
 //! (`f32x4`/`f64x2` for 128-bit backends, `f32x8`/`f64x4` for AVX2/AVX-512).
 

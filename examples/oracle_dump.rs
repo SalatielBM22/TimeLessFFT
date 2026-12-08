@@ -1,4 +1,6 @@
-// Licensed under the Apache License, Version 2.0.
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 SalatielBM22
+
 //! Raw IEEE-754 binary I/O harness for the >=128-bit Python `mpmath` oracle
 //! (`scripts/verify_oracle_mpmath.py`).
 //!
@@ -8,7 +10,7 @@
 
 use std::env;
 use std::io::{self, Read, Write};
-use zldsp_fft::{Cfft, Complex, Rfft};
+use timeless_fft::{Cfft, Complex, Rfft};
 
 fn read_all_stdin() -> Vec<u8> {
     let mut buf = Vec::new();

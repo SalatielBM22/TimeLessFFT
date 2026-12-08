@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 SalatielBM22
+// Derived and reimplemented from ZL-Audio/zldsp_fft (Apache-2.0).
+
 //! Hard-coded CFFT kernels for small orders (0..=5).
 //! Direct port of `zldsp_fft_common_kernel.hpp`.
 

@@ -1,6 +1,6 @@
 # Architecture, Metrology, and Known Limitations
 
-This document records the architecture, module organization, empirical A/B findings, Bailey 4-Step transpose optimizations, `>= 128-bit` `mpmath` metrological verification, assembly guarantees, and explicit limitations of `zldsp-fft-rs`.
+This document records the architecture, module organization, empirical A/B findings, Bailey 4-Step transpose optimizations, `>= 128-bit` `mpmath` metrological verification, assembly guarantees, and explicit limitations of `TimeLessFFT`.
 
 ## 1. Module Organization (`src/`)
 

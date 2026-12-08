@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-# Licensed under the Apache License, Version 2.0.
-"""Automated multi-ISA assembly & hot-loop panic audit for zldsp-fft-rs (Gates G3 & G4).
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 SalatielBM22
+"""Automated multi-ISA assembly & hot-loop panic audit for TimeLessFFT (Gates G3 & G4).
 
 Audits `llvm-objdump -d --demangle` disassembly of hot FFT kernels on AArch64 and x86-64:
 1. Zero inner-loop panic / bounds-check edges (`--check-hot-panics`):
@@ -24,11 +25,11 @@ BRANCH_TARGET_RE = re.compile(r"\b(?:b(?:\.[a-z]+)?|cbn?z|tbn?z|j[a-z]+)\b.*?\b0
 X86_JMP_TARGET_RE = re.compile(r"\b(?:j[a-z]+)\s+(?:0x)?([0-9a-fA-F]+)\b")
 
 HOT_KERNEL_RE = re.compile(
-    r"(?:zldsp_fft::kernels::(?:execute::execute_stockham_cfft_fixed"
+    r"(?:timeless_fft::kernels::(?:execute::execute_stockham_cfft_fixed"
     r"|radix128::radix(?:4|8|16)_(?:aosoa|width4_aosoa|first_|last_|dif_aosoa_depth_first)"
     r"|radix256::(?:execute_stockham_cfft_256|radix(?:4|8|16)_(?:first|stage|last)_256)"
     r"|bailey::vert_(?:r8_first|r16_first|r8_stage|r4_stage))"
-    r"|vectorize(?:_[a-z0-9_]+)?::?<(?:<[^>]+as zldsp_fft::FloatSimdSealed>::dispatch_|zldsp_fft::(?:kernels::execute|lib)::)[^>]+>)"
+    r"|vectorize(?:_[a-z0-9_]+)?::?<(?:<[^>]+as timeless_fft::FloatSimdSealed>::dispatch_|timeless_fft::(?:kernels::execute|lib)::)[^>]+>)"
 )
 
 PANIC_SYM_RE = re.compile(
@@ -189,7 +190,7 @@ def audit_disassembly(
                 )
 
     if checked == 0:
-        errors.append("no hot zldsp_fft kernels matched in disassembly (check symbol filter / build)")
+        errors.append("no hot timeless_fft kernels matched in disassembly (check symbol filter / build)")
 
     return errors, checked, peak_stack, peak_fn
 
@@ -197,7 +198,7 @@ def audit_disassembly(
 def run_self_test() -> int:
     # 1. Clean AArch64 hot kernel with entry-only panic check outside the loop
     clean_arm = (
-        "0000000000010000 <zldsp_fft::kernels::execute::execute_stockham_cfft_fixed::<10, true, Neon, f32>>:\n"
+        "0000000000010000 <timeless_fft::kernels::execute::execute_stockham_cfft_fixed::<10, true, Neon, f32>>:\n"
         "   10000: d10103ff     sub sp, sp, #0x40\n"
         "   10004: eb01001f     cmp x0, x1\n"
         "   10008: 540000c3     b.lo 0x10020\n"
@@ -213,7 +214,7 @@ def run_self_test() -> int:
 
     # 2. Inner-loop panic edge MUST fail
     bad_loop = (
-        "0000000000010000 <zldsp_fft::kernels::radix128::radix4_dif_aosoa_depth_first::<Neon, f32>>:\n"
+        "0000000000010000 <timeless_fft::kernels::radix128::radix4_dif_aosoa_depth_first::<Neon, f32>>:\n"
         "   10000: d10103ff     sub sp, sp, #0x40\n"
         "   10004: eb01001f     cmp x0, x1\n"
         "   10008: 540000a2     b.hs 0x1001c\n"
@@ -228,7 +229,7 @@ def run_self_test() -> int:
 
     # 3. NEON fneg MUST fail
     bad_fneg = (
-        "0000000000010000 <zldsp_fft::kernels::radix128::radix4_aosoa::<Neon, f32>>:\n"
+        "0000000000010000 <timeless_fft::kernels::radix128::radix4_aosoa::<Neon, f32>>:\n"
         "   10000: 6ea0f800     fneg v0.4s, v0.4s\n"
         "   10004: d65f03c0     ret\n"
     )
@@ -237,7 +238,7 @@ def run_self_test() -> int:
 
     # 4. Clean x86-64 kernel
     clean_x86 = (
-        "0000000000020000 <zldsp_fft::kernels::radix128::radix4_aosoa::<Avx2, f32>>:\n"
+        "0000000000020000 <timeless_fft::kernels::radix128::radix4_aosoa::<Avx2, f32>>:\n"
         "   20000: 48 83 ec 40  subq $0x40, %rsp\n"
         "   20004: c4 e2 75 b8  vfmadd231ps %ymm1, %ymm2, %ymm0\n"
         "   20008: 48 ff c8     decq %rax\n"
@@ -253,7 +254,7 @@ def run_self_test() -> int:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Audit hot-loop assembly for zldsp-fft-rs.")
+    ap = argparse.ArgumentParser(description="Audit hot-loop assembly for TimeLessFFT.")
     ap.add_argument("--self-test", action="store_true", help="Run internal unit tests and exit.")
     ap.add_argument("--arch", choices=("aarch64", "x86_64"), help="Target architecture.")
     ap.add_argument("--max-stack", type=int, default=1024, help="Max allowed stack frame in bytes.")

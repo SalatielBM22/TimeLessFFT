@@ -1,4 +1,7 @@
-//! Core scalar, complex, and layout types for `zldsp-fft`.
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 SalatielBM22
+
+//! Core scalar, complex, and layout types for `timeless-fft`.
 
 use core::ops::{Add, Mul, Neg, Sub};
 
@@ -153,7 +156,7 @@ mod sealed {
     impl Sealed for f64 {}
 }
 
-/// Sealed trait for floating-point sample types supported by `zldsp-fft` (`f32` and `f64`).
+/// Sealed trait for floating-point sample types supported by `timeless-fft` (`f32` and `f64`).
 pub trait Float:
     sealed::Sealed
     + Copy

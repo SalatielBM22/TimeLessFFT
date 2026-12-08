@@ -1,7 +1,49 @@
-zldsp-fft
+TimeLessFFT (timeless-fft)
+Copyright (c) 2026 SalatielBM22
 
-This crate is a Rust translation of zldsp::fft by ZL Audio
-(https://github.com/ZL-Audio/zldsp_fft), licensed under the Apache License,
-Version 2.0. It is a derivative work: the C++ sources were rewritten in safe
-Rust on top of fearless_simd, so every source file here is a modified version
-of the original. See LICENSE for the license text.
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+================================================================================
+Third-Party Attributions & Upstream Derivations
+================================================================================
+
+1. ZL-Audio/zldsp_fft (Apache License, Version 2.0)
+   Repository: https://github.com/ZL-Audio/zldsp_fft
+   Copyright (c) ZL Audio contributors
+
+   TimeLessFFT contains FFT architectures, plan structures, Stockham/Hybrid
+   schedules, twiddle table generation, and RFFT packing algorithms derived and
+   reimplemented in 100% safe Rust (#![no_std], #![forbid(unsafe_code)]) from
+   ZL-Audio/zldsp_fft, originally licensed under the Apache License, Version 2.0.
+   Every derived Rust source file carries a modification notice in its header
+   and is redistributed under the terms of the Apache License, Version 2.0.
+
+2. JuliaMath/FFTL.jl (MIT License)
+   Repository: https://github.com/JuliaMath/FFTL.jl
+   Copyright (c) 2026 Tobias Knopp and JuliaMath/FFTL.jl contributors
+
+   The compile-time pending-phase symbolic codelet generator (R8/R16 butterfly
+   IR in build.rs) is inspired by the symbolic codelet generation approach of
+   JuliaMath/FFTL.jl, originally licensed under the MIT License:
+
+   MIT License
+
+   Copyright (c) 2026 Tobias Knopp and contributors
+
+   Permission is hereby granted, free of charge, to any person obtaining a copy
+   of this software and associated documentation files (the "Software"), to deal
+   in the Software without restriction, including without limitation the rights
+   to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+   copies of the Software, and to permit persons to whom the Software is
+   furnished to do so, subject to the following conditions:
+
+   The above copyright notice and this permission notice shall be included in all
+   copies or substantial portions of the Software.
+
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+   AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+   SOFTWARE.

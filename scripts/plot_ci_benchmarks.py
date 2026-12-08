@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-# Licensed under the Apache License, Version 2.0.
-"""Render per-architecture comparative FFT benchmark charts (zldsp-fft-rs vs C++ zldsp_fft vs realfft vs microfft)."""
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 SalatielBM22
+"""Render per-architecture comparative FFT benchmark charts (TimeLessFFT vs C++ zldsp_fft vs realfft vs microfft)."""
 
 from __future__ import annotations
 
@@ -43,7 +44,7 @@ def render_arch_charts(csv_path: Path, label: str, cpu: str, out_dir: Path) -> s
     })
 
     styles = {
-        "zldsp_rs": ("zldsp-fft-rs (Safe Rust)", "#1f77b4", "o", "-"),
+        "timeless_fft": ("TimeLessFFT (Safe Rust)", "#1f77b4", "o", "-"),
         "zldsp_cpp": ("zldsp_fft (C++ Highway)", "#d62728", "s", "--"),
         "realfft": ("realfft 3.5 (rustfft)", "#2ca02c", "^", "-."),
         "microfft_scalar": ("microfft 0.6 (scalar f32)", "#9467bd", "d", ":"),
@@ -77,11 +78,11 @@ def render_arch_charts(csv_path: Path, label: str, cpu: str, out_dir: Path) -> s
     fig.savefig(out_dir / f"throughput_{label}.png", dpi=160)
     plt.close(fig)
 
-    # 2. Speedup chart (zldsp-fft-rs vs C++ zldsp_fft, vs realfft, vs microfft)
+    # 2. Speedup chart (TimeLessFFT vs C++ zldsp_fft, vs realfft, vs microfft)
     fig, axes = plt.subplots(1, 2, figsize=(13.5, 5.2), constrained_layout=True)
     for ax, domain, title in [
-        (axes[0], "CFFT", "CFFT Speedup (zldsp-fft-rs / Reference)"),
-        (axes[1], "RFFT", "RFFT Speedup (zldsp-fft-rs / Reference)"),
+        (axes[0], "CFFT", "CFFT Speedup (TimeLessFFT / Reference)"),
+        (axes[1], "RFFT", "RFFT Speedup (TimeLessFFT / Reference)"),
     ]:
         ax.axhline(1.0, color="#333333", linewidth=1.2, linestyle="--", alpha=0.7)
         comparisons = [
@@ -94,7 +95,7 @@ def render_arch_charts(csv_path: Path, label: str, cpu: str, out_dir: Path) -> s
         for ref_impl, dtype, lbl, color, marker, ls in comparisons:
             xs, ys = [], []
             for n in ns_all:
-                rs_v = data.get(("zldsp_rs", domain, dtype, n))
+                rs_v = data.get(("timeless_fft", domain, dtype, n))
                 ref_v = data.get((ref_impl, domain, dtype, n))
                 if rs_v and ref_v and rs_v[0] > 0:
                     xs.append(n)
@@ -105,7 +106,7 @@ def render_arch_charts(csv_path: Path, label: str, cpu: str, out_dir: Path) -> s
         ax.set_xscale("log", base=2)
         ax.set_title(title, fontweight="bold")
         ax.set_xlabel("Transform Size N")
-        ax.set_ylabel("Speedup (>1.0 = zldsp-fft-rs faster)")
+        ax.set_ylabel("Speedup (>1.0 = TimeLessFFT faster)")
         ax.legend(fontsize=8.2, frameon=True, loc="best")
 
     fig.suptitle(f"Relative Speedup — {label} ({cpu})", fontsize=13, fontweight="bold")
@@ -116,19 +117,19 @@ def render_arch_charts(csv_path: Path, label: str, cpu: str, out_dir: Path) -> s
     md = [
         f"### Architecture: `{label}` ({cpu})",
         "",
-        "| Domain / Type | Peak `zldsp-fft-rs` | Geo Mean vs C++ `zldsp_fft` | Geo Mean vs `realfft 3.5` | Geo Mean vs `microfft 0.6` |",
+        "| Domain / Type | Peak `TimeLessFFT` | Geo Mean vs C++ `zldsp_fft` | Geo Mean vs `realfft 3.5` | Geo Mean vs `microfft 0.6` |",
         "| :--- | ---: | ---: | ---: | ---: |",
     ]
     for domain in ("CFFT", "RFFT"):
         for dtype in ("f32", "f64"):
-            rs_mfs = [data[("zldsp_rs", domain, dtype, n)][1] / 1000.0 for n in ns_all if ("zldsp_rs", domain, dtype, n) in data]
+            rs_mfs = [data[("timeless_fft", domain, dtype, n)][1] / 1000.0 for n in ns_all if ("timeless_fft", domain, dtype, n) in data]
             peak = f"{max(rs_mfs):.2f} GFLOPS" if rs_mfs else "—"
 
             def gm_vs(ref: str) -> str:
                 ratios = [
-                    data[(ref, domain, dtype, n)][0] / data[("zldsp_rs", domain, dtype, n)][0]
+                    data[(ref, domain, dtype, n)][0] / data[("timeless_fft", domain, dtype, n)][0]
                     for n in ns_all
-                    if (ref, domain, dtype, n) in data and ("zldsp_rs", domain, dtype, n) in data
+                    if (ref, domain, dtype, n) in data and ("timeless_fft", domain, dtype, n) in data
                 ]
                 return f"**{geomean(ratios):.3f}x**" if ratios else "—"
 

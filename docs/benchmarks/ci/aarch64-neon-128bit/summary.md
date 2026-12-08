@@ -1,6 +1,6 @@
 ### Architecture: `aarch64-neon-128bit` (Neoverse-V3)
 
-| Domain / Type | Peak `zldsp-fft-rs` | Geo Mean vs C++ `zldsp_fft` | Geo Mean vs `realfft 3.5` | Geo Mean vs `microfft 0.6` |
+| Domain / Type | Peak `TimeLessFFT` | Geo Mean vs C++ `zldsp_fft` | Geo Mean vs `realfft 3.5` | Geo Mean vs `microfft 0.6` |
 | :--- | ---: | ---: | ---: | ---: |
 | `CFFT f32` | 24.88 GFLOPS | **0.916x** | — | **3.337x** |
 | `CFFT f64` | 14.72 GFLOPS | **1.076x** | — | — |

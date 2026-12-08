@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 SalatielBM22
 """Render Cortex-A78 benchmark comparison charts (throughput & speedup) from CSV."""
 import csv
 import math
@@ -40,7 +42,7 @@ COLORS = {
     "microfft_scalar": "#DC2626",
 }
 LABELS = {
-    "zldsp_rs": "zldsp-fft-rs (Rust + FFTL R8/R16)",
+    "zldsp_rs": "TimeLessFFT (Rust + FFTL R8/R16)",
     "zldsp_cpp": "zldsp_fft (C++ Highway)",
     "realfft": "realfft 3.5.1 (rustfft NEON)",
     "microfft_scalar": "microfft 0.6.0 (Scalar)",
@@ -79,7 +81,7 @@ for ax, (dom, dt, title) in zip(axes.flat, panels):
 axes[1, 0].set_xlabel("FFT Size (N)")
 axes[1, 1].set_xlabel("FFT Size (N)")
 fig.suptitle(
-    "ARM64 Cortex-A78 (taskset 80, 11-round median): zldsp-fft-rs vs C++ zldsp_fft, realfft & microfft",
+    "ARM64 Cortex-A78 (taskset 80, 11-round median): TimeLessFFT vs C++ zldsp_fft, realfft & microfft",
     fontsize=12.5, fontweight="bold", y=0.98,
 )
 fig.tight_layout(rect=[0, 0, 1, 0.95])
@@ -122,11 +124,11 @@ ax.set_xticks(Ns)
 ax.set_xticklabels([str(n) if n < 1024 else f"{n//1024}K" for n in Ns])
 ax.set_title("Speedup vs Rust Ecosystem (realfft & microfft)", fontweight="bold")
 ax.set_xlabel("FFT Size (N)")
-ax.set_ylabel("Speedup Ratio: t(competitor) / t(zldsp-fft-rs)")
+ax.set_ylabel("Speedup Ratio: t(competitor) / t(TimeLessFFT)")
 ax.legend(frameon=True, fontsize=8.5)
 
 fig.suptitle(
-    "zldsp-fft-rs (FFTL Symbolic R8/R16) — Relative Speedup on ARM64 Cortex-A78",
+    "TimeLessFFT (FFTL Symbolic R8/R16) — Relative Speedup on ARM64 Cortex-A78",
     fontsize=12.5, fontweight="bold", y=0.98,
 )
 fig.tight_layout(rect=[0, 0, 1, 0.94])

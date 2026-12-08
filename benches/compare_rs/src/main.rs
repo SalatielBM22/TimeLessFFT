@@ -1,8 +1,11 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 SalatielBM22
+
 use microfft::Complex32;
 use realfft::RealFftPlanner;
 use std::hint::black_box;
 use std::time::Instant;
-use zldsp_fft::{Cfft, Complex, Rfft};
+use timeless_fft::{Cfft, Complex, Rfft};
 
 fn measure_rounds(rounds: usize, mut f: impl FnMut()) -> (f64, f64) {
     let mut times = Vec::with_capacity(rounds);
@@ -37,7 +40,7 @@ fn bench_zldsp_cfft_f32(order: usize, iters: usize) {
     let med_us = (med_s / round_iters as f64) * 1e6;
     let p95_us = (p95_s / round_iters as f64) * 1e6;
     let mflops = (5.0 * (n as f64) * (order as f64) * (round_iters as f64)) / (med_s * 1e6);
-    println!("zldsp_rs,CFFT,f32,{n},{med_us:.4},{p95_us:.4},{mflops:.2},PASS");
+    println!("timeless_fft,CFFT,f32,{n},{med_us:.4},{p95_us:.4},{mflops:.2},PASS");
 }
 
 fn bench_zldsp_cfft_f64(order: usize, iters: usize) {
@@ -60,7 +63,7 @@ fn bench_zldsp_cfft_f64(order: usize, iters: usize) {
     let med_us = (med_s / round_iters as f64) * 1e6;
     let p95_us = (p95_s / round_iters as f64) * 1e6;
     let mflops = (5.0 * (n as f64) * (order as f64) * (round_iters as f64)) / (med_s * 1e6);
-    println!("zldsp_rs,CFFT,f64,{n},{med_us:.4},{p95_us:.4},{mflops:.2},PASS");
+    println!("timeless_fft,CFFT,f64,{n},{med_us:.4},{p95_us:.4},{mflops:.2},PASS");
 }
 
 fn bench_zldsp_rfft_f32(order: usize, iters: usize) {
@@ -81,7 +84,7 @@ fn bench_zldsp_rfft_f32(order: usize, iters: usize) {
     let med_us = (med_s / round_iters as f64) * 1e6;
     let p95_us = (p95_s / round_iters as f64) * 1e6;
     let mflops = (2.5 * (n as f64) * (order as f64) * (round_iters as f64)) / (med_s * 1e6);
-    println!("zldsp_rs,RFFT,f32,{n},{med_us:.4},{p95_us:.4},{mflops:.2},PASS");
+    println!("timeless_fft,RFFT,f32,{n},{med_us:.4},{p95_us:.4},{mflops:.2},PASS");
 }
 
 fn bench_zldsp_rfft_f64(order: usize, iters: usize) {
@@ -102,7 +105,7 @@ fn bench_zldsp_rfft_f64(order: usize, iters: usize) {
     let med_us = (med_s / round_iters as f64) * 1e6;
     let p95_us = (p95_s / round_iters as f64) * 1e6;
     let mflops = (2.5 * (n as f64) * (order as f64) * (round_iters as f64)) / (med_s * 1e6);
-    println!("zldsp_rs,RFFT,f64,{n},{med_us:.4},{p95_us:.4},{mflops:.2},PASS");
+    println!("timeless_fft,RFFT,f64,{n},{med_us:.4},{p95_us:.4},{mflops:.2},PASS");
 }
 
 macro_rules! bench_micro_cfft {

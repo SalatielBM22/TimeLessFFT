@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 SalatielBM22
+// Derived and reimplemented from ZL-Audio/zldsp_fft (Apache-2.0).
+
 //! Sub-ULP twiddle factor generation using double-double arithmetic and first-octant anchors.
 //! Direct port of `zldsp_fft_common_twiddle.hpp`.
 

@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 SalatielBM22
+// Pending-phase symbolic codelet IR inspired by JuliaMath/FFTL.jl (MIT).
+
 //! Symbolic FFT codelet generator (build-time, zero external dependencies).
 //!
 //! Inspired by the pending-phase `(-i)^k` symbolic IR and composite register
