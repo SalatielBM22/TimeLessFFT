@@ -465,7 +465,7 @@ fn radix4_last_256<const IS_FORWARD: bool, S: Simd, F: Float, V: SimdVec<S, F>>(
 }
 
 /// Execute a 256-bit Stockham DIT CFFT (`order >= 6`) on AVX2 / AVX-512.
-#[inline(always)]
+#[inline(never)]
 pub(crate) fn execute_stockham_cfft_256<
     const IS_FORWARD: bool,
     S: Simd,
@@ -477,59 +477,64 @@ pub(crate) fn execute_stockham_cfft_256<
     input: &ComplexIn<'_, F>,
     output: &mut ComplexOut<'_, F>,
 ) {
-    let n = 1usize << state.micro_order;
-    let two_stride = 2 * state.micro_stride;
-    let (buf0, buf1) = state.workspace.split_at_mut(two_stride);
-    let stages = &state.micro_stages;
-    let w = &state.micro_w;
-    let w_strides = &state.micro_w_strides;
+    simd.vectorize(
+        #[inline(always)]
+        || {
+            let n = 1usize << state.micro_order;
+            let two_stride = 2 * state.micro_stride;
+            let (buf0, buf1) = state.workspace.split_at_mut(two_stride);
+            let stages = &state.micro_stages;
+            let w = &state.micro_w;
+            let w_strides = &state.micro_w_strides;
 
-    let mut width = match stages[0] {
-        StageType::Radix16FirstPass => {
-            radix16_first_256::<IS_FORWARD, S, F, V>(simd, input, buf1, n);
-            16
-        }
-        _ => {
-            radix8_first_256::<IS_FORWARD, S, F, V>(simd, input, buf1, n);
-            8
-        }
-    };
-    let mut w_off = 0usize;
-    let mut in_is_buf0 = false;
-
-    for i in 1..(stages.len() - 1) {
-        match stages[i] {
-            StageType::Radix8 => {
-                if in_is_buf0 {
-                    radix8_stage_256::<S, F, V>(simd, buf0, buf1, n, width, &w[w_off..]);
-                } else {
-                    radix8_stage_256::<S, F, V>(simd, buf1, buf0, n, width, &w[w_off..]);
+            let mut width = match stages[0] {
+                StageType::Radix16FirstPass => {
+                    radix16_first_256::<IS_FORWARD, S, F, V>(simd, input, buf1, n);
+                    16
                 }
-                width <<= 3;
-            }
-            _ => {
-                if in_is_buf0 {
-                    radix4_stage_256::<S, F, V>(simd, buf0, buf1, n, width, &w[w_off..]);
-                } else {
-                    radix4_stage_256::<S, F, V>(simd, buf1, buf0, n, width, &w[w_off..]);
+                _ => {
+                    radix8_first_256::<IS_FORWARD, S, F, V>(simd, input, buf1, n);
+                    8
                 }
-                width <<= 2;
-            }
-        }
-        w_off += w_strides[i];
-        in_is_buf0 = !in_is_buf0;
-    }
+            };
+            let mut w_off = 0usize;
+            let mut in_is_buf0 = false;
 
-    let last = *stages.last().unwrap();
-    if last == StageType::Radix8LastPass {
-        if in_is_buf0 {
-            radix8_last_256::<IS_FORWARD, S, F, V>(simd, buf0, output, n, &w[w_off..]);
-        } else {
-            radix8_last_256::<IS_FORWARD, S, F, V>(simd, buf1, output, n, &w[w_off..]);
-        }
-    } else if in_is_buf0 {
-        radix4_last_256::<IS_FORWARD, S, F, V>(simd, buf0, output, n, &w[w_off..]);
-    } else {
-        radix4_last_256::<IS_FORWARD, S, F, V>(simd, buf1, output, n, &w[w_off..]);
-    }
+            for i in 1..(stages.len() - 1) {
+                match stages[i] {
+                    StageType::Radix8 => {
+                        if in_is_buf0 {
+                            radix8_stage_256::<S, F, V>(simd, buf0, buf1, n, width, &w[w_off..]);
+                        } else {
+                            radix8_stage_256::<S, F, V>(simd, buf1, buf0, n, width, &w[w_off..]);
+                        }
+                        width <<= 3;
+                    }
+                    _ => {
+                        if in_is_buf0 {
+                            radix4_stage_256::<S, F, V>(simd, buf0, buf1, n, width, &w[w_off..]);
+                        } else {
+                            radix4_stage_256::<S, F, V>(simd, buf1, buf0, n, width, &w[w_off..]);
+                        }
+                        width <<= 2;
+                    }
+                }
+                w_off += w_strides[i];
+                in_is_buf0 = !in_is_buf0;
+            }
+
+            let last = *stages.last().unwrap();
+            if last == StageType::Radix8LastPass {
+                if in_is_buf0 {
+                    radix8_last_256::<IS_FORWARD, S, F, V>(simd, buf0, output, n, &w[w_off..]);
+                } else {
+                    radix8_last_256::<IS_FORWARD, S, F, V>(simd, buf1, output, n, &w[w_off..]);
+                }
+            } else if in_is_buf0 {
+                radix4_last_256::<IS_FORWARD, S, F, V>(simd, buf0, output, n, &w[w_off..]);
+            } else {
+                radix4_last_256::<IS_FORWARD, S, F, V>(simd, buf1, output, n, &w[w_off..]);
+            }
+        },
+    )
 }

@@ -43,8 +43,7 @@ const fn fixed_w8_stride<F: crate::types::Float>(width: usize) -> usize {
 }
 
 /// Compile-time specialized Stockham DIT CFFT for `ORDER >= 6` using the `{R8, R4}` schedule.
-#[cfg_attr(target_arch = "aarch64", inline(never))]
-#[cfg_attr(not(target_arch = "aarch64"), inline(always))]
+#[inline(never)]
 fn execute_stockham_cfft_fixed<
     const ORDER: usize,
     const IS_FORWARD: bool,
@@ -56,55 +55,84 @@ fn execute_stockham_cfft_fixed<
     input: &ComplexIn<'_, F>,
     output: &mut ComplexOut<'_, F>,
 ) {
-    let n = 1usize << ORDER;
-    let two_stride = 2 * state.micro_stride;
-    let (buf0, buf1) = state.workspace.split_at_mut(two_stride);
-    let w = &state.micro_w;
+    simd.vectorize(
+        #[inline(always)]
+        || {
+            let n = 1usize << ORDER;
+            let two_stride = 2 * state.micro_stride;
+            let (buf0, buf1) = state.workspace.split_at_mut(two_stride);
+            let w = &state.micro_w;
 
-    let (mut width, mut rem) = if F::IS_F32 && ORDER >= 7 && (ORDER % 3) == 1 {
-        radix16_first_pass_fused_aosoa::<IS_FORWARD, S, F>(simd, input, buf1, n);
-        (16usize, ORDER - 4)
-    } else {
-        radix8_first_pass_fused_aosoa::<IS_FORWARD, S, F>(simd, input, buf1, n);
-        (8usize, ORDER - 3)
-    };
-    let mut w_off = 0usize;
-    let mut in_is_buf0 = false;
+            let (mut width, mut rem) = if F::IS_F32 && ORDER >= 7 && (ORDER % 3) == 1 {
+                radix16_first_pass_fused_aosoa::<IS_FORWARD, S, F>(simd, input, buf1, n);
+                (16usize, ORDER - 4)
+            } else {
+                radix8_first_pass_fused_aosoa::<IS_FORWARD, S, F>(simd, input, buf1, n);
+                (8usize, ORDER - 3)
+            };
+            let mut w_off = 0usize;
+            let mut in_is_buf0 = false;
 
-    while rem > 4 {
-        if in_is_buf0 {
-            radix8_aosoa::<S, F>(simd, buf0, buf1, n, width, &w[w_off..]);
-        } else {
-            radix8_aosoa::<S, F>(simd, buf1, buf0, n, width, &w[w_off..]);
-        }
-        w_off += fixed_w8_stride::<F>(width);
-        width <<= 3;
-        rem -= 3;
-        in_is_buf0 = !in_is_buf0;
-    }
+            while rem > 4 {
+                if in_is_buf0 {
+                    radix8_aosoa::<S, F>(simd, buf0, buf1, n, width, &w[w_off..]);
+                } else {
+                    radix8_aosoa::<S, F>(simd, buf1, buf0, n, width, &w[w_off..]);
+                }
+                w_off += fixed_w8_stride::<F>(width);
+                width <<= 3;
+                rem -= 3;
+                in_is_buf0 = !in_is_buf0;
+            }
 
-    if rem == 4 {
-        if in_is_buf0 {
-            radix4_aosoa::<S, F>(simd, buf0, buf1, n, width, &w[w_off..]);
-        } else {
-            radix4_aosoa::<S, F>(simd, buf1, buf0, n, width, &w[w_off..]);
-        }
-        w_off += fixed_w4_stride::<F>(width);
-        in_is_buf0 = !in_is_buf0;
-        rem = 2;
-    }
+            if rem == 4 {
+                if in_is_buf0 {
+                    radix4_aosoa::<S, F>(simd, buf0, buf1, n, width, &w[w_off..]);
+                } else {
+                    radix4_aosoa::<S, F>(simd, buf1, buf0, n, width, &w[w_off..]);
+                }
+                w_off += fixed_w4_stride::<F>(width);
+                in_is_buf0 = !in_is_buf0;
+                rem = 2;
+            }
 
-    if rem == 3 {
-        if in_is_buf0 {
-            radix8_last_pass_fused_aosoa::<IS_FORWARD, S, F>(simd, buf0, output, n, &w[w_off..]);
-        } else {
-            radix8_last_pass_fused_aosoa::<IS_FORWARD, S, F>(simd, buf1, output, n, &w[w_off..]);
-        }
-    } else if in_is_buf0 {
-        radix4_last_pass_fused_aosoa::<IS_FORWARD, S, F>(simd, buf0, output, n, &w[w_off..]);
-    } else {
-        radix4_last_pass_fused_aosoa::<IS_FORWARD, S, F>(simd, buf1, output, n, &w[w_off..]);
-    }
+            if rem == 3 {
+                if in_is_buf0 {
+                    radix8_last_pass_fused_aosoa::<IS_FORWARD, S, F>(
+                        simd,
+                        buf0,
+                        output,
+                        n,
+                        &w[w_off..],
+                    );
+                } else {
+                    radix8_last_pass_fused_aosoa::<IS_FORWARD, S, F>(
+                        simd,
+                        buf1,
+                        output,
+                        n,
+                        &w[w_off..],
+                    );
+                }
+            } else if in_is_buf0 {
+                radix4_last_pass_fused_aosoa::<IS_FORWARD, S, F>(
+                    simd,
+                    buf0,
+                    output,
+                    n,
+                    &w[w_off..],
+                );
+            } else {
+                radix4_last_pass_fused_aosoa::<IS_FORWARD, S, F>(
+                    simd,
+                    buf1,
+                    output,
+                    n,
+                    &w[w_off..],
+                );
+            }
+        },
+    )
 }
 
 /// Execute a pure Stockham DIT CFFT (`num_macro_stages == 0`).
@@ -448,8 +476,7 @@ fn execute_stockham_micro<S: Simd, F: FloatSimd<S>>(
 }
 
 /// Transpose one tile of micro-FFT outputs and store into the final output buffer.
-#[cfg_attr(target_arch = "aarch64", inline(never))]
-#[cfg_attr(not(target_arch = "aarch64"), inline(always))]
+#[inline(never)]
 fn transpose_hybrid_tile<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
     simd: S,
     num_micro_ffts: usize,
@@ -461,92 +488,113 @@ fn transpose_hybrid_tile<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
     tile_row_begin: usize,
     num_tile_rows: usize,
 ) {
-    let lanes = F::LANES;
+    simd.vectorize(
+        #[inline(always)]
+        || {
+            let lanes = F::LANES;
 
-    let mut tile_col = 0usize;
-    while tile_col < micro_fft_size {
-        let mut tile_row = 0usize;
-        while tile_row < num_tile_rows {
-            let tile_offset = tile_row * micro_fft_size_padded + tile_col;
-            let output_offset = tile_col * num_micro_ffts + tile_row_begin + tile_row;
+            let mut tile_col = 0usize;
+            while tile_col < micro_fft_size {
+                let mut tile_row = 0usize;
+                while tile_row < num_tile_rows {
+                    let tile_offset = tile_row * micro_fft_size_padded + tile_col;
+                    let output_offset = tile_col * num_micro_ffts + tile_row_begin + tile_row;
 
-            if lanes == 4 {
-                let rr0 = F::Vec::load(simd, transpose_tile_r, tile_offset);
-                let rr1 = F::Vec::load(simd, transpose_tile_r, tile_offset + micro_fft_size_padded);
-                let rr2 = F::Vec::load(
-                    simd,
-                    transpose_tile_r,
-                    tile_offset + 2 * micro_fft_size_padded,
-                );
-                let rr3 = F::Vec::load(
-                    simd,
-                    transpose_tile_r,
-                    tile_offset + 3 * micro_fft_size_padded,
-                );
-                let (r0, r1, r2, r3) = F::Vec::transpose_4x4(simd, rr0, rr1, rr2, rr3);
+                    if lanes == 4 {
+                        let rr0 = F::Vec::load(simd, transpose_tile_r, tile_offset);
+                        let rr1 = F::Vec::load(
+                            simd,
+                            transpose_tile_r,
+                            tile_offset + micro_fft_size_padded,
+                        );
+                        let rr2 = F::Vec::load(
+                            simd,
+                            transpose_tile_r,
+                            tile_offset + 2 * micro_fft_size_padded,
+                        );
+                        let rr3 = F::Vec::load(
+                            simd,
+                            transpose_tile_r,
+                            tile_offset + 3 * micro_fft_size_padded,
+                        );
+                        let (r0, r1, r2, r3) = F::Vec::transpose_4x4(simd, rr0, rr1, rr2, rr3);
 
-                let ii0 = F::Vec::load(simd, transpose_tile_i, tile_offset);
-                let ii1 = F::Vec::load(simd, transpose_tile_i, tile_offset + micro_fft_size_padded);
-                let ii2 = F::Vec::load(
-                    simd,
-                    transpose_tile_i,
-                    tile_offset + 2 * micro_fft_size_padded,
-                );
-                let ii3 = F::Vec::load(
-                    simd,
-                    transpose_tile_i,
-                    tile_offset + 3 * micro_fft_size_padded,
-                );
-                let (i0, i1, i2, i3) = F::Vec::transpose_4x4(simd, ii0, ii1, ii2, ii3);
+                        let ii0 = F::Vec::load(simd, transpose_tile_i, tile_offset);
+                        let ii1 = F::Vec::load(
+                            simd,
+                            transpose_tile_i,
+                            tile_offset + micro_fft_size_padded,
+                        );
+                        let ii2 = F::Vec::load(
+                            simd,
+                            transpose_tile_i,
+                            tile_offset + 2 * micro_fft_size_padded,
+                        );
+                        let ii3 = F::Vec::load(
+                            simd,
+                            transpose_tile_i,
+                            tile_offset + 3 * micro_fft_size_padded,
+                        );
+                        let (i0, i1, i2, i3) = F::Vec::transpose_4x4(simd, ii0, ii1, ii2, ii3);
 
-                F::Vec::store_complex::<IS_FORWARD>(simd, output, output_offset, r0, i0);
-                F::Vec::store_complex::<IS_FORWARD>(
-                    simd,
-                    output,
-                    output_offset + num_micro_ffts,
-                    r1,
-                    i1,
-                );
-                F::Vec::store_complex::<IS_FORWARD>(
-                    simd,
-                    output,
-                    output_offset + 2 * num_micro_ffts,
-                    r2,
-                    i2,
-                );
-                F::Vec::store_complex::<IS_FORWARD>(
-                    simd,
-                    output,
-                    output_offset + 3 * num_micro_ffts,
-                    r3,
-                    i3,
-                );
-            } else {
-                // lanes == 2 (f64)
-                let rr0 = F::Vec::load(simd, transpose_tile_r, tile_offset);
-                let rr1 = F::Vec::load(simd, transpose_tile_r, tile_offset + micro_fft_size_padded);
-                let r0 = rr0.interleave_low(rr1);
-                let r1 = rr0.interleave_high(rr1);
+                        F::Vec::store_complex::<IS_FORWARD>(simd, output, output_offset, r0, i0);
+                        F::Vec::store_complex::<IS_FORWARD>(
+                            simd,
+                            output,
+                            output_offset + num_micro_ffts,
+                            r1,
+                            i1,
+                        );
+                        F::Vec::store_complex::<IS_FORWARD>(
+                            simd,
+                            output,
+                            output_offset + 2 * num_micro_ffts,
+                            r2,
+                            i2,
+                        );
+                        F::Vec::store_complex::<IS_FORWARD>(
+                            simd,
+                            output,
+                            output_offset + 3 * num_micro_ffts,
+                            r3,
+                            i3,
+                        );
+                    } else {
+                        // lanes == 2 (f64)
+                        let rr0 = F::Vec::load(simd, transpose_tile_r, tile_offset);
+                        let rr1 = F::Vec::load(
+                            simd,
+                            transpose_tile_r,
+                            tile_offset + micro_fft_size_padded,
+                        );
+                        let r0 = rr0.interleave_low(rr1);
+                        let r1 = rr0.interleave_high(rr1);
 
-                let ii0 = F::Vec::load(simd, transpose_tile_i, tile_offset);
-                let ii1 = F::Vec::load(simd, transpose_tile_i, tile_offset + micro_fft_size_padded);
-                let i0 = ii0.interleave_low(ii1);
-                let i1 = ii0.interleave_high(ii1);
+                        let ii0 = F::Vec::load(simd, transpose_tile_i, tile_offset);
+                        let ii1 = F::Vec::load(
+                            simd,
+                            transpose_tile_i,
+                            tile_offset + micro_fft_size_padded,
+                        );
+                        let i0 = ii0.interleave_low(ii1);
+                        let i1 = ii0.interleave_high(ii1);
 
-                F::Vec::store_complex::<IS_FORWARD>(simd, output, output_offset, r0, i0);
-                F::Vec::store_complex::<IS_FORWARD>(
-                    simd,
-                    output,
-                    output_offset + num_micro_ffts,
-                    r1,
-                    i1,
-                );
+                        F::Vec::store_complex::<IS_FORWARD>(simd, output, output_offset, r0, i0);
+                        F::Vec::store_complex::<IS_FORWARD>(
+                            simd,
+                            output,
+                            output_offset + num_micro_ffts,
+                            r1,
+                            i1,
+                        );
+                    }
+
+                    tile_row += lanes;
+                }
+                tile_col += lanes;
             }
-
-            tile_row += lanes;
-        }
-        tile_col += lanes;
-    }
+        },
+    )
 }
 
 /// Execute CFFT (pure Stockham for L1/L2 sizes, Bailey 4-step batched AoSoA for large sizes).
@@ -576,252 +624,267 @@ pub(crate) fn execute_cfft<const IS_FORWARD: bool, S: SimdPreferredWidth, F: Flo
     execute_hybrid_cfft::<IS_FORWARD, S, F>(simd, state, input, output);
 }
 
-#[cfg_attr(target_arch = "aarch64", inline(never))]
-#[cfg_attr(not(target_arch = "aarch64"), inline(always))]
+#[inline(never)]
 fn execute_hybrid_cfft<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
     simd: S,
     state: &mut CfftState<F>,
     input: &ComplexIn<'_, F>,
     output: &mut ComplexOut<'_, F>,
 ) {
-    // 1. Macro Cooley-Tukey DIF stages into workspace[..2 * macro_stride].
-    let two_macro = 2 * state.macro_stride;
-    let (macro_ws, rest) = state.workspace.split_at_mut(two_macro);
+    simd.vectorize(
+        #[inline(always)]
+        || {
+            // 1. Macro Cooley-Tukey DIF stages into workspace[..2 * macro_stride].
+            let two_macro = 2 * state.macro_stride;
+            let (macro_ws, rest) = state.workspace.split_at_mut(two_macro);
 
-    radix4_first_pass_dif_fused_aosoa::<IS_FORWARD, S, F>(
-        simd,
-        input,
-        macro_ws,
-        state.cfft_size,
-        &state.macro_w,
-    );
-    if state.num_macro_stages > 1 {
-        let width = state.cfft_size >> 4;
-        let w_off = state.macro_stages[0].w_stride;
-        radix4_dif_aosoa_depth_first::<S, F>(
-            simd,
-            macro_ws,
-            state.cfft_size,
-            width,
-            &state.macro_w[w_off..],
-            &state.macro_stages[1..],
-        );
-    }
-
-    // 2. Micro Stockham FFTs + tiled SIMD transpose.
-    let micro_fft_size = 1usize << state.micro_order;
-    let micro_fft_size_padded = micro_fft_size + get_transpose_padding::<F>();
-    let tile_stride = state.transpose_tile_stride;
-
-    let (transpose_tile_r, rest2) = rest.split_at_mut(tile_stride);
-    let (transpose_tile_i, micro_ws) = rest2.split_at_mut(tile_stride);
-
-    let mut tile_row_begin = 0usize;
-    while tile_row_begin < state.num_micro_ffts {
-        let tile_row_end =
-            (tile_row_begin + K_HYBRID_TRANSPOSE_TILE_ROWS).min(state.num_micro_ffts);
-        let num_tile_rows = tile_row_end - tile_row_begin;
-
-        for tile_row in 0..num_tile_rows {
-            let output_row = tile_row_begin + tile_row;
-            let macro_leaf_index = state.radix4_digit_reversal[output_row];
-            let leaf_start = 2 * macro_leaf_index * micro_fft_size;
-            let leaf_end = leaf_start + 2 * micro_fft_size;
-
-            let row_start = tile_row * micro_fft_size_padded;
-            let row_end = row_start + micro_fft_size;
-
-            execute_stockham_micro::<S, F>(
+            radix4_first_pass_dif_fused_aosoa::<IS_FORWARD, S, F>(
                 simd,
-                state.micro_order,
-                &state.micro_stages,
-                &state.micro_w,
-                &state.micro_w_strides,
-                &mut macro_ws[leaf_start..leaf_end],
-                micro_ws,
-                &mut transpose_tile_r[row_start..row_end],
-                &mut transpose_tile_i[row_start..row_end],
+                input,
+                macro_ws,
+                state.cfft_size,
+                &state.macro_w,
             );
-        }
+            if state.num_macro_stages > 1 {
+                let width = state.cfft_size >> 4;
+                let w_off = state.macro_stages[0].w_stride;
+                radix4_dif_aosoa_depth_first::<S, F>(
+                    simd,
+                    macro_ws,
+                    state.cfft_size,
+                    width,
+                    &state.macro_w[w_off..],
+                    &state.macro_stages[1..],
+                );
+            }
 
-        transpose_hybrid_tile::<IS_FORWARD, S, F>(
-            simd,
-            state.num_micro_ffts,
-            transpose_tile_r,
-            transpose_tile_i,
-            output,
-            micro_fft_size,
-            micro_fft_size_padded,
-            tile_row_begin,
-            num_tile_rows,
-        );
+            // 2. Micro Stockham FFTs + tiled SIMD transpose.
+            let micro_fft_size = 1usize << state.micro_order;
+            let micro_fft_size_padded = micro_fft_size + get_transpose_padding::<F>();
+            let tile_stride = state.transpose_tile_stride;
 
-        tile_row_begin = tile_row_end;
-    }
+            let (transpose_tile_r, rest2) = rest.split_at_mut(tile_stride);
+            let (transpose_tile_i, micro_ws) = rest2.split_at_mut(tile_stride);
+
+            let mut tile_row_begin = 0usize;
+            while tile_row_begin < state.num_micro_ffts {
+                let tile_row_end =
+                    (tile_row_begin + K_HYBRID_TRANSPOSE_TILE_ROWS).min(state.num_micro_ffts);
+                let num_tile_rows = tile_row_end - tile_row_begin;
+
+                for tile_row in 0..num_tile_rows {
+                    let output_row = tile_row_begin + tile_row;
+                    let macro_leaf_index = state.radix4_digit_reversal[output_row];
+                    let leaf_start = 2 * macro_leaf_index * micro_fft_size;
+                    let leaf_end = leaf_start + 2 * micro_fft_size;
+
+                    let row_start = tile_row * micro_fft_size_padded;
+                    let row_end = row_start + micro_fft_size;
+
+                    execute_stockham_micro::<S, F>(
+                        simd,
+                        state.micro_order,
+                        &state.micro_stages,
+                        &state.micro_w,
+                        &state.micro_w_strides,
+                        &mut macro_ws[leaf_start..leaf_end],
+                        micro_ws,
+                        &mut transpose_tile_r[row_start..row_end],
+                        &mut transpose_tile_i[row_start..row_end],
+                    );
+                }
+
+                transpose_hybrid_tile::<IS_FORWARD, S, F>(
+                    simd,
+                    state.num_micro_ffts,
+                    transpose_tile_r,
+                    transpose_tile_i,
+                    output,
+                    micro_fft_size,
+                    micro_fft_size_padded,
+                    tile_row_begin,
+                    num_tile_rows,
+                );
+
+                tile_row_begin = tile_row_end;
+            }
+        },
+    )
 }
 
 /// In-place RFFT forward post-processing directly on the `N/2 + 1` complex output buffer.
 /// Eliminates the separate `rfft_buf_re`/`rfft_buf_im` copy (matching `execute_rfft_forward_post_inplace`).
-#[cfg_attr(target_arch = "aarch64", inline(never))]
-#[cfg_attr(not(target_arch = "aarch64"), inline(always))]
+#[inline(never)]
 pub(crate) fn execute_rfft_forward_post_inplace<S: Simd, F: FloatSimd<S>>(
     simd: S,
     output: &mut ComplexOut<'_, F>,
     cfft_order: usize,
     w: &[F],
 ) {
-    let cfft_size = 1usize << cfft_order;
-    let (r0, i0) = output.load_scalar::<true>(0);
-    output.store_scalar::<true>(0, r0 + i0, F::ZERO);
-    output.store_scalar::<true>(cfft_size, r0 - i0, F::ZERO);
-
-    let num_elements = cfft_size >> 1;
-    if num_elements == 0 {
-        return;
-    }
-
-    let step = rfft_lanes_for_order::<F>(cfft_order);
-    let lanes = F::LANES;
-
-    if step == lanes {
-        let num_blocks = num_elements / lanes;
-        let pair = lanes << 1;
-
+    simd.vectorize(
         #[inline(always)]
-        fn rfft_inplace_butterfly<S: Simd, F: FloatSimd<S>>(
-            simd: S,
-            r1: F::Vec,
-            i1: F::Vec,
-            r2_raw: F::Vec,
-            i2_raw: F::Vec,
-            wb: &[F],
-        ) -> ((F::Vec, F::Vec), (F::Vec, F::Vec)) {
+        || {
+            let cfft_size = 1usize << cfft_order;
+            let (r0, i0) = output.load_scalar::<true>(0);
+            output.store_scalar::<true>(0, r0 + i0, F::ZERO);
+            output.store_scalar::<true>(cfft_size, r0 - i0, F::ZERO);
+
+            let num_elements = cfft_size >> 1;
+            if num_elements == 0 {
+                return;
+            }
+
+            let step = rfft_lanes_for_order::<F>(cfft_order);
             let lanes = F::LANES;
-            let r2 = r2_raw.reverse(simd);
-            let i2 = i2_raw.reverse(simd);
-            let (wc_s, ws_s) = wb.split_at(lanes);
-            let wc = F::Vec::load_slice(simd, wc_s);
-            let ws = F::Vec::load_slice(simd, ws_s);
-            let si = i1 + i2;
-            let dr = r1 - r2;
-            let xr_k = dr.nmadd(ws, si.madd(wc, r1));
-            let xi_k = dr.nmadd(wc, si.nmadd(ws, i1));
-            let xr_m = dr.madd(ws, si.nmadd(wc, r2));
-            let xi_m = dr.nmadd(wc, si.nmadd(ws, i2));
-            ((xr_k, xi_k), (xr_m.reverse(simd), xi_m.reverse(simd)))
-        }
 
-        let disjoint_blocks = num_blocks - 1;
-        let disjoint_elems = disjoint_blocks * lanes;
-        if disjoint_blocks > 0 {
-            let w_all = &w[..disjoint_blocks * pair];
-            match output {
-                ComplexOut::AoS(s) => {
-                    let (left_part, right_part) = s[..cfft_size].split_at_mut(num_elements);
-                    let out_l = &mut left_part[1..1 + disjoint_elems];
-                    let out_r = &mut right_part[num_elements - disjoint_elems..];
-                    for ((dl, dr), wb) in out_l
-                        .chunks_exact_mut(lanes)
-                        .zip(out_r.chunks_exact_mut(lanes).rev())
-                        .zip(w_all.chunks_exact(pair))
-                    {
-                        let (r1, i1) = F::Vec::load_aos_slice::<true>(simd, dl);
-                        let (r2, i2) = F::Vec::load_aos_slice::<true>(simd, dr);
-                        let ((xr_k, xi_k), (xr_m, xi_m)) =
-                            rfft_inplace_butterfly::<S, F>(simd, r1, i1, r2, i2, wb);
-                        xr_k.store_aos_slice::<true>(xi_k, dl);
-                        xr_m.store_aos_slice::<true>(xi_m, dr);
+            if step == lanes {
+                let num_blocks = num_elements / lanes;
+                let pair = lanes << 1;
+
+                #[inline(always)]
+                fn rfft_inplace_butterfly<S: Simd, F: FloatSimd<S>>(
+                    simd: S,
+                    r1: F::Vec,
+                    i1: F::Vec,
+                    r2_raw: F::Vec,
+                    i2_raw: F::Vec,
+                    wb: &[F],
+                ) -> ((F::Vec, F::Vec), (F::Vec, F::Vec)) {
+                    let lanes = F::LANES;
+                    let r2 = r2_raw.reverse(simd);
+                    let i2 = i2_raw.reverse(simd);
+                    let (wc_s, ws_s) = wb.split_at(lanes);
+                    let wc = F::Vec::load_slice(simd, wc_s);
+                    let ws = F::Vec::load_slice(simd, ws_s);
+                    let si = i1 + i2;
+                    let dr = r1 - r2;
+                    let xr_k = dr.nmadd(ws, si.madd(wc, r1));
+                    let xi_k = dr.nmadd(wc, si.nmadd(ws, i1));
+                    let xr_m = dr.madd(ws, si.nmadd(wc, r2));
+                    let xi_m = dr.nmadd(wc, si.nmadd(ws, i2));
+                    ((xr_k, xi_k), (xr_m.reverse(simd), xi_m.reverse(simd)))
+                }
+
+                let disjoint_blocks = num_blocks - 1;
+                let disjoint_elems = disjoint_blocks * lanes;
+                if disjoint_blocks > 0 {
+                    let w_all = &w[..disjoint_blocks * pair];
+                    match output {
+                        ComplexOut::AoS(s) => {
+                            let (left_part, right_part) = s[..cfft_size].split_at_mut(num_elements);
+                            let out_l = &mut left_part[1..1 + disjoint_elems];
+                            let out_r = &mut right_part[num_elements - disjoint_elems..];
+                            for ((dl, dr), wb) in out_l
+                                .chunks_exact_mut(lanes)
+                                .zip(out_r.chunks_exact_mut(lanes).rev())
+                                .zip(w_all.chunks_exact(pair))
+                            {
+                                let (r1, i1) = F::Vec::load_aos_slice::<true>(simd, dl);
+                                let (r2, i2) = F::Vec::load_aos_slice::<true>(simd, dr);
+                                let ((xr_k, xi_k), (xr_m, xi_m)) =
+                                    rfft_inplace_butterfly::<S, F>(simd, r1, i1, r2, i2, wb);
+                                xr_k.store_aos_slice::<true>(xi_k, dl);
+                                xr_m.store_aos_slice::<true>(xi_m, dr);
+                            }
+                        }
+                        ComplexOut::SoA(out_re, out_im) => {
+                            let (re_l_part, re_r_part) =
+                                out_re[..cfft_size].split_at_mut(num_elements);
+                            let (im_l_part, im_r_part) =
+                                out_im[..cfft_size].split_at_mut(num_elements);
+                            let re_l = &mut re_l_part[1..1 + disjoint_elems];
+                            let re_r = &mut re_r_part[num_elements - disjoint_elems..];
+                            let im_l = &mut im_l_part[1..1 + disjoint_elems];
+                            let im_r = &mut im_r_part[num_elements - disjoint_elems..];
+                            for ((((dr_l, di_l), dr_r), di_r), wb) in re_l
+                                .chunks_exact_mut(lanes)
+                                .zip(im_l.chunks_exact_mut(lanes))
+                                .zip(re_r.chunks_exact_mut(lanes).rev())
+                                .zip(im_r.chunks_exact_mut(lanes).rev())
+                                .zip(w_all.chunks_exact(pair))
+                            {
+                                let r1 = F::Vec::load_slice(simd, dr_l);
+                                let i1 = F::Vec::load_slice(simd, di_l);
+                                let r2 = F::Vec::load_slice(simd, dr_r);
+                                let i2 = F::Vec::load_slice(simd, di_r);
+                                let ((xr_k, xi_k), (xr_m, xi_m)) =
+                                    rfft_inplace_butterfly::<S, F>(simd, r1, i1, r2, i2, wb);
+                                xr_k.store_slice_at(dr_l);
+                                xi_k.store_slice_at(di_l);
+                                xr_m.store_slice_at(dr_r);
+                                xi_m.store_slice_at(di_r);
+                            }
+                        }
+                        ComplexOut::Interleaved(s) => {
+                            let (left_part, right_part) =
+                                s[..cfft_size << 1].split_at_mut(num_elements << 1);
+                            let out_l = &mut left_part[2..2 + (disjoint_elems << 1)];
+                            let out_r = &mut right_part[(num_elements - disjoint_elems) << 1..];
+                            for ((dl, dr), wb) in out_l
+                                .chunks_exact_mut(pair)
+                                .zip(out_r.chunks_exact_mut(pair).rev())
+                                .zip(w_all.chunks_exact(pair))
+                            {
+                                let (r1, i1) = F::Vec::load_interleaved_slice::<true>(simd, dl);
+                                let (r2, i2) = F::Vec::load_interleaved_slice::<true>(simd, dr);
+                                let ((xr_k, xi_k), (xr_m, xi_m)) =
+                                    rfft_inplace_butterfly::<S, F>(simd, r1, i1, r2, i2, wb);
+                                xr_k.store_interleaved_slice::<true>(xi_k, dl);
+                                xr_m.store_interleaved_slice::<true>(xi_m, dr);
+                            }
+                        }
                     }
                 }
-                ComplexOut::SoA(out_re, out_im) => {
-                    let (re_l_part, re_r_part) = out_re[..cfft_size].split_at_mut(num_elements);
-                    let (im_l_part, im_r_part) = out_im[..cfft_size].split_at_mut(num_elements);
-                    let re_l = &mut re_l_part[1..1 + disjoint_elems];
-                    let re_r = &mut re_r_part[num_elements - disjoint_elems..];
-                    let im_l = &mut im_l_part[1..1 + disjoint_elems];
-                    let im_r = &mut im_r_part[num_elements - disjoint_elems..];
-                    for ((((dr_l, di_l), dr_r), di_r), wb) in re_l
-                        .chunks_exact_mut(lanes)
-                        .zip(im_l.chunks_exact_mut(lanes))
-                        .zip(re_r.chunks_exact_mut(lanes).rev())
-                        .zip(im_r.chunks_exact_mut(lanes).rev())
-                        .zip(w_all.chunks_exact(pair))
-                    {
-                        let r1 = F::Vec::load_slice(simd, dr_l);
-                        let i1 = F::Vec::load_slice(simd, di_l);
-                        let r2 = F::Vec::load_slice(simd, dr_r);
-                        let i2 = F::Vec::load_slice(simd, di_r);
-                        let ((xr_k, xi_k), (xr_m, xi_m)) =
-                            rfft_inplace_butterfly::<S, F>(simd, r1, i1, r2, i2, wb);
-                        xr_k.store_slice_at(dr_l);
-                        xi_k.store_slice_at(di_l);
-                        xr_m.store_slice_at(dr_r);
-                        xi_m.store_slice_at(di_r);
-                    }
-                }
-                ComplexOut::Interleaved(s) => {
-                    let (left_part, right_part) =
-                        s[..cfft_size << 1].split_at_mut(num_elements << 1);
-                    let out_l = &mut left_part[2..2 + (disjoint_elems << 1)];
-                    let out_r = &mut right_part[(num_elements - disjoint_elems) << 1..];
-                    for ((dl, dr), wb) in out_l
-                        .chunks_exact_mut(pair)
-                        .zip(out_r.chunks_exact_mut(pair).rev())
-                        .zip(w_all.chunks_exact(pair))
-                    {
-                        let (r1, i1) = F::Vec::load_interleaved_slice::<true>(simd, dl);
-                        let (r2, i2) = F::Vec::load_interleaved_slice::<true>(simd, dr);
-                        let ((xr_k, xi_k), (xr_m, xi_m)) =
-                            rfft_inplace_butterfly::<S, F>(simd, r1, i1, r2, i2, wb);
-                        xr_k.store_interleaved_slice::<true>(xi_k, dl);
-                        xr_m.store_interleaved_slice::<true>(xi_m, dr);
+
+                // Single center block overlapping at `num_elements` (`cfft_size / 2`).
+                let b = disjoint_blocks;
+                let k = b * lanes + 1;
+                let mirror = cfft_size - k - lanes + 1;
+                let (r1, i1) = F::Vec::load_complex_out::<true>(simd, output, k);
+                let (r2, i2) = F::Vec::load_complex_out::<true>(simd, output, mirror);
+                let ((xr_k, xi_k), (xr_m, xi_m)) = rfft_inplace_butterfly::<S, F>(
+                    simd,
+                    r1,
+                    i1,
+                    r2,
+                    i2,
+                    &w[b * pair..(b + 1) * pair],
+                );
+                F::Vec::store_complex::<true>(simd, output, k, xr_k, xi_k);
+                F::Vec::store_complex::<true>(simd, output, mirror, xr_m, xi_m);
+            } else {
+                let num_blocks = num_elements.div_ceil(step);
+                for b in 0..num_blocks {
+                    for l in 0..step {
+                        let k = b * step + l + 1;
+                        if k > num_elements {
+                            continue;
+                        }
+                        let mirror = cfft_size - k;
+                        let (r1, i1) = output.load_scalar::<true>(k);
+                        let (r2, i2) = output.load_scalar::<true>(mirror);
+                        let wc = w[b * step * 2 + l];
+                        let ws = w[b * step * 2 + step + l];
+
+                        let si = i1 + i2;
+                        let dr = r1 - r2;
+
+                        let xr_k = (r1 + si * wc) - dr * ws;
+                        let xi_k = (i1 - si * ws) - dr * wc;
+                        let xr_m = (r2 - si * wc) + dr * ws;
+                        let xi_m = (i2 - si * ws) - dr * wc;
+
+                        output.store_scalar::<true>(k, xr_k, xi_k);
+                        output.store_scalar::<true>(mirror, xr_m, xi_m);
                     }
                 }
             }
-        }
-
-        // Single center block overlapping at `num_elements` (`cfft_size / 2`).
-        let b = disjoint_blocks;
-        let k = b * lanes + 1;
-        let mirror = cfft_size - k - lanes + 1;
-        let (r1, i1) = F::Vec::load_complex_out::<true>(simd, output, k);
-        let (r2, i2) = F::Vec::load_complex_out::<true>(simd, output, mirror);
-        let ((xr_k, xi_k), (xr_m, xi_m)) =
-            rfft_inplace_butterfly::<S, F>(simd, r1, i1, r2, i2, &w[b * pair..(b + 1) * pair]);
-        F::Vec::store_complex::<true>(simd, output, k, xr_k, xi_k);
-        F::Vec::store_complex::<true>(simd, output, mirror, xr_m, xi_m);
-    } else {
-        let num_blocks = num_elements.div_ceil(step);
-        for b in 0..num_blocks {
-            for l in 0..step {
-                let k = b * step + l + 1;
-                if k > num_elements {
-                    continue;
-                }
-                let mirror = cfft_size - k;
-                let (r1, i1) = output.load_scalar::<true>(k);
-                let (r2, i2) = output.load_scalar::<true>(mirror);
-                let wc = w[b * step * 2 + l];
-                let ws = w[b * step * 2 + step + l];
-
-                let si = i1 + i2;
-                let dr = r1 - r2;
-
-                let xr_k = (r1 + si * wc) - dr * ws;
-                let xi_k = (i1 - si * ws) - dr * wc;
-                let xr_m = (r2 - si * wc) + dr * ws;
-                let xi_m = (i2 - si * ws) - dr * wc;
-
-                output.store_scalar::<true>(k, xr_k, xi_k);
-                output.store_scalar::<true>(mirror, xr_m, xi_m);
-            }
-        }
-    }
+        },
+    )
 }
 
 /// RFFT forward post-processing: SoA half-size CFFT output -> `N/2 + 1` complex bins.
-#[cfg_attr(target_arch = "aarch64", inline(never))]
-#[cfg_attr(not(target_arch = "aarch64"), inline(always))]
+#[inline(never)]
 pub(crate) fn execute_rfft_forward_post<S: Simd, F: FloatSimd<S>>(
     simd: S,
     in_re: &[F],
@@ -830,178 +893,187 @@ pub(crate) fn execute_rfft_forward_post<S: Simd, F: FloatSimd<S>>(
     cfft_order: usize,
     w: &[F],
 ) {
-    let cfft_size = 1usize << cfft_order;
-    let r0 = in_re[0];
-    let i0 = in_im[0];
-    output.store_scalar::<true>(0, r0 + i0, F::ZERO);
-    output.store_scalar::<true>(cfft_size, r0 - i0, F::ZERO);
-
-    let num_elements = cfft_size >> 1;
-    if num_elements == 0 {
-        return;
-    }
-
-    let step = rfft_lanes_for_order::<F>(cfft_order);
-    let lanes = F::LANES;
-
-    if step == lanes {
-        let num_blocks = num_elements / lanes;
-        let pair = lanes << 1;
-
+    simd.vectorize(
         #[inline(always)]
-        fn rfft_fwd_butterfly<S: Simd, F: FloatSimd<S>>(
-            simd: S,
-            r1_s: &[F],
-            i1_s: &[F],
-            r2_s: &[F],
-            i2_s: &[F],
-            wb: &[F],
-        ) -> ((F::Vec, F::Vec), (F::Vec, F::Vec)) {
+        || {
+            let cfft_size = 1usize << cfft_order;
+            let r0 = in_re[0];
+            let i0 = in_im[0];
+            output.store_scalar::<true>(0, r0 + i0, F::ZERO);
+            output.store_scalar::<true>(cfft_size, r0 - i0, F::ZERO);
+
+            let num_elements = cfft_size >> 1;
+            if num_elements == 0 {
+                return;
+            }
+
+            let step = rfft_lanes_for_order::<F>(cfft_order);
             let lanes = F::LANES;
-            let r1 = F::Vec::load_slice(simd, r1_s);
-            let i1 = F::Vec::load_slice(simd, i1_s);
-            let r2 = F::Vec::load_slice(simd, r2_s).reverse(simd);
-            let i2 = F::Vec::load_slice(simd, i2_s).reverse(simd);
-            let (wc_s, ws_s) = wb.split_at(lanes);
-            let wc = F::Vec::load_slice(simd, wc_s);
-            let ws = F::Vec::load_slice(simd, ws_s);
-            let si = i1 + i2;
-            let dr = r1 - r2;
-            let xr_k = dr.nmadd(ws, si.madd(wc, r1));
-            let xi_k = dr.nmadd(wc, si.nmadd(ws, i1));
-            let xr_m = dr.madd(ws, si.nmadd(wc, r2));
-            let xi_m = dr.nmadd(wc, si.nmadd(ws, i2));
-            ((xr_k, xi_k), (xr_m.reverse(simd), xi_m.reverse(simd)))
-        }
 
-        // Disjoint prefix/suffix blocks (0..num_blocks - 1): zero bounds checks!
-        let disjoint_blocks = num_blocks - 1;
-        let disjoint_elems = disjoint_blocks * lanes;
-        if disjoint_blocks > 0 {
-            let r1_all = &in_re[1..1 + disjoint_elems];
-            let i1_all = &in_im[1..1 + disjoint_elems];
-            let r2_all = &in_re[cfft_size - disjoint_elems..cfft_size];
-            let i2_all = &in_im[cfft_size - disjoint_elems..cfft_size];
-            let w_all = &w[..disjoint_blocks * pair];
+            if step == lanes {
+                let num_blocks = num_elements / lanes;
+                let pair = lanes << 1;
 
-            match output {
-                ComplexOut::AoS(s) => {
-                    let (left_part, right_part) = s[..cfft_size].split_at_mut(num_elements);
-                    let out_l = &mut left_part[1..1 + disjoint_elems];
-                    let out_r = &mut right_part[num_elements - disjoint_elems..];
-                    for ((((((r1_s, i1_s), r2_s), i2_s), wb), dl), dr) in r1_all
-                        .chunks_exact(lanes)
-                        .zip(i1_all.chunks_exact(lanes))
-                        .zip(r2_all.chunks_exact(lanes).rev())
-                        .zip(i2_all.chunks_exact(lanes).rev())
-                        .zip(w_all.chunks_exact(pair))
-                        .zip(out_l.chunks_exact_mut(lanes))
-                        .zip(out_r.chunks_exact_mut(lanes).rev())
-                    {
-                        let ((xr_k, xi_k), (xr_m, xi_m)) =
-                            rfft_fwd_butterfly::<S, F>(simd, r1_s, i1_s, r2_s, i2_s, wb);
-                        xr_k.store_aos_slice::<true>(xi_k, dl);
-                        xr_m.store_aos_slice::<true>(xi_m, dr);
+                #[inline(always)]
+                fn rfft_fwd_butterfly<S: Simd, F: FloatSimd<S>>(
+                    simd: S,
+                    r1_s: &[F],
+                    i1_s: &[F],
+                    r2_s: &[F],
+                    i2_s: &[F],
+                    wb: &[F],
+                ) -> ((F::Vec, F::Vec), (F::Vec, F::Vec)) {
+                    let lanes = F::LANES;
+                    let r1 = F::Vec::load_slice(simd, r1_s);
+                    let i1 = F::Vec::load_slice(simd, i1_s);
+                    let r2 = F::Vec::load_slice(simd, r2_s).reverse(simd);
+                    let i2 = F::Vec::load_slice(simd, i2_s).reverse(simd);
+                    let (wc_s, ws_s) = wb.split_at(lanes);
+                    let wc = F::Vec::load_slice(simd, wc_s);
+                    let ws = F::Vec::load_slice(simd, ws_s);
+                    let si = i1 + i2;
+                    let dr = r1 - r2;
+                    let xr_k = dr.nmadd(ws, si.madd(wc, r1));
+                    let xi_k = dr.nmadd(wc, si.nmadd(ws, i1));
+                    let xr_m = dr.madd(ws, si.nmadd(wc, r2));
+                    let xi_m = dr.nmadd(wc, si.nmadd(ws, i2));
+                    ((xr_k, xi_k), (xr_m.reverse(simd), xi_m.reverse(simd)))
+                }
+
+                // Disjoint prefix/suffix blocks (0..num_blocks - 1): zero bounds checks!
+                let disjoint_blocks = num_blocks - 1;
+                let disjoint_elems = disjoint_blocks * lanes;
+                if disjoint_blocks > 0 {
+                    let r1_all = &in_re[1..1 + disjoint_elems];
+                    let i1_all = &in_im[1..1 + disjoint_elems];
+                    let r2_all = &in_re[cfft_size - disjoint_elems..cfft_size];
+                    let i2_all = &in_im[cfft_size - disjoint_elems..cfft_size];
+                    let w_all = &w[..disjoint_blocks * pair];
+
+                    match output {
+                        ComplexOut::AoS(s) => {
+                            let (left_part, right_part) = s[..cfft_size].split_at_mut(num_elements);
+                            let out_l = &mut left_part[1..1 + disjoint_elems];
+                            let out_r = &mut right_part[num_elements - disjoint_elems..];
+                            for ((((((r1_s, i1_s), r2_s), i2_s), wb), dl), dr) in r1_all
+                                .chunks_exact(lanes)
+                                .zip(i1_all.chunks_exact(lanes))
+                                .zip(r2_all.chunks_exact(lanes).rev())
+                                .zip(i2_all.chunks_exact(lanes).rev())
+                                .zip(w_all.chunks_exact(pair))
+                                .zip(out_l.chunks_exact_mut(lanes))
+                                .zip(out_r.chunks_exact_mut(lanes).rev())
+                            {
+                                let ((xr_k, xi_k), (xr_m, xi_m)) =
+                                    rfft_fwd_butterfly::<S, F>(simd, r1_s, i1_s, r2_s, i2_s, wb);
+                                xr_k.store_aos_slice::<true>(xi_k, dl);
+                                xr_m.store_aos_slice::<true>(xi_m, dr);
+                            }
+                        }
+                        ComplexOut::SoA(out_re, out_im) => {
+                            let (re_l_part, re_r_part) =
+                                out_re[..cfft_size].split_at_mut(num_elements);
+                            let (im_l_part, im_r_part) =
+                                out_im[..cfft_size].split_at_mut(num_elements);
+                            let re_l = &mut re_l_part[1..1 + disjoint_elems];
+                            let re_r = &mut re_r_part[num_elements - disjoint_elems..];
+                            let im_l = &mut im_l_part[1..1 + disjoint_elems];
+                            let im_r = &mut im_r_part[num_elements - disjoint_elems..];
+                            for (
+                                (((((((r1_s, i1_s), r2_s), i2_s), wb), dr_l), di_l), dr_r),
+                                di_r,
+                            ) in r1_all
+                                .chunks_exact(lanes)
+                                .zip(i1_all.chunks_exact(lanes))
+                                .zip(r2_all.chunks_exact(lanes).rev())
+                                .zip(i2_all.chunks_exact(lanes).rev())
+                                .zip(w_all.chunks_exact(pair))
+                                .zip(re_l.chunks_exact_mut(lanes))
+                                .zip(im_l.chunks_exact_mut(lanes))
+                                .zip(re_r.chunks_exact_mut(lanes).rev())
+                                .zip(im_r.chunks_exact_mut(lanes).rev())
+                            {
+                                let ((xr_k, xi_k), (xr_m, xi_m)) =
+                                    rfft_fwd_butterfly::<S, F>(simd, r1_s, i1_s, r2_s, i2_s, wb);
+                                xr_k.store_slice_at(dr_l);
+                                xi_k.store_slice_at(di_l);
+                                xr_m.store_slice_at(dr_r);
+                                xi_m.store_slice_at(di_r);
+                            }
+                        }
+                        ComplexOut::Interleaved(s) => {
+                            let (left_part, right_part) =
+                                s[..cfft_size << 1].split_at_mut(num_elements << 1);
+                            let out_l = &mut left_part[2..2 + (disjoint_elems << 1)];
+                            let out_r = &mut right_part[(num_elements - disjoint_elems) << 1..];
+                            for ((((((r1_s, i1_s), r2_s), i2_s), wb), dl), dr) in r1_all
+                                .chunks_exact(lanes)
+                                .zip(i1_all.chunks_exact(lanes))
+                                .zip(r2_all.chunks_exact(lanes).rev())
+                                .zip(i2_all.chunks_exact(lanes).rev())
+                                .zip(w_all.chunks_exact(pair))
+                                .zip(out_l.chunks_exact_mut(pair))
+                                .zip(out_r.chunks_exact_mut(pair).rev())
+                            {
+                                let ((xr_k, xi_k), (xr_m, xi_m)) =
+                                    rfft_fwd_butterfly::<S, F>(simd, r1_s, i1_s, r2_s, i2_s, wb);
+                                xr_k.store_interleaved_slice::<true>(xi_k, dl);
+                                xr_m.store_interleaved_slice::<true>(xi_m, dr);
+                            }
+                        }
                     }
                 }
-                ComplexOut::SoA(out_re, out_im) => {
-                    let (re_l_part, re_r_part) = out_re[..cfft_size].split_at_mut(num_elements);
-                    let (im_l_part, im_r_part) = out_im[..cfft_size].split_at_mut(num_elements);
-                    let re_l = &mut re_l_part[1..1 + disjoint_elems];
-                    let re_r = &mut re_r_part[num_elements - disjoint_elems..];
-                    let im_l = &mut im_l_part[1..1 + disjoint_elems];
-                    let im_r = &mut im_r_part[num_elements - disjoint_elems..];
-                    for ((((((((r1_s, i1_s), r2_s), i2_s), wb), dr_l), di_l), dr_r), di_r) in r1_all
-                        .chunks_exact(lanes)
-                        .zip(i1_all.chunks_exact(lanes))
-                        .zip(r2_all.chunks_exact(lanes).rev())
-                        .zip(i2_all.chunks_exact(lanes).rev())
-                        .zip(w_all.chunks_exact(pair))
-                        .zip(re_l.chunks_exact_mut(lanes))
-                        .zip(im_l.chunks_exact_mut(lanes))
-                        .zip(re_r.chunks_exact_mut(lanes).rev())
-                        .zip(im_r.chunks_exact_mut(lanes).rev())
-                    {
-                        let ((xr_k, xi_k), (xr_m, xi_m)) =
-                            rfft_fwd_butterfly::<S, F>(simd, r1_s, i1_s, r2_s, i2_s, wb);
-                        xr_k.store_slice_at(dr_l);
-                        xi_k.store_slice_at(di_l);
-                        xr_m.store_slice_at(dr_r);
-                        xi_m.store_slice_at(di_r);
-                    }
-                }
-                ComplexOut::Interleaved(s) => {
-                    let (left_part, right_part) =
-                        s[..cfft_size << 1].split_at_mut(num_elements << 1);
-                    let out_l = &mut left_part[2..2 + (disjoint_elems << 1)];
-                    let out_r = &mut right_part[(num_elements - disjoint_elems) << 1..];
-                    for ((((((r1_s, i1_s), r2_s), i2_s), wb), dl), dr) in r1_all
-                        .chunks_exact(lanes)
-                        .zip(i1_all.chunks_exact(lanes))
-                        .zip(r2_all.chunks_exact(lanes).rev())
-                        .zip(i2_all.chunks_exact(lanes).rev())
-                        .zip(w_all.chunks_exact(pair))
-                        .zip(out_l.chunks_exact_mut(pair))
-                        .zip(out_r.chunks_exact_mut(pair).rev())
-                    {
-                        let ((xr_k, xi_k), (xr_m, xi_m)) =
-                            rfft_fwd_butterfly::<S, F>(simd, r1_s, i1_s, r2_s, i2_s, wb);
-                        xr_k.store_interleaved_slice::<true>(xi_k, dl);
-                        xr_m.store_interleaved_slice::<true>(xi_m, dr);
+
+                // Single center block overlapping at `num_elements` (`cfft_size / 2`).
+                let b = disjoint_blocks;
+                let k = b * lanes + 1;
+                let mirror = cfft_size - k - lanes + 1;
+                let ((xr_k, xi_k), (xr_m, xi_m)) = rfft_fwd_butterfly::<S, F>(
+                    simd,
+                    &in_re[k..k + lanes],
+                    &in_im[k..k + lanes],
+                    &in_re[mirror..mirror + lanes],
+                    &in_im[mirror..mirror + lanes],
+                    &w[b * pair..(b + 1) * pair],
+                );
+                F::Vec::store_complex::<true>(simd, output, k, xr_k, xi_k);
+                F::Vec::store_complex::<true>(simd, output, mirror, xr_m, xi_m);
+            } else {
+                // Small orders (N = 4, 8 for f32; N = 4 for f64)
+                let num_blocks = num_elements.div_ceil(step);
+                for b in 0..num_blocks {
+                    for l in 0..step {
+                        let k = b * step + l + 1;
+                        if k > num_elements {
+                            continue;
+                        }
+                        let mirror = cfft_size - k;
+                        let r1 = in_re[k];
+                        let i1 = in_im[k];
+                        let r2 = in_re[mirror];
+                        let i2 = in_im[mirror];
+                        let wc = w[b * step * 2 + l];
+                        let ws = w[b * step * 2 + step + l];
+
+                        let si = i1 + i2;
+                        let dr = r1 - r2;
+
+                        let xr_k = (r1 + si * wc) - dr * ws;
+                        let xi_k = (i1 - si * ws) - dr * wc;
+                        let xr_m = (r2 - si * wc) + dr * ws;
+                        let xi_m = (i2 - si * ws) - dr * wc;
+
+                        output.store_scalar::<true>(k, xr_k, xi_k);
+                        output.store_scalar::<true>(mirror, xr_m, xi_m);
                     }
                 }
             }
-        }
-
-        // Single center block overlapping at `num_elements` (`cfft_size / 2`).
-        let b = disjoint_blocks;
-        let k = b * lanes + 1;
-        let mirror = cfft_size - k - lanes + 1;
-        let ((xr_k, xi_k), (xr_m, xi_m)) = rfft_fwd_butterfly::<S, F>(
-            simd,
-            &in_re[k..k + lanes],
-            &in_im[k..k + lanes],
-            &in_re[mirror..mirror + lanes],
-            &in_im[mirror..mirror + lanes],
-            &w[b * pair..(b + 1) * pair],
-        );
-        F::Vec::store_complex::<true>(simd, output, k, xr_k, xi_k);
-        F::Vec::store_complex::<true>(simd, output, mirror, xr_m, xi_m);
-    } else {
-        // Small orders (N = 4, 8 for f32; N = 4 for f64)
-        let num_blocks = num_elements.div_ceil(step);
-        for b in 0..num_blocks {
-            for l in 0..step {
-                let k = b * step + l + 1;
-                if k > num_elements {
-                    continue;
-                }
-                let mirror = cfft_size - k;
-                let r1 = in_re[k];
-                let i1 = in_im[k];
-                let r2 = in_re[mirror];
-                let i2 = in_im[mirror];
-                let wc = w[b * step * 2 + l];
-                let ws = w[b * step * 2 + step + l];
-
-                let si = i1 + i2;
-                let dr = r1 - r2;
-
-                let xr_k = (r1 + si * wc) - dr * ws;
-                let xi_k = (i1 - si * ws) - dr * wc;
-                let xr_m = (r2 - si * wc) + dr * ws;
-                let xi_m = (i2 - si * ws) - dr * wc;
-
-                output.store_scalar::<true>(k, xr_k, xi_k);
-                output.store_scalar::<true>(mirror, xr_m, xi_m);
-            }
-        }
-    }
+        },
+    )
 }
 
 /// RFFT backward pre-processing: `N/2 + 1` complex bins -> SoA half-size CFFT input.
-#[cfg_attr(target_arch = "aarch64", inline(never))]
-#[cfg_attr(not(target_arch = "aarch64"), inline(always))]
+#[inline(never)]
 pub(crate) fn execute_rfft_backward_pre<S: Simd, F: FloatSimd<S>>(
     simd: S,
     input: &ComplexIn<'_, F>,
@@ -1010,176 +1082,184 @@ pub(crate) fn execute_rfft_backward_pre<S: Simd, F: FloatSimd<S>>(
     cfft_order: usize,
     w: &[F],
 ) {
-    let cfft_size = 1usize << cfft_order;
-    let (r0, _) = input.load_scalar::<true>(0);
-    let (r_nyq, _) = input.load_scalar::<true>(cfft_size);
-    out_re[0] = (r0 + r_nyq) * F::HALF;
-    out_im[0] = (r0 - r_nyq) * F::HALF;
-
-    let num_elements = cfft_size >> 1;
-    if num_elements == 0 {
-        return;
-    }
-
-    let step = rfft_lanes_for_order::<F>(cfft_order);
-    let lanes = F::LANES;
-
-    if step == lanes {
-        let num_blocks = num_elements / lanes;
-        let pair = lanes << 1;
-
+    simd.vectorize(
         #[inline(always)]
-        fn rfft_bwd_butterfly<S: Simd, F: FloatSimd<S>>(
-            simd: S,
-            r1: F::Vec,
-            i1: F::Vec,
-            r2_raw: F::Vec,
-            i2_raw: F::Vec,
-            wb: &[F],
-        ) -> ((F::Vec, F::Vec), (F::Vec, F::Vec)) {
+        || {
+            let cfft_size = 1usize << cfft_order;
+            let (r0, _) = input.load_scalar::<true>(0);
+            let (r_nyq, _) = input.load_scalar::<true>(cfft_size);
+            out_re[0] = (r0 + r_nyq) * F::HALF;
+            out_im[0] = (r0 - r_nyq) * F::HALF;
+
+            let num_elements = cfft_size >> 1;
+            if num_elements == 0 {
+                return;
+            }
+
+            let step = rfft_lanes_for_order::<F>(cfft_order);
             let lanes = F::LANES;
-            let r2 = r2_raw.reverse(simd);
-            let i2 = i2_raw.reverse(simd);
-            let (wc_s, ws_s) = wb.split_at(lanes);
-            let wc = F::Vec::load_slice(simd, wc_s);
-            let ws = F::Vec::load_slice(simd, ws_s);
-            let si = i1 + i2;
-            let dr = r1 - r2;
-            let zr_k = dr.nmadd(ws, si.nmadd(wc, r1));
-            let zi_k = dr.madd(wc, si.nmadd(ws, i1));
-            let zr_m = dr.madd(ws, si.madd(wc, r2));
-            let zi_m = dr.madd(wc, si.nmadd(ws, i2));
-            ((zr_k, zi_k), (zr_m.reverse(simd), zi_m.reverse(simd)))
-        }
 
-        let disjoint_blocks = num_blocks - 1;
-        let disjoint_elems = disjoint_blocks * lanes;
-        if disjoint_blocks > 0 {
-            let (re_l_part, re_r_part) = out_re[..cfft_size].split_at_mut(num_elements);
-            let (im_l_part, im_r_part) = out_im[..cfft_size].split_at_mut(num_elements);
-            let re_l = &mut re_l_part[1..1 + disjoint_elems];
-            let re_r = &mut re_r_part[num_elements - disjoint_elems..];
-            let im_l = &mut im_l_part[1..1 + disjoint_elems];
-            let im_r = &mut im_r_part[num_elements - disjoint_elems..];
-            let w_all = &w[..disjoint_blocks * pair];
+            if step == lanes {
+                let num_blocks = num_elements / lanes;
+                let pair = lanes << 1;
 
-            match input {
-                ComplexIn::AoS(s) => {
-                    let in_l = &s[1..1 + disjoint_elems];
-                    let in_r = &s[cfft_size - disjoint_elems..cfft_size];
-                    for ((((((sl, sr), wb), dr_l), di_l), dr_r), di_r) in in_l
-                        .chunks_exact(lanes)
-                        .zip(in_r.chunks_exact(lanes).rev())
-                        .zip(w_all.chunks_exact(pair))
-                        .zip(re_l.chunks_exact_mut(lanes))
-                        .zip(im_l.chunks_exact_mut(lanes))
-                        .zip(re_r.chunks_exact_mut(lanes).rev())
-                        .zip(im_r.chunks_exact_mut(lanes).rev())
-                    {
-                        let (r1, i1) = F::Vec::load_aos_slice::<true>(simd, sl);
-                        let (r2, i2) = F::Vec::load_aos_slice::<true>(simd, sr);
-                        let ((zr_k, zi_k), (zr_m, zi_m)) =
-                            rfft_bwd_butterfly::<S, F>(simd, r1, i1, r2, i2, wb);
-                        zr_k.store_slice_at(dr_l);
-                        zi_k.store_slice_at(di_l);
-                        zr_m.store_slice_at(dr_r);
-                        zi_m.store_slice_at(di_r);
+                #[inline(always)]
+                fn rfft_bwd_butterfly<S: Simd, F: FloatSimd<S>>(
+                    simd: S,
+                    r1: F::Vec,
+                    i1: F::Vec,
+                    r2_raw: F::Vec,
+                    i2_raw: F::Vec,
+                    wb: &[F],
+                ) -> ((F::Vec, F::Vec), (F::Vec, F::Vec)) {
+                    let lanes = F::LANES;
+                    let r2 = r2_raw.reverse(simd);
+                    let i2 = i2_raw.reverse(simd);
+                    let (wc_s, ws_s) = wb.split_at(lanes);
+                    let wc = F::Vec::load_slice(simd, wc_s);
+                    let ws = F::Vec::load_slice(simd, ws_s);
+                    let si = i1 + i2;
+                    let dr = r1 - r2;
+                    let zr_k = dr.nmadd(ws, si.nmadd(wc, r1));
+                    let zi_k = dr.madd(wc, si.nmadd(ws, i1));
+                    let zr_m = dr.madd(ws, si.madd(wc, r2));
+                    let zi_m = dr.madd(wc, si.nmadd(ws, i2));
+                    ((zr_k, zi_k), (zr_m.reverse(simd), zi_m.reverse(simd)))
+                }
+
+                let disjoint_blocks = num_blocks - 1;
+                let disjoint_elems = disjoint_blocks * lanes;
+                if disjoint_blocks > 0 {
+                    let (re_l_part, re_r_part) = out_re[..cfft_size].split_at_mut(num_elements);
+                    let (im_l_part, im_r_part) = out_im[..cfft_size].split_at_mut(num_elements);
+                    let re_l = &mut re_l_part[1..1 + disjoint_elems];
+                    let re_r = &mut re_r_part[num_elements - disjoint_elems..];
+                    let im_l = &mut im_l_part[1..1 + disjoint_elems];
+                    let im_r = &mut im_r_part[num_elements - disjoint_elems..];
+                    let w_all = &w[..disjoint_blocks * pair];
+
+                    match input {
+                        ComplexIn::AoS(s) => {
+                            let in_l = &s[1..1 + disjoint_elems];
+                            let in_r = &s[cfft_size - disjoint_elems..cfft_size];
+                            for ((((((sl, sr), wb), dr_l), di_l), dr_r), di_r) in in_l
+                                .chunks_exact(lanes)
+                                .zip(in_r.chunks_exact(lanes).rev())
+                                .zip(w_all.chunks_exact(pair))
+                                .zip(re_l.chunks_exact_mut(lanes))
+                                .zip(im_l.chunks_exact_mut(lanes))
+                                .zip(re_r.chunks_exact_mut(lanes).rev())
+                                .zip(im_r.chunks_exact_mut(lanes).rev())
+                            {
+                                let (r1, i1) = F::Vec::load_aos_slice::<true>(simd, sl);
+                                let (r2, i2) = F::Vec::load_aos_slice::<true>(simd, sr);
+                                let ((zr_k, zi_k), (zr_m, zi_m)) =
+                                    rfft_bwd_butterfly::<S, F>(simd, r1, i1, r2, i2, wb);
+                                zr_k.store_slice_at(dr_l);
+                                zi_k.store_slice_at(di_l);
+                                zr_m.store_slice_at(dr_r);
+                                zi_m.store_slice_at(di_r);
+                            }
+                        }
+                        ComplexIn::SoA(in_re, in_im) => {
+                            let r1_all = &in_re[1..1 + disjoint_elems];
+                            let i1_all = &in_im[1..1 + disjoint_elems];
+                            let r2_all = &in_re[cfft_size - disjoint_elems..cfft_size];
+                            let i2_all = &in_im[cfft_size - disjoint_elems..cfft_size];
+                            for (
+                                (((((((r1_s, i1_s), r2_s), i2_s), wb), dr_l), di_l), dr_r),
+                                di_r,
+                            ) in r1_all
+                                .chunks_exact(lanes)
+                                .zip(i1_all.chunks_exact(lanes))
+                                .zip(r2_all.chunks_exact(lanes).rev())
+                                .zip(i2_all.chunks_exact(lanes).rev())
+                                .zip(w_all.chunks_exact(pair))
+                                .zip(re_l.chunks_exact_mut(lanes))
+                                .zip(im_l.chunks_exact_mut(lanes))
+                                .zip(re_r.chunks_exact_mut(lanes).rev())
+                                .zip(im_r.chunks_exact_mut(lanes).rev())
+                            {
+                                let r1 = F::Vec::load_slice(simd, r1_s);
+                                let i1 = F::Vec::load_slice(simd, i1_s);
+                                let r2 = F::Vec::load_slice(simd, r2_s);
+                                let i2 = F::Vec::load_slice(simd, i2_s);
+                                let ((zr_k, zi_k), (zr_m, zi_m)) =
+                                    rfft_bwd_butterfly::<S, F>(simd, r1, i1, r2, i2, wb);
+                                zr_k.store_slice_at(dr_l);
+                                zi_k.store_slice_at(di_l);
+                                zr_m.store_slice_at(dr_r);
+                                zi_m.store_slice_at(di_r);
+                            }
+                        }
+                        ComplexIn::Interleaved(s) => {
+                            let in_l = &s[2..2 + (disjoint_elems << 1)];
+                            let in_r = &s[(cfft_size - disjoint_elems) << 1..cfft_size << 1];
+                            for ((((((sl, sr), wb), dr_l), di_l), dr_r), di_r) in in_l
+                                .chunks_exact(pair)
+                                .zip(in_r.chunks_exact(pair).rev())
+                                .zip(w_all.chunks_exact(pair))
+                                .zip(re_l.chunks_exact_mut(lanes))
+                                .zip(im_l.chunks_exact_mut(lanes))
+                                .zip(re_r.chunks_exact_mut(lanes).rev())
+                                .zip(im_r.chunks_exact_mut(lanes).rev())
+                            {
+                                let (r1, i1) = F::Vec::load_interleaved_slice::<true>(simd, sl);
+                                let (r2, i2) = F::Vec::load_interleaved_slice::<true>(simd, sr);
+                                let ((zr_k, zi_k), (zr_m, zi_m)) =
+                                    rfft_bwd_butterfly::<S, F>(simd, r1, i1, r2, i2, wb);
+                                zr_k.store_slice_at(dr_l);
+                                zi_k.store_slice_at(di_l);
+                                zr_m.store_slice_at(dr_r);
+                                zi_m.store_slice_at(di_r);
+                            }
+                        }
                     }
                 }
-                ComplexIn::SoA(in_re, in_im) => {
-                    let r1_all = &in_re[1..1 + disjoint_elems];
-                    let i1_all = &in_im[1..1 + disjoint_elems];
-                    let r2_all = &in_re[cfft_size - disjoint_elems..cfft_size];
-                    let i2_all = &in_im[cfft_size - disjoint_elems..cfft_size];
-                    for ((((((((r1_s, i1_s), r2_s), i2_s), wb), dr_l), di_l), dr_r), di_r) in r1_all
-                        .chunks_exact(lanes)
-                        .zip(i1_all.chunks_exact(lanes))
-                        .zip(r2_all.chunks_exact(lanes).rev())
-                        .zip(i2_all.chunks_exact(lanes).rev())
-                        .zip(w_all.chunks_exact(pair))
-                        .zip(re_l.chunks_exact_mut(lanes))
-                        .zip(im_l.chunks_exact_mut(lanes))
-                        .zip(re_r.chunks_exact_mut(lanes).rev())
-                        .zip(im_r.chunks_exact_mut(lanes).rev())
-                    {
-                        let r1 = F::Vec::load_slice(simd, r1_s);
-                        let i1 = F::Vec::load_slice(simd, i1_s);
-                        let r2 = F::Vec::load_slice(simd, r2_s);
-                        let i2 = F::Vec::load_slice(simd, i2_s);
-                        let ((zr_k, zi_k), (zr_m, zi_m)) =
-                            rfft_bwd_butterfly::<S, F>(simd, r1, i1, r2, i2, wb);
-                        zr_k.store_slice_at(dr_l);
-                        zi_k.store_slice_at(di_l);
-                        zr_m.store_slice_at(dr_r);
-                        zi_m.store_slice_at(di_r);
-                    }
-                }
-                ComplexIn::Interleaved(s) => {
-                    let in_l = &s[2..2 + (disjoint_elems << 1)];
-                    let in_r = &s[(cfft_size - disjoint_elems) << 1..cfft_size << 1];
-                    for ((((((sl, sr), wb), dr_l), di_l), dr_r), di_r) in in_l
-                        .chunks_exact(pair)
-                        .zip(in_r.chunks_exact(pair).rev())
-                        .zip(w_all.chunks_exact(pair))
-                        .zip(re_l.chunks_exact_mut(lanes))
-                        .zip(im_l.chunks_exact_mut(lanes))
-                        .zip(re_r.chunks_exact_mut(lanes).rev())
-                        .zip(im_r.chunks_exact_mut(lanes).rev())
-                    {
-                        let (r1, i1) = F::Vec::load_interleaved_slice::<true>(simd, sl);
-                        let (r2, i2) = F::Vec::load_interleaved_slice::<true>(simd, sr);
-                        let ((zr_k, zi_k), (zr_m, zi_m)) =
-                            rfft_bwd_butterfly::<S, F>(simd, r1, i1, r2, i2, wb);
-                        zr_k.store_slice_at(dr_l);
-                        zi_k.store_slice_at(di_l);
-                        zr_m.store_slice_at(dr_r);
-                        zi_m.store_slice_at(di_r);
+
+                // Single center block overlapping at `num_elements` (`cfft_size / 2`).
+                let b = disjoint_blocks;
+                let k = b * lanes + 1;
+                let mirror = cfft_size - k - lanes + 1;
+                let (r1, i1) = F::Vec::load_complex::<true>(simd, input, k);
+                let (r2, i2) = F::Vec::load_complex::<true>(simd, input, mirror);
+                let ((zr_k, zi_k), (zr_m, zi_m)) =
+                    rfft_bwd_butterfly::<S, F>(simd, r1, i1, r2, i2, &w[b * pair..(b + 1) * pair]);
+                zr_k.store(out_re, k);
+                zi_k.store(out_im, k);
+                zr_m.store(out_re, mirror);
+                zi_m.store(out_im, mirror);
+            } else {
+                let num_blocks = num_elements.div_ceil(step);
+                for b in 0..num_blocks {
+                    for l in 0..step {
+                        let k = b * step + l + 1;
+                        if k > num_elements {
+                            continue;
+                        }
+                        let mirror = cfft_size - k;
+                        let (r1, i1) = input.load_scalar::<true>(k);
+                        let (r2, i2) = input.load_scalar::<true>(mirror);
+                        let wc = w[b * step * 2 + l];
+                        let ws = w[b * step * 2 + step + l];
+
+                        let si = i1 + i2;
+                        let dr = r1 - r2;
+
+                        let zr_k = (r1 - si * wc) - dr * ws;
+                        let zi_k = (i1 - si * ws) + dr * wc;
+                        let zr_m = (r2 + si * wc) + dr * ws;
+                        let zi_m = (i2 - si * ws) + dr * wc;
+
+                        out_re[k] = zr_k;
+                        out_im[k] = zi_k;
+                        out_re[mirror] = zr_m;
+                        out_im[mirror] = zi_m;
                     }
                 }
             }
-        }
-
-        // Single center block overlapping at `num_elements` (`cfft_size / 2`).
-        let b = disjoint_blocks;
-        let k = b * lanes + 1;
-        let mirror = cfft_size - k - lanes + 1;
-        let (r1, i1) = F::Vec::load_complex::<true>(simd, input, k);
-        let (r2, i2) = F::Vec::load_complex::<true>(simd, input, mirror);
-        let ((zr_k, zi_k), (zr_m, zi_m)) =
-            rfft_bwd_butterfly::<S, F>(simd, r1, i1, r2, i2, &w[b * pair..(b + 1) * pair]);
-        zr_k.store(out_re, k);
-        zi_k.store(out_im, k);
-        zr_m.store(out_re, mirror);
-        zi_m.store(out_im, mirror);
-    } else {
-        let num_blocks = num_elements.div_ceil(step);
-        for b in 0..num_blocks {
-            for l in 0..step {
-                let k = b * step + l + 1;
-                if k > num_elements {
-                    continue;
-                }
-                let mirror = cfft_size - k;
-                let (r1, i1) = input.load_scalar::<true>(k);
-                let (r2, i2) = input.load_scalar::<true>(mirror);
-                let wc = w[b * step * 2 + l];
-                let ws = w[b * step * 2 + step + l];
-
-                let si = i1 + i2;
-                let dr = r1 - r2;
-
-                let zr_k = (r1 - si * wc) - dr * ws;
-                let zi_k = (i1 - si * ws) + dr * wc;
-                let zr_m = (r2 + si * wc) + dr * ws;
-                let zi_m = (i2 - si * ws) + dr * wc;
-
-                out_re[k] = zr_k;
-                out_im[k] = zi_k;
-                out_re[mirror] = zr_m;
-                out_im[mirror] = zi_m;
-            }
-        }
-    }
+        },
+    )
 }
 
 /// RFFT forward squared-magnitude post-processing: SoA CFFT output -> `N/2 + 1` real magnitudes^2.
