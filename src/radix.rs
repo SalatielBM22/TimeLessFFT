@@ -8,7 +8,8 @@ use crate::simd_ops::{FloatSimd, SimdVec};
 use crate::types::{ComplexIn, ComplexOut};
 
 /// Stockham DIT radix-4 pass for `width >= 8` (AoSoA -> AoSoA).
-#[inline]
+#[cfg_attr(target_arch = "aarch64", inline)]
+#[cfg_attr(not(target_arch = "aarch64"), inline(always))]
 pub(crate) fn radix4_aosoa<S: Simd, F: FloatSimd<S>>(
     simd: S,
     in_aosoa: &[F],
@@ -253,7 +254,8 @@ pub(crate) fn radix4_first_pass_fused_aosoa<const IS_FORWARD: bool, S: Simd, F: 
 }
 
 /// Stockham DIT radix-4 first pass (AoSoA -> AoSoA, forward only, for hybrid micro-FFTs).
-#[inline]
+#[cfg_attr(target_arch = "aarch64", inline)]
+#[cfg_attr(not(target_arch = "aarch64"), inline(always))]
 pub(crate) fn radix4_first_pass_aosoa<S: Simd, F: FloatSimd<S>>(
     simd: S,
     in_aosoa: &[F],
@@ -725,7 +727,8 @@ fn radix8_twiddle_butterfly<S: Simd, F: FloatSimd<S>>(
 }
 
 /// Stockham DIT radix-8 pass for `width >= 8` (AoSoA -> AoSoA).
-#[inline(never)]
+#[cfg_attr(target_arch = "aarch64", inline(never))]
+#[cfg_attr(not(target_arch = "aarch64"), inline(always))]
 pub(crate) fn radix8_aosoa<S: Simd, F: FloatSimd<S>>(
     simd: S,
     in_aosoa: &[F],
@@ -821,7 +824,8 @@ pub(crate) fn radix8_aosoa<S: Simd, F: FloatSimd<S>>(
     }
 }
 
-#[inline(never)]
+#[cfg_attr(target_arch = "aarch64", inline(never))]
+#[cfg_attr(not(target_arch = "aarch64"), inline(always))]
 fn radix8_last_aos<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
     simd: S,
     in_aosoa: &[F],
@@ -889,7 +893,8 @@ fn radix8_last_aos<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
     }
 }
 
-#[inline(never)]
+#[cfg_attr(target_arch = "aarch64", inline(never))]
+#[cfg_attr(not(target_arch = "aarch64"), inline(always))]
 fn radix8_last_interleaved<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
     simd: S,
     in_aosoa: &[F],
@@ -957,7 +962,8 @@ fn radix8_last_interleaved<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
     }
 }
 
-#[inline(never)]
+#[cfg_attr(target_arch = "aarch64", inline(never))]
+#[cfg_attr(not(target_arch = "aarch64"), inline(always))]
 fn radix8_last_soa<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
     simd: S,
     in_aosoa: &[F],
@@ -1217,7 +1223,8 @@ fn radix8_butterfly_store_aosoa<S: Simd, F: FloatSimd<S>>(
 }
 
 /// Stockham DIT radix-8 first pass (AoS/SoA -> AoSoA).
-#[inline]
+#[cfg_attr(target_arch = "aarch64", inline)]
+#[cfg_attr(not(target_arch = "aarch64"), inline(always))]
 pub(crate) fn radix8_first_pass_fused_aosoa<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
     simd: S,
     input: &ComplexIn<'_, F>,
@@ -1368,7 +1375,8 @@ pub(crate) fn radix8_first_pass_fused_aosoa<const IS_FORWARD: bool, S: Simd, F: 
 }
 
 /// Stockham DIT radix-8 first pass (AoSoA -> AoSoA, forward only, for hybrid micro-FFTs).
-#[inline]
+#[cfg_attr(target_arch = "aarch64", inline)]
+#[cfg_attr(not(target_arch = "aarch64"), inline(always))]
 pub(crate) fn radix8_first_pass_aosoa<S: Simd, F: FloatSimd<S>>(
     simd: S,
     in_aosoa: &[F],
@@ -1421,7 +1429,8 @@ pub(crate) fn radix8_first_pass_aosoa<S: Simd, F: FloatSimd<S>>(
 }
 
 /// Cooley-Tukey DIF radix-4 first pass (AoS/SoA -> AoSoA).
-#[inline]
+#[cfg_attr(target_arch = "aarch64", inline)]
+#[cfg_attr(not(target_arch = "aarch64"), inline(always))]
 pub(crate) fn radix4_first_pass_dif_fused_aosoa<
     const IS_FORWARD: bool,
     S: Simd,
@@ -1611,7 +1620,8 @@ pub(crate) fn radix4_first_pass_dif_fused_aosoa<
 }
 
 /// One in-place Cooley-Tukey DIF radix-4 block on AoSoA data.
-#[inline]
+#[cfg_attr(target_arch = "aarch64", inline)]
+#[cfg_attr(not(target_arch = "aarch64"), inline(always))]
 fn radix4_dif_aosoa_block<S: Simd, F: FloatSimd<S>>(
     simd: S,
     workspace: &mut [F],
@@ -1775,7 +1785,8 @@ fn radix16_butterfly_store_aosoa<S: Simd, F: FloatSimd<S>>(
 }
 
 /// Stockham DIT radix-16 first pass (AoSoA -> AoSoA, forward, `n >= 64`).
-#[inline(never)]
+#[cfg_attr(target_arch = "aarch64", inline(never))]
+#[cfg_attr(not(target_arch = "aarch64"), inline(always))]
 pub(crate) fn radix16_first_pass_aosoa<S: Simd, F: FloatSimd<S>>(
     simd: S,
     in_aosoa: &[F],
@@ -1820,7 +1831,8 @@ pub(crate) fn radix16_first_pass_aosoa<S: Simd, F: FloatSimd<S>>(
     }
 }
 
-#[inline(never)]
+#[cfg_attr(target_arch = "aarch64", inline(never))]
+#[cfg_attr(not(target_arch = "aarch64"), inline(always))]
 fn radix16_first_aos<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
     simd: S,
     in_aos: &[crate::types::Complex<F>],
@@ -1863,7 +1875,8 @@ fn radix16_first_aos<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
     }
 }
 
-#[inline(never)]
+#[cfg_attr(target_arch = "aarch64", inline(never))]
+#[cfg_attr(not(target_arch = "aarch64"), inline(always))]
 fn radix16_first_interleaved<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
     simd: S,
     in_interleaved: &[F],
@@ -1907,7 +1920,8 @@ fn radix16_first_interleaved<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
     }
 }
 
-#[inline(never)]
+#[cfg_attr(target_arch = "aarch64", inline(never))]
+#[cfg_attr(not(target_arch = "aarch64"), inline(always))]
 fn radix16_first_soa<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
     simd: S,
     re: &[F],

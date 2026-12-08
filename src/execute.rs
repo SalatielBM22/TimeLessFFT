@@ -43,7 +43,8 @@ const fn fixed_w8_stride<F: crate::types::Float>(width: usize) -> usize {
 }
 
 /// Compile-time specialized Stockham DIT CFFT for `ORDER >= 6` using the `{R8, R4}` schedule.
-#[inline(never)]
+#[cfg_attr(target_arch = "aarch64", inline(never))]
+#[cfg_attr(not(target_arch = "aarch64"), inline(always))]
 fn execute_stockham_cfft_fixed<
     const ORDER: usize,
     const IS_FORWARD: bool,
@@ -251,7 +252,8 @@ fn execute_stockham_cfft<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
 }
 
 /// Compile-time specialized L1-resident Stockham micro-FFT for `ORDER >= 6` using `{R8, R4}`.
-#[inline]
+#[cfg_attr(target_arch = "aarch64", inline)]
+#[cfg_attr(not(target_arch = "aarch64"), inline(always))]
 fn execute_stockham_micro_fixed<const ORDER: usize, S: Simd, F: FloatSimd<S>>(
     simd: S,
     w: &[F],
@@ -446,7 +448,8 @@ fn execute_stockham_micro<S: Simd, F: FloatSimd<S>>(
 }
 
 /// Transpose one tile of micro-FFT outputs and store into the final output buffer.
-#[inline(never)]
+#[cfg_attr(target_arch = "aarch64", inline(never))]
+#[cfg_attr(not(target_arch = "aarch64"), inline(always))]
 fn transpose_hybrid_tile<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
     simd: S,
     num_micro_ffts: usize,
@@ -573,7 +576,8 @@ pub(crate) fn execute_cfft<const IS_FORWARD: bool, S: SimdPreferredWidth, F: Flo
     execute_hybrid_cfft::<IS_FORWARD, S, F>(simd, state, input, output);
 }
 
-#[inline(never)]
+#[cfg_attr(target_arch = "aarch64", inline(never))]
+#[cfg_attr(not(target_arch = "aarch64"), inline(always))]
 fn execute_hybrid_cfft<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
     simd: S,
     state: &mut CfftState<F>,
@@ -658,7 +662,8 @@ fn execute_hybrid_cfft<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
 
 /// In-place RFFT forward post-processing directly on the `N/2 + 1` complex output buffer.
 /// Eliminates the separate `rfft_buf_re`/`rfft_buf_im` copy (matching `execute_rfft_forward_post_inplace`).
-#[inline(never)]
+#[cfg_attr(target_arch = "aarch64", inline(never))]
+#[cfg_attr(not(target_arch = "aarch64"), inline(always))]
 pub(crate) fn execute_rfft_forward_post_inplace<S: Simd, F: FloatSimd<S>>(
     simd: S,
     output: &mut ComplexOut<'_, F>,
@@ -815,7 +820,8 @@ pub(crate) fn execute_rfft_forward_post_inplace<S: Simd, F: FloatSimd<S>>(
 }
 
 /// RFFT forward post-processing: SoA half-size CFFT output -> `N/2 + 1` complex bins.
-#[inline(never)]
+#[cfg_attr(target_arch = "aarch64", inline(never))]
+#[cfg_attr(not(target_arch = "aarch64"), inline(always))]
 pub(crate) fn execute_rfft_forward_post<S: Simd, F: FloatSimd<S>>(
     simd: S,
     in_re: &[F],
@@ -994,7 +1000,8 @@ pub(crate) fn execute_rfft_forward_post<S: Simd, F: FloatSimd<S>>(
 }
 
 /// RFFT backward pre-processing: `N/2 + 1` complex bins -> SoA half-size CFFT input.
-#[inline(never)]
+#[cfg_attr(target_arch = "aarch64", inline(never))]
+#[cfg_attr(not(target_arch = "aarch64"), inline(always))]
 pub(crate) fn execute_rfft_backward_pre<S: Simd, F: FloatSimd<S>>(
     simd: S,
     input: &ComplexIn<'_, F>,

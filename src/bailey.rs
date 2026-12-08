@@ -201,7 +201,8 @@ impl<F: Float> BaileyState<F> {
     }
 }
 
-#[inline(never)]
+#[cfg_attr(target_arch = "aarch64", inline(never))]
+#[cfg_attr(not(target_arch = "aarch64"), inline(always))]
 fn vert_r8_first<S: Simd, F: Float, V: SimdVec<S, F>>(
     simd: S,
     in_buf: &[F],
@@ -256,7 +257,8 @@ fn vert_r8_first<S: Simd, F: Float, V: SimdVec<S, F>>(
     }
 }
 
-#[inline(never)]
+#[cfg_attr(target_arch = "aarch64", inline(never))]
+#[cfg_attr(not(target_arch = "aarch64"), inline(always))]
 fn vert_r16_first<S: Simd, F: Float, V: SimdVec<S, F>>(
     simd: S,
     in_buf: &[F],
@@ -304,7 +306,8 @@ fn vert_r16_first<S: Simd, F: Float, V: SimdVec<S, F>>(
     }
 }
 
-#[inline(never)]
+#[cfg_attr(target_arch = "aarch64", inline(never))]
+#[cfg_attr(not(target_arch = "aarch64"), inline(always))]
 fn vert_r8_stage<S: Simd, F: Float, V: SimdVec<S, F>>(
     simd: S,
     in_buf: &[F],
@@ -391,7 +394,8 @@ fn vert_r8_stage<S: Simd, F: Float, V: SimdVec<S, F>>(
     }
 }
 
-#[inline(never)]
+#[cfg_attr(target_arch = "aarch64", inline(never))]
+#[cfg_attr(not(target_arch = "aarch64"), inline(always))]
 fn vert_r4_stage<S: Simd, F: Float, V: SimdVec<S, F>>(
     simd: S,
     in_buf: &[F],
@@ -532,7 +536,8 @@ fn run_vert_fft<S: Simd, F: Float, V: SimdVec<S, F>>(
 }
 
 /// Execute Bailey's 4-Step Batched AoSoA CFFT (`N = R * C`, 2 full-array memory passes).
-#[inline(never)]
+#[cfg_attr(target_arch = "aarch64", inline(never))]
+#[cfg_attr(not(target_arch = "aarch64"), inline(always))]
 pub(crate) fn execute_bailey_cfft<const IS_FORWARD: bool, S: Simd, F: Float, V: SimdVec<S, F>>(
     simd: S,
     state: &mut BaileyState<F>,

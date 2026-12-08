@@ -59,7 +59,7 @@ fn store_r8_block_256<S: Simd, F: Float, V: SimdVec<S, F>>(
     }
 }
 
-#[inline(never)]
+#[inline(always)]
 fn radix8_first_256<const IS_FORWARD: bool, S: Simd, F: Float, V: SimdVec<S, F>>(
     simd: S,
     input: &ComplexIn<'_, F>,
@@ -79,7 +79,7 @@ fn radix8_first_256<const IS_FORWARD: bool, S: Simd, F: Float, V: SimdVec<S, F>>
     }
 }
 
-#[inline(never)]
+#[inline(always)]
 fn radix16_first_256<const IS_FORWARD: bool, S: Simd, F: Float, V: SimdVec<S, F>>(
     simd: S,
     input: &ComplexIn<'_, F>,
@@ -204,7 +204,7 @@ fn r8_tw_bfly_256<S: Simd, F: Float, V: SimdVec<S, F>>(
     crate::codelets::radix8_butterfly_fwd_symbolic::<S, F, V>(simd, x)
 }
 
-#[inline(never)]
+#[inline(always)]
 fn radix8_stage_256<S: Simd, F: Float, V: SimdVec<S, F>>(
     simd: S,
     in_aosoa: &[F],
@@ -283,7 +283,7 @@ fn radix8_stage_256<S: Simd, F: Float, V: SimdVec<S, F>>(
     }
 }
 
-#[inline(never)]
+#[inline(always)]
 fn radix4_stage_256<S: Simd, F: Float, V: SimdVec<S, F>>(
     simd: S,
     in_aosoa: &[F],
@@ -364,7 +364,7 @@ fn radix4_stage_256<S: Simd, F: Float, V: SimdVec<S, F>>(
     }
 }
 
-#[inline(never)]
+#[inline(always)]
 fn radix8_last_256<const IS_FORWARD: bool, S: Simd, F: Float, V: SimdVec<S, F>>(
     simd: S,
     in_aosoa: &[F],
@@ -407,7 +407,7 @@ fn radix8_last_256<const IS_FORWARD: bool, S: Simd, F: Float, V: SimdVec<S, F>>(
     }
 }
 
-#[inline(never)]
+#[inline(always)]
 fn radix4_last_256<const IS_FORWARD: bool, S: Simd, F: Float, V: SimdVec<S, F>>(
     simd: S,
     in_aosoa: &[F],
@@ -465,7 +465,7 @@ fn radix4_last_256<const IS_FORWARD: bool, S: Simd, F: Float, V: SimdVec<S, F>>(
 }
 
 /// Execute a 256-bit Stockham DIT CFFT (`order >= 6`) on AVX2 / AVX-512.
-#[inline(never)]
+#[inline(always)]
 pub(crate) fn execute_stockham_cfft_256<
     const IS_FORWARD: bool,
     S: Simd,
