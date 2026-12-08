@@ -26,6 +26,7 @@ X86_JMP_TARGET_RE = re.compile(r"\b(?:j[a-z]+)\s+(?:0x)?([0-9a-fA-F]+)\b")
 HOT_KERNEL_RE = re.compile(
     r"(?:zldsp_fft::kernels::(?:execute::execute_stockham_cfft_fixed"
     r"|radix128::radix(?:4|8|16)_(?:aosoa|width4_aosoa|first_|last_|dif_aosoa_depth_first)"
+    r"|radix256::(?:execute_stockham_cfft_256|radix(?:4|8|16)_(?:first|stage|last)_256)"
     r"|bailey::vert_(?:r8_first|r16_first|r8_stage|r4_stage))"
     r"|vectorize(?:_[a-z0-9_]+)?::?<(?:<[^>]+as zldsp_fft::FloatSimdSealed>::dispatch_|zldsp_fft::(?:kernels::execute|lib)::)[^>]+>)"
 )

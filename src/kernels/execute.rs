@@ -1383,32 +1383,79 @@ pub(crate) fn execute_rfft_forward_sqr_mag_post<S: Simd, F: FloatSimd<S>>(
 
     if step == lanes {
         let num_blocks = num_elements.div_ceil(lanes);
-        for b in 0..num_blocks {
-            let k = b * lanes + 1;
-            let mirror = cfft_size - k - lanes + 1;
+        let pair = lanes << 1;
+        let disjoint_blocks = num_blocks.saturating_sub(1);
+        let disjoint_elems = disjoint_blocks * lanes;
 
-            let r1 = F::Vec::load(simd, in_re, k);
-            let i1 = F::Vec::load(simd, in_im, k);
-            let r2 = F::Vec::load(simd, in_re, mirror).reverse(simd);
-            let i2 = F::Vec::load(simd, in_im, mirror).reverse(simd);
+        if disjoint_blocks > 0 {
+            let r1_all = &in_re[1..1 + disjoint_elems];
+            let i1_all = &in_im[1..1 + disjoint_elems];
+            let r2_all = &in_re[cfft_size - disjoint_elems..cfft_size];
+            let i2_all = &in_im[cfft_size - disjoint_elems..cfft_size];
+            let w_all = &w[..disjoint_blocks * pair];
+            let (out_lo, out_hi) = output.split_at_mut(cfft_size - disjoint_elems);
+            let dst_l = &mut out_lo[1..1 + disjoint_elems];
+            let dst_r = &mut out_hi[..disjoint_elems];
 
-            let wc = F::Vec::load(simd, w, b * lanes * 2);
-            let ws = F::Vec::load(simd, w, b * lanes * 2 + lanes);
+            for ((((((r1_s, i1_s), r2_s), i2_s), wb), dl), dr_out) in r1_all
+                .chunks_exact(lanes)
+                .zip(i1_all.chunks_exact(lanes))
+                .zip(r2_all.chunks_exact(lanes).rev())
+                .zip(i2_all.chunks_exact(lanes).rev())
+                .zip(w_all.chunks_exact(pair))
+                .zip(dst_l.chunks_exact_mut(lanes))
+                .zip(dst_r.chunks_exact_mut(lanes).rev())
+            {
+                let (wc_s, ws_s) = wb.split_at(lanes);
+                let r1 = F::Vec::load_slice(simd, r1_s);
+                let i1 = F::Vec::load_slice(simd, i1_s);
+                let r2 = F::Vec::load_slice(simd, r2_s).reverse(simd);
+                let i2 = F::Vec::load_slice(simd, i2_s).reverse(simd);
+                let wc = F::Vec::load_slice(simd, wc_s);
+                let ws = F::Vec::load_slice(simd, ws_s);
 
-            let si = i1 + i2;
-            let dr = r1 - r2;
+                let si = i1 + i2;
+                let dr = r1 - r2;
 
-            let xr_k = dr.nmadd(ws, si.madd(wc, r1));
-            let xi_k = dr.nmadd(wc, si.nmadd(ws, i1));
-            let xr_m = dr.madd(ws, si.nmadd(wc, r2));
-            let xi_m = dr.nmadd(wc, si.nmadd(ws, i2));
+                let xr_k = dr.nmadd(ws, si.madd(wc, r1));
+                let xi_k = dr.nmadd(wc, si.nmadd(ws, i1));
+                let xr_m = dr.madd(ws, si.nmadd(wc, r2));
+                let xi_m = dr.nmadd(wc, si.nmadd(ws, i2));
 
-            let mag2_k = xr_k.madd(xr_k, xi_k * xi_k);
-            let mag2_m = xr_m.madd(xr_m, xi_m * xi_m);
+                let mag2_k = xr_k.madd(xr_k, xi_k * xi_k);
+                let mag2_m = xr_m.madd(xr_m, xi_m * xi_m);
 
-            mag2_k.store(output, k);
-            mag2_m.reverse(simd).store(output, mirror);
+                mag2_k.store_slice_at(dl);
+                mag2_m.reverse(simd).store_slice_at(dr_out);
+            }
         }
+
+        // Single center block overlapping at `num_elements` (`cfft_size / 2`).
+        let b = disjoint_blocks;
+        let k = b * lanes + 1;
+        let mirror = cfft_size - k - lanes + 1;
+
+        let r1 = F::Vec::load(simd, in_re, k);
+        let i1 = F::Vec::load(simd, in_im, k);
+        let r2 = F::Vec::load(simd, in_re, mirror).reverse(simd);
+        let i2 = F::Vec::load(simd, in_im, mirror).reverse(simd);
+
+        let wc = F::Vec::load(simd, w, b * pair);
+        let ws = F::Vec::load(simd, w, b * pair + lanes);
+
+        let si = i1 + i2;
+        let dr = r1 - r2;
+
+        let xr_k = dr.nmadd(ws, si.madd(wc, r1));
+        let xi_k = dr.nmadd(wc, si.nmadd(ws, i1));
+        let xr_m = dr.madd(ws, si.nmadd(wc, r2));
+        let xi_m = dr.nmadd(wc, si.nmadd(ws, i2));
+
+        let mag2_k = xr_k.madd(xr_k, xi_k * xi_k);
+        let mag2_m = xr_m.madd(xr_m, xi_m * xi_m);
+
+        mag2_k.store(output, k);
+        mag2_m.reverse(simd).store(output, mirror);
     } else {
         let num_blocks = num_elements.div_ceil(step);
         for b in 0..num_blocks {
@@ -1481,69 +1528,173 @@ pub(crate) fn execute_rfft_convolve<S: Simd, F: FloatSimd<S>>(
 
     if step == lanes {
         let num_blocks = num_elements.div_ceil(lanes);
-        for b in 0..num_blocks {
-            let k = b * lanes + 1;
-            let mirror = m - k - lanes + 1;
+        let pair = lanes << 1;
+        let disjoint_blocks = num_blocks.saturating_sub(1);
+        let disjoint_elems = disjoint_blocks * lanes;
 
-            let r1 = F::Vec::load(simd, buf_re, k);
-            let i1 = F::Vec::load(simd, buf_im, k);
-            let r2 = F::Vec::load(simd, buf_re, mirror).reverse(simd);
-            let i2 = F::Vec::load(simd, buf_im, mirror).reverse(simd);
-
-            let wc = F::Vec::load(simd, w, b * lanes * 2);
-            let ws = F::Vec::load(simd, w, b * lanes * 2 + lanes);
+        if disjoint_blocks > 0 {
+            let (re_lo, re_hi) = buf_re.split_at_mut(m - disjoint_elems);
+            let (im_lo, im_hi) = buf_im.split_at_mut(m - disjoint_elems);
+            let re_l = &mut re_lo[1..1 + disjoint_elems];
+            let re_r = &mut re_hi[..disjoint_elems];
+            let im_l = &mut im_lo[1..1 + disjoint_elems];
+            let im_r = &mut im_hi[..disjoint_elems];
+            let w_all = &w[..disjoint_blocks * pair];
 
             match spectrum {
                 SpectrumIn::Real(spec) => {
-                    let h1r = F::Vec::load(simd, spec, k);
-                    let h2r = F::Vec::load(simd, spec, mirror).reverse(simd);
+                    let s_l = &spec[1..1 + disjoint_elems];
+                    let s_r = &spec[m - disjoint_elems..m];
+                    for ((((((r1_s, i1_s), r2_s), i2_s), wb), h1_s), h2_s) in re_l
+                        .chunks_exact_mut(lanes)
+                        .zip(im_l.chunks_exact_mut(lanes))
+                        .zip(re_r.chunks_exact_mut(lanes).rev())
+                        .zip(im_r.chunks_exact_mut(lanes).rev())
+                        .zip(w_all.chunks_exact(pair))
+                        .zip(s_l.chunks_exact(lanes))
+                        .zip(s_r.chunks_exact(lanes).rev())
+                    {
+                        let (wc_s, ws_s) = wb.split_at(lanes);
+                        let r1 = F::Vec::load_slice(simd, r1_s);
+                        let i1 = F::Vec::load_slice(simd, i1_s);
+                        let r2 = F::Vec::load_slice(simd, r2_s).reverse(simd);
+                        let i2 = F::Vec::load_slice(simd, i2_s).reverse(simd);
+                        let wc = F::Vec::load_slice(simd, wc_s);
+                        let ws = F::Vec::load_slice(simd, ws_s);
+                        let h1r = F::Vec::load_slice(simd, h1_s);
+                        let h2r = F::Vec::load_slice(simd, h2_s).reverse(simd);
 
-                    let dr = h1r - h2r;
-                    let ar = ws.nmadd(dr, h1r);
-                    let br = ws.madd(dr, h2r);
-                    let cr = wc * dr;
+                        let dr = h1r - h2r;
+                        let ar = ws.nmadd(dr, h1r);
+                        let br = ws.madd(dr, h2r);
+                        let cr = wc * dr;
 
-                    let o1r = cr.madd(i2, ar * r1);
-                    let o1i = cr.madd(r2, ar * i1);
-                    let o2r = cr.madd(i1, br * r2);
-                    let o2i = cr.madd(r1, br * i2);
+                        let o1r = cr.madd(i2, ar * r1);
+                        let o1i = cr.madd(r2, ar * i1);
+                        let o2r = cr.madd(i1, br * r2);
+                        let o2i = cr.madd(r1, br * i2);
 
-                    o1r.store(buf_re, k);
-                    o1i.store(buf_im, k);
-                    o2r.reverse(simd).store(buf_re, mirror);
-                    o2i.reverse(simd).store(buf_im, mirror);
+                        o1r.store_slice_at(r1_s);
+                        o1i.store_slice_at(i1_s);
+                        o2r.reverse(simd).store_slice_at(r2_s);
+                        o2i.reverse(simd).store_slice_at(i2_s);
+                    }
                 }
                 SpectrumIn::Complex(spec) => {
-                    let (h1r, h1i) = F::Vec::load_complex::<true>(simd, spec, k);
-                    let (h2r_raw, h2i_raw) = F::Vec::load_complex::<true>(simd, spec, mirror);
-                    let h2r = h2r_raw.reverse(simd);
-                    let h2i = h2i_raw.reverse(simd);
+                    for (b, ((((r1_s, i1_s), r2_s), i2_s), wb)) in re_l
+                        .chunks_exact_mut(lanes)
+                        .zip(im_l.chunks_exact_mut(lanes))
+                        .zip(re_r.chunks_exact_mut(lanes).rev())
+                        .zip(im_r.chunks_exact_mut(lanes).rev())
+                        .zip(w_all.chunks_exact(pair))
+                        .enumerate()
+                    {
+                        let k = b * lanes + 1;
+                        let mirror = m - k - lanes + 1;
+                        let (wc_s, ws_s) = wb.split_at(lanes);
+                        let r1 = F::Vec::load_slice(simd, r1_s);
+                        let i1 = F::Vec::load_slice(simd, i1_s);
+                        let r2 = F::Vec::load_slice(simd, r2_s).reverse(simd);
+                        let i2 = F::Vec::load_slice(simd, i2_s).reverse(simd);
+                        let wc = F::Vec::load_slice(simd, wc_s);
+                        let ws = F::Vec::load_slice(simd, ws_s);
+                        let (h1r, h1i) = F::Vec::load_complex::<true>(simd, spec, k);
+                        let (h2r_raw, h2i_raw) = F::Vec::load_complex::<true>(simd, spec, mirror);
+                        let h2r = h2r_raw.reverse(simd);
+                        let h2i = h2i_raw.reverse(simd);
 
-                    let dr = h1r - h2r;
-                    let ar = ws.nmadd(dr, h1r);
-                    let br = ws.madd(dr, h2r);
-                    let cr = wc * dr;
+                        let dr = h1r - h2r;
+                        let ar = ws.nmadd(dr, h1r);
+                        let br = ws.madd(dr, h2r);
+                        let cr = wc * dr;
 
-                    let mut o1r = cr.madd(i2, ar * r1);
-                    let mut o1i = cr.madd(r2, ar * i1);
-                    let mut o2r = cr.madd(i1, br * r2);
-                    let mut o2i = cr.madd(r1, br * i2);
+                        let mut o1r = cr.madd(i2, ar * r1);
+                        let mut o1i = cr.madd(r2, ar * i1);
+                        let mut o2r = cr.madd(i1, br * r2);
+                        let mut o2i = cr.madd(r1, br * i2);
 
-                    let di = h1i + h2i;
-                    let ai = ws.nmadd(di, h1i);
-                    let bi = (ws * di) - h2i;
-                    let ci = wc * di;
+                        let di = h1i + h2i;
+                        let ai = ws.nmadd(di, h1i);
+                        let bi = (ws * di) - h2i;
+                        let ci = wc * di;
 
-                    o1r = ai.nmadd(i1, ci.nmadd(r2, o1r));
-                    o1i = ai.madd(r1, ci.madd(i2, o1i));
-                    o2r = bi.madd(i2, ci.madd(r1, o2r));
-                    o2i = bi.nmadd(r2, ci.nmadd(i1, o2i));
+                        o1r = ai.nmadd(i1, ci.nmadd(r2, o1r));
+                        o1i = ai.madd(r1, ci.madd(i2, o1i));
+                        o2r = bi.madd(i2, ci.madd(r1, o2r));
+                        o2i = bi.nmadd(r2, ci.nmadd(i1, o2i));
 
-                    o1r.store(buf_re, k);
-                    o1i.store(buf_im, k);
-                    o2r.reverse(simd).store(buf_re, mirror);
-                    o2i.reverse(simd).store(buf_im, mirror);
+                        o1r.store_slice_at(r1_s);
+                        o1i.store_slice_at(i1_s);
+                        o2r.reverse(simd).store_slice_at(r2_s);
+                        o2i.reverse(simd).store_slice_at(i2_s);
+                    }
                 }
+            }
+        }
+
+        // Single center block overlapping at `num_elements` (`m / 2`).
+        let b = disjoint_blocks;
+        let k = b * lanes + 1;
+        let mirror = m - k - lanes + 1;
+
+        let r1 = F::Vec::load(simd, buf_re, k);
+        let i1 = F::Vec::load(simd, buf_im, k);
+        let r2 = F::Vec::load(simd, buf_re, mirror).reverse(simd);
+        let i2 = F::Vec::load(simd, buf_im, mirror).reverse(simd);
+
+        let wc = F::Vec::load(simd, w, b * pair);
+        let ws = F::Vec::load(simd, w, b * pair + lanes);
+
+        match spectrum {
+            SpectrumIn::Real(spec) => {
+                let h1r = F::Vec::load(simd, spec, k);
+                let h2r = F::Vec::load(simd, spec, mirror).reverse(simd);
+
+                let dr = h1r - h2r;
+                let ar = ws.nmadd(dr, h1r);
+                let br = ws.madd(dr, h2r);
+                let cr = wc * dr;
+
+                let o1r = cr.madd(i2, ar * r1);
+                let o1i = cr.madd(r2, ar * i1);
+                let o2r = cr.madd(i1, br * r2);
+                let o2i = cr.madd(r1, br * i2);
+
+                o1r.store(buf_re, k);
+                o1i.store(buf_im, k);
+                o2r.reverse(simd).store(buf_re, mirror);
+                o2i.reverse(simd).store(buf_im, mirror);
+            }
+            SpectrumIn::Complex(spec) => {
+                let (h1r, h1i) = F::Vec::load_complex::<true>(simd, spec, k);
+                let (h2r_raw, h2i_raw) = F::Vec::load_complex::<true>(simd, spec, mirror);
+                let h2r = h2r_raw.reverse(simd);
+                let h2i = h2i_raw.reverse(simd);
+
+                let dr = h1r - h2r;
+                let ar = ws.nmadd(dr, h1r);
+                let br = ws.madd(dr, h2r);
+                let cr = wc * dr;
+
+                let mut o1r = cr.madd(i2, ar * r1);
+                let mut o1i = cr.madd(r2, ar * i1);
+                let mut o2r = cr.madd(i1, br * r2);
+                let mut o2i = cr.madd(r1, br * i2);
+
+                let di = h1i + h2i;
+                let ai = ws.nmadd(di, h1i);
+                let bi = (ws * di) - h2i;
+                let ci = wc * di;
+
+                o1r = ai.nmadd(i1, ci.nmadd(r2, o1r));
+                o1i = ai.madd(r1, ci.madd(i2, o1i));
+                o2r = bi.madd(i2, ci.madd(r1, o2r));
+                o2i = bi.nmadd(r2, ci.nmadd(i1, o2i));
+
+                o1r.store(buf_re, k);
+                o1i.store(buf_im, k);
+                o2r.reverse(simd).store(buf_re, mirror);
+                o2i.reverse(simd).store(buf_im, mirror);
             }
         }
     } else {

@@ -59,6 +59,13 @@ fn store_r8_block_256<S: Simd, F: Float, V: SimdVec<S, F>>(
     }
 }
 
+#[inline(always)]
+fn store_pair_256<S: Simd, F: Float, V: SimdVec<S, F>>(yi: (V, V), dst: &mut [F]) {
+    let (dr, di) = dst.split_at_mut(V::LANES);
+    yi.0.store_slice_at(dr);
+    yi.1.store_slice_at(di);
+}
+
 #[cfg_attr(not(debug_assertions), inline(always))]
 fn radix8_first_256<const IS_FORWARD: bool, S: Simd, F: Float, V: SimdVec<S, F>>(
     simd: S,
@@ -71,8 +78,16 @@ fn radix8_first_256<const IS_FORWARD: bool, S: Simd, F: Float, V: SimdVec<S, F>>
     let out_step = lanes << 4;
     let mut idx = 0usize;
     for out_blk in out_aosoa[..n << 1].chunks_exact_mut(out_step) {
-        let x: [(V, V); 8] =
-            core::array::from_fn(|m| V::load_complex::<IS_FORWARD>(simd, input, m * oct + idx));
+        let x = [
+            V::load_complex::<IS_FORWARD>(simd, input, idx),
+            V::load_complex::<IS_FORWARD>(simd, input, oct + idx),
+            V::load_complex::<IS_FORWARD>(simd, input, 2 * oct + idx),
+            V::load_complex::<IS_FORWARD>(simd, input, 3 * oct + idx),
+            V::load_complex::<IS_FORWARD>(simd, input, 4 * oct + idx),
+            V::load_complex::<IS_FORWARD>(simd, input, 5 * oct + idx),
+            V::load_complex::<IS_FORWARD>(simd, input, 6 * oct + idx),
+            V::load_complex::<IS_FORWARD>(simd, input, 7 * oct + idx),
+        ];
         let y = crate::kernels::codelets::radix8_butterfly_fwd_symbolic::<S, F, V>(simd, x);
         store_r8_block_256::<S, F, V>(simd, y, out_blk);
         idx += lanes;
@@ -91,8 +106,24 @@ fn radix16_first_256<const IS_FORWARD: bool, S: Simd, F: Float, V: SimdVec<S, F>
     let out_step = lanes << 5;
     let mut idx = 0usize;
     for out_blk in out_aosoa[..n << 1].chunks_exact_mut(out_step) {
-        let x: [(V, V); 16] =
-            core::array::from_fn(|m| V::load_complex::<IS_FORWARD>(simd, input, m * step + idx));
+        let x = [
+            V::load_complex::<IS_FORWARD>(simd, input, idx),
+            V::load_complex::<IS_FORWARD>(simd, input, step + idx),
+            V::load_complex::<IS_FORWARD>(simd, input, 2 * step + idx),
+            V::load_complex::<IS_FORWARD>(simd, input, 3 * step + idx),
+            V::load_complex::<IS_FORWARD>(simd, input, 4 * step + idx),
+            V::load_complex::<IS_FORWARD>(simd, input, 5 * step + idx),
+            V::load_complex::<IS_FORWARD>(simd, input, 6 * step + idx),
+            V::load_complex::<IS_FORWARD>(simd, input, 7 * step + idx),
+            V::load_complex::<IS_FORWARD>(simd, input, 8 * step + idx),
+            V::load_complex::<IS_FORWARD>(simd, input, 9 * step + idx),
+            V::load_complex::<IS_FORWARD>(simd, input, 10 * step + idx),
+            V::load_complex::<IS_FORWARD>(simd, input, 11 * step + idx),
+            V::load_complex::<IS_FORWARD>(simd, input, 12 * step + idx),
+            V::load_complex::<IS_FORWARD>(simd, input, 13 * step + idx),
+            V::load_complex::<IS_FORWARD>(simd, input, 14 * step + idx),
+            V::load_complex::<IS_FORWARD>(simd, input, 15 * step + idx),
+        ];
         let y = crate::kernels::codelets::radix16_butterfly_fwd_symbolic::<S, F, V>(simd, x);
         if lanes == 8 {
             let mut yr0 = [
@@ -248,37 +279,71 @@ fn radix8_stage_256<S: Simd, F: Float, V: SimdVec<S, F>>(
         let (o5, rest) = rest.split_at_mut(double_width);
         let (o6, o7) = rest.split_at_mut(double_width);
 
-        let mut off = 0usize;
+        let mut b0_it = b0.chunks_exact(pair);
+        let mut b1_it = b1.chunks_exact(pair);
+        let mut b2_it = b2.chunks_exact(pair);
+        let mut b3_it = b3.chunks_exact(pair);
+        let mut b4_it = b4.chunks_exact(pair);
+        let mut b5_it = b5.chunks_exact(pair);
+        let mut b6_it = b6.chunks_exact(pair);
+        let mut b7_it = b7.chunks_exact(pair);
+        let mut o0_it = o0.chunks_exact_mut(pair);
+        let mut o1_it = o1.chunks_exact_mut(pair);
+        let mut o2_it = o2.chunks_exact_mut(pair);
+        let mut o3_it = o3.chunks_exact_mut(pair);
+        let mut o4_it = o4.chunks_exact_mut(pair);
+        let mut o5_it = o5.chunks_exact_mut(pair);
+        let mut o6_it = o6.chunks_exact_mut(pair);
+        let mut o7_it = o7.chunks_exact_mut(pair);
+
         for wb in w_slice.chunks_exact(w_step) {
-            let end = off + pair;
-            if end <= double_width {
-                let y = r8_tw_bfly_256::<S, F, V>(
-                    simd,
-                    &b0[off..end],
-                    &b1[off..end],
-                    &b2[off..end],
-                    &b3[off..end],
-                    &b4[off..end],
-                    &b5[off..end],
-                    &b6[off..end],
-                    &b7[off..end],
-                    wb,
-                );
-                let store = |yi: (V, V), o: &mut [F]| {
-                    let (dr, di) = o[off..end].split_at_mut(lanes);
-                    yi.0.store_slice_at(dr);
-                    yi.1.store_slice_at(di);
-                };
-                store(y[0], o0);
-                store(y[1], o1);
-                store(y[2], o2);
-                store(y[3], o3);
-                store(y[4], o4);
-                store(y[5], o5);
-                store(y[6], o6);
-                store(y[7], o7);
-            }
-            off = end;
+            let (
+                Some(c0),
+                Some(c1),
+                Some(c2),
+                Some(c3),
+                Some(c4),
+                Some(c5),
+                Some(c6),
+                Some(c7),
+                Some(d0),
+                Some(d1),
+                Some(d2),
+                Some(d3),
+                Some(d4),
+                Some(d5),
+                Some(d6),
+                Some(d7),
+            ) = (
+                b0_it.next(),
+                b1_it.next(),
+                b2_it.next(),
+                b3_it.next(),
+                b4_it.next(),
+                b5_it.next(),
+                b6_it.next(),
+                b7_it.next(),
+                o0_it.next(),
+                o1_it.next(),
+                o2_it.next(),
+                o3_it.next(),
+                o4_it.next(),
+                o5_it.next(),
+                o6_it.next(),
+                o7_it.next(),
+            )
+            else {
+                break;
+            };
+            let y = r8_tw_bfly_256::<S, F, V>(simd, c0, c1, c2, c3, c4, c5, c6, c7, wb);
+            store_pair_256::<S, F, V>(y[0], d0);
+            store_pair_256::<S, F, V>(y[1], d1);
+            store_pair_256::<S, F, V>(y[2], d2);
+            store_pair_256::<S, F, V>(y[3], d3);
+            store_pair_256::<S, F, V>(y[4], d4);
+            store_pair_256::<S, F, V>(y[5], d5);
+            store_pair_256::<S, F, V>(y[6], d6);
+            store_pair_256::<S, F, V>(y[7], d7);
         }
     }
 }
