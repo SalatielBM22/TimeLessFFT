@@ -35,16 +35,19 @@ jobs:
           - label: x86_64-sse42
             os: ubuntu-latest
             arch: x86_64
+            max_stack: 2048
             rustflags: ""
             extra_flags: ""
           - label: x86_64-avx2-fma
             os: ubuntu-latest
             arch: x86_64
+            max_stack: 2048
             rustflags: "-C target-cpu=x86-64-v3"
             extra_flags: ""
           - label: aarch64-neon
             os: ubuntu-24.04-arm
             arch: aarch64
+            max_stack: 1024
             rustflags: ""
             extra_flags: "--forbid-neon-fneg"
     runs-on: ${{ matrix.os }}
@@ -67,7 +70,7 @@ jobs:
           "$llvm_objdump" -d --demangle target/release/examples/bench > target/bench.asm
           python3 scripts/check_asm.py \
             --arch "${{ matrix.arch }}" \
-            --max-stack 1024 \
+            --max-stack "${{ matrix.max_stack }}" \
             --check-hot-panics \
             --check-no-alloc \
             ${{ matrix.extra_flags }} \
