@@ -2,7 +2,9 @@ use std::f64::consts::TAU;
 use zldsp_fft::{Cfft, Complex, Level, Rfft};
 
 fn lcg(seed: &mut u64) -> f64 {
-    *seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+    *seed = seed
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(1442695040888963407);
     let bits = ((*seed >> 11) as f64) / ((1u64 << 53) as f64);
     bits * 2.0 - 1.0
 }
@@ -11,7 +13,7 @@ fn dft_ref(input: &[Complex<f64>], forward: bool) -> Vec<Complex<f64>> {
     let n = input.len();
     let sign = if forward { -1.0 } else { 1.0 };
     let mut out = vec![Complex::new(0.0, 0.0); n];
-    for k in 0..n {
+    for (k, slot) in out.iter_mut().enumerate() {
         let mut sr = 0.0;
         let mut si = 0.0;
         for (j, x) in input.iter().enumerate() {
@@ -20,7 +22,7 @@ fn dft_ref(input: &[Complex<f64>], forward: bool) -> Vec<Complex<f64>> {
             sr += x.re * c - x.im * s;
             si += x.re * s + x.im * c;
         }
-        out[k] = Complex::new(sr, si);
+        *slot = Complex::new(sr, si);
     }
     out
 }
@@ -58,22 +60,45 @@ fn test_cfft_f64_vs_dft_all_layouts() {
 
         let mut out = vec![Complex::default(); n];
         fft.forward_aos(&inp, &mut out);
-        assert!(max_err_c64(&out, &ref_fwd) < tol, "f64 fwd AoS->AoS order {order}");
+        assert!(
+            max_err_c64(&out, &ref_fwd) < tol,
+            "f64 fwd AoS->AoS order {order}"
+        );
         fft.backward_aos(&inp, &mut out);
-        assert!(max_err_c64(&out, &ref_bwd) < tol, "f64 bwd AoS->AoS order {order}");
+        assert!(
+            max_err_c64(&out, &ref_bwd) < tol,
+            "f64 bwd AoS->AoS order {order}"
+        );
 
         let mut out_re = vec![0.0; n];
         let mut out_im = vec![0.0; n];
         fft.forward_aos_to_soa(&inp, &mut out_re, &mut out_im);
-        let out_c: Vec<_> = out_re.iter().zip(&out_im).map(|(&r, &i)| Complex::new(r, i)).collect();
-        assert!(max_err_c64(&out_c, &ref_fwd) < tol, "f64 fwd AoS->SoA order {order}");
+        let out_c: Vec<_> = out_re
+            .iter()
+            .zip(&out_im)
+            .map(|(&r, &i)| Complex::new(r, i))
+            .collect();
+        assert!(
+            max_err_c64(&out_c, &ref_fwd) < tol,
+            "f64 fwd AoS->SoA order {order}"
+        );
 
         fft.forward_soa_to_aos(&in_re, &in_im, &mut out);
-        assert!(max_err_c64(&out, &ref_fwd) < tol, "f64 fwd SoA->AoS order {order}");
+        assert!(
+            max_err_c64(&out, &ref_fwd) < tol,
+            "f64 fwd SoA->AoS order {order}"
+        );
 
         fft.backward_soa(&in_re, &in_im, &mut out_re, &mut out_im);
-        let out_c: Vec<_> = out_re.iter().zip(&out_im).map(|(&r, &i)| Complex::new(r, i)).collect();
-        assert!(max_err_c64(&out_c, &ref_bwd) < tol, "f64 bwd SoA->SoA order {order}");
+        let out_c: Vec<_> = out_re
+            .iter()
+            .zip(&out_im)
+            .map(|(&r, &i)| Complex::new(r, i))
+            .collect();
+        assert!(
+            max_err_c64(&out_c, &ref_bwd) < tol,
+            "f64 bwd SoA->SoA order {order}"
+        );
     }
 }
 
@@ -100,18 +125,34 @@ fn test_cfft_f32_vs_dft_all_layouts() {
 
         let mut out = vec![Complex::default(); n];
         fft.forward_aos(&inp, &mut out);
-        assert!(max_err_c32(&out, &ref_fwd) < tol, "f32 fwd AoS->AoS order {order}");
+        assert!(
+            max_err_c32(&out, &ref_fwd) < tol,
+            "f32 fwd AoS->AoS order {order}"
+        );
         fft.backward_aos(&inp, &mut out);
-        assert!(max_err_c32(&out, &ref_bwd) < tol, "f32 bwd AoS->AoS order {order}");
+        assert!(
+            max_err_c32(&out, &ref_bwd) < tol,
+            "f32 bwd AoS->AoS order {order}"
+        );
 
         let mut out_re = vec![0.0f32; n];
         let mut out_im = vec![0.0f32; n];
         fft.forward_soa(&in_re, &in_im, &mut out_re, &mut out_im);
-        let out_c: Vec<_> = out_re.iter().zip(&out_im).map(|(&r, &i)| Complex::new(r, i)).collect();
-        assert!(max_err_c32(&out_c, &ref_fwd) < tol, "f32 fwd SoA->SoA order {order}");
+        let out_c: Vec<_> = out_re
+            .iter()
+            .zip(&out_im)
+            .map(|(&r, &i)| Complex::new(r, i))
+            .collect();
+        assert!(
+            max_err_c32(&out_c, &ref_fwd) < tol,
+            "f32 fwd SoA->SoA order {order}"
+        );
 
         fft.backward_soa_to_aos(&in_re, &in_im, &mut out);
-        assert!(max_err_c32(&out, &ref_bwd) < tol, "f32 bwd SoA->AoS order {order}");
+        assert!(
+            max_err_c32(&out, &ref_bwd) < tol,
+            "f32 bwd SoA->AoS order {order}"
+        );
     }
 }
 
@@ -149,7 +190,10 @@ fn test_cfft_large_hybrid_roundtrip_and_sinusoid() {
                 si += x.re * s + x.im * c;
             }
             let bin_err = (freq[k].re - sr).abs().max((freq[k].im - si).abs());
-            assert!(bin_err < 1e-9, "f64 hybrid bin {k} order {order}: err={bin_err}");
+            assert!(
+                bin_err < 1e-9,
+                "f64 hybrid bin {k} order {order}: err={bin_err}"
+            );
         }
 
         {
@@ -179,7 +223,10 @@ fn test_cfft_large_hybrid_roundtrip_and_sinusoid() {
                     .zip(&freq_fb)
                     .map(|(a, b)| (a.re - b.re).abs().max((a.im - b.im).abs()))
                     .fold(0.0f32, f32::max);
-                assert!(diff < 1e-3, "f32 neon vs fallback order {order}: diff={diff}");
+                assert!(
+                    diff < 1e-3,
+                    "f32 neon vs fallback order {order}: diff={diff}"
+                );
             }
         }
     }
@@ -202,22 +249,40 @@ fn test_rfft_forward_backward_sqr_mag_and_convolve() {
             let mut out_aos = vec![Complex::default(); bins];
             rfft.forward_aos(&x64, &mut out_aos);
             let tol = 1e-11 * (n as f64);
-            assert!(max_err_c64(&out_aos, ref_spec) < tol, "rfft f64 fwd AoS order {order}");
+            assert!(
+                max_err_c64(&out_aos, ref_spec) < tol,
+                "rfft f64 fwd AoS order {order}"
+            );
 
             let mut out_re = vec![0.0; bins];
             let mut out_im = vec![0.0; bins];
             rfft.forward_soa(&x64, &mut out_re, &mut out_im);
-            let out_soa: Vec<_> = out_re.iter().zip(&out_im).map(|(&r, &i)| Complex::new(r, i)).collect();
-            assert!(max_err_c64(&out_soa, ref_spec) < tol, "rfft f64 fwd SoA order {order}");
+            let out_soa: Vec<_> = out_re
+                .iter()
+                .zip(&out_im)
+                .map(|(&r, &i)| Complex::new(r, i))
+                .collect();
+            assert!(
+                max_err_c64(&out_soa, ref_spec) < tol,
+                "rfft f64 fwd SoA order {order}"
+            );
 
             let mut rec = vec![0.0; n];
             rfft.backward_aos(&out_aos, &mut rec);
             let scale = 1.0 / ((n / 2) as f64);
-            let err = x64.iter().zip(&rec).map(|(a, b)| (a - b * scale).abs()).fold(0.0, f64::max);
+            let err = x64
+                .iter()
+                .zip(&rec)
+                .map(|(a, b)| (a - b * scale).abs())
+                .fold(0.0, f64::max);
             assert!(err < 1e-11, "rfft f64 bwd AoS order {order}: err={err}");
 
             rfft.backward_soa(&out_re, &out_im, &mut rec);
-            let err = x64.iter().zip(&rec).map(|(a, b)| (a - b * scale).abs()).fold(0.0, f64::max);
+            let err = x64
+                .iter()
+                .zip(&rec)
+                .map(|(a, b)| (a - b * scale).abs())
+                .fold(0.0, f64::max);
             assert!(err < 1e-11, "rfft f64 bwd SoA order {order}: err={err}");
 
             let mut sqr = vec![0.0; bins];
@@ -227,7 +292,10 @@ fn test_rfft_forward_backward_sqr_mag_and_convolve() {
                 .zip(ref_spec)
                 .map(|(&s, c)| (s - (c.re * c.re + c.im * c.im)).abs())
                 .fold(0.0, f64::max);
-            assert!(sqr_err < 1e-10 * (n as f64) * (n as f64), "rfft f64 sqr_mag order {order}: err={sqr_err}");
+            assert!(
+                sqr_err < 1e-10 * (n as f64) * (n as f64),
+                "rfft f64 sqr_mag order {order}: err={sqr_err}"
+            );
 
             let mut h_spec = vec![Complex::default(); bins];
             rfft.forward_aos(&h64, &mut h_spec);
@@ -247,16 +315,27 @@ fn test_rfft_forward_backward_sqr_mag_and_convolve() {
                 .zip(&ref_conv)
                 .map(|(a, b)| (a - b).abs())
                 .fold(0.0, f64::max);
-            assert!(conv_err < 1e-9 * (n as f64) * (n as f64), "rfft f64 convolve_aos order {order}: err={conv_err}");
+            assert!(
+                conv_err < 1e-9 * (n as f64) * (n as f64),
+                "rfft f64 convolve_aos order {order}: err={conv_err}"
+            );
 
             let real_spec: Vec<f64> = h_spec.iter().map(|c| c.re).collect();
-            let real_spec_c: Vec<Complex<f64>> = real_spec.iter().map(|&r| Complex::new(r, 0.0)).collect();
+            let real_spec_c: Vec<Complex<f64>> =
+                real_spec.iter().map(|&r| Complex::new(r, 0.0)).collect();
             let mut conv_real = vec![0.0; n];
             let mut conv_cmp = vec![0.0; n];
             rfft.convolve_real(&x64, &real_spec, &mut conv_real);
             rfft.convolve_aos(&x64, &real_spec_c, &mut conv_cmp);
-            let r_err = conv_real.iter().zip(&conv_cmp).map(|(a, b)| (a - b).abs()).fold(0.0, f64::max);
-            assert!(r_err < 1e-10 * (n as f64), "rfft f64 convolve_real order {order}: err={r_err}");
+            let r_err = conv_real
+                .iter()
+                .zip(&conv_cmp)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0, f64::max);
+            assert!(
+                r_err < 1e-10 * (n as f64),
+                "rfft f64 convolve_real order {order}: err={r_err}"
+            );
         }
 
         {
@@ -265,12 +344,19 @@ fn test_rfft_forward_backward_sqr_mag_and_convolve() {
             let mut out_aos = vec![Complex::default(); bins];
             rfft.forward_aos(&x32, &mut out_aos);
             let tol = 2e-4 * (n as f64).sqrt().max(1.0);
-            assert!(max_err_c32(&out_aos, ref_spec) < tol, "rfft f32 fwd AoS order {order}");
+            assert!(
+                max_err_c32(&out_aos, ref_spec) < tol,
+                "rfft f32 fwd AoS order {order}"
+            );
 
             let mut rec = vec![0.0f32; n];
             rfft.backward_aos(&out_aos, &mut rec);
             let scale = 1.0 / ((n / 2) as f32);
-            let err = x32.iter().zip(&rec).map(|(a, b)| (a - b * scale).abs()).fold(0.0f32, f32::max);
+            let err = x32
+                .iter()
+                .zip(&rec)
+                .map(|(a, b)| (a - b * scale).abs())
+                .fold(0.0f32, f32::max);
             assert!(err < 1e-4, "rfft f32 bwd AoS order {order}: err={err}");
         }
     }
@@ -289,7 +375,11 @@ fn test_rfft_large_hybrid_roundtrip() {
         rfft.forward_aos(&x, &mut spec);
         rfft.backward_aos(&spec, &mut rec);
         let scale = 1.0 / ((n / 2) as f32);
-        let err = x.iter().zip(&rec).map(|(a, b)| (a - b * scale).abs()).fold(0.0f32, f32::max);
+        let err = x
+            .iter()
+            .zip(&rec)
+            .map(|(a, b)| (a - b * scale).abs())
+            .fold(0.0f32, f32::max);
         assert!(err < 1e-4, "rfft f32 hybrid order {order}: err={err}");
     }
 }

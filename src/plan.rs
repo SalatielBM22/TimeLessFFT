@@ -240,7 +240,7 @@ impl<F: Float> CfftState<F> {
                 radix4_digit_reversal: Vec::new(),
             }
         } else {
-            let micro_order = if (cfft_order - max_l1_order) % 2 != 0 {
+            let micro_order = if !(cfft_order - max_l1_order).is_multiple_of(2) {
                 max_l1_order - 1
             } else {
                 max_l1_order

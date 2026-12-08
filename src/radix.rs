@@ -8,7 +8,7 @@ use crate::simd_ops::{FloatSimd, SimdVec};
 use crate::types::{ComplexIn, ComplexOut};
 
 /// Stockham DIT radix-4 pass for `width >= 8` (AoSoA -> AoSoA).
-#[inline(always)]
+#[inline]
 pub(crate) fn radix4_aosoa<S: Simd, F: FloatSimd<S>>(
     simd: S,
     in_aosoa: &[F],
@@ -18,36 +18,59 @@ pub(crate) fn radix4_aosoa<S: Simd, F: FloatSimd<S>>(
     w: &[F],
 ) {
     let lanes = F::LANES;
-    let quarter_n = n >> 2;
     let half_n = n >> 1;
-    let three_quarter_n = quarter_n + half_n;
-    let three_over_two_n = three_quarter_n << 1;
-
     let double_width = width << 1;
-    let triple_width = width * 3;
-    let quad_width = width << 2;
-    let sextuple_width = triple_width << 1;
+    let oct_width = width << 3;
+    let pair = lanes << 1;
+    let w_step = lanes * 6;
 
-    let in_end = quarter_n << 1;
-    let mut in_block = 0usize;
-    let mut out_block = 0usize;
-    while in_block < in_end {
-        let mut offset = 0usize;
-        let mut w_off = 0usize;
-        while offset < double_width {
-            let in_shift = in_block + offset;
+    let (q0, rest) = in_aosoa[..n << 1].split_at(half_n);
+    let (q1, rest) = rest.split_at(half_n);
+    let (q2, q3) = rest.split_at(half_n);
+    let out_slice = &mut out_aosoa[..n << 1];
+    let w_slice = &w[..(width / lanes) * w_step];
 
-            let w1_r = F::Vec::load(simd, w, w_off);
-            let w1_i = F::Vec::load(simd, w, w_off + lanes);
-            let r1 = F::Vec::load(simd, in_aosoa, in_shift + half_n);
-            let i1 = F::Vec::load(simd, in_aosoa, in_shift + half_n + lanes);
+    for ((((b0, b1), b2), b3), out_blk) in q0
+        .chunks_exact(double_width)
+        .zip(q1.chunks_exact(double_width))
+        .zip(q2.chunks_exact(double_width))
+        .zip(q3.chunks_exact(double_width))
+        .zip(out_slice.chunks_exact_mut(oct_width))
+    {
+        let (o0, rest) = out_blk.split_at_mut(double_width);
+        let (o1, rest) = rest.split_at_mut(double_width);
+        let (o2, o3) = rest.split_at_mut(double_width);
+
+        for ((((((((c0, c1), c2), c3), d0), d1), d2), d3), wb) in b0
+            .chunks_exact(pair)
+            .zip(b1.chunks_exact(pair))
+            .zip(b2.chunks_exact(pair))
+            .zip(b3.chunks_exact(pair))
+            .zip(o0.chunks_exact_mut(pair))
+            .zip(o1.chunks_exact_mut(pair))
+            .zip(o2.chunks_exact_mut(pair))
+            .zip(o3.chunks_exact_mut(pair))
+            .zip(w_slice.chunks_exact(w_step))
+        {
+            let (w1_rs, w_rest) = wb.split_at(lanes);
+            let (w1_is, w_rest) = w_rest.split_at(lanes);
+            let (w2_rs, w_rest) = w_rest.split_at(lanes);
+            let (w2_is, w_rest) = w_rest.split_at(lanes);
+            let (w3_rs, w3_is) = w_rest.split_at(lanes);
+
+            let (r1_s, i1_s) = c1.split_at(lanes);
+            let w1_r = F::Vec::load_slice(simd, w1_rs);
+            let w1_i = F::Vec::load_slice(simd, w1_is);
+            let r1 = F::Vec::load_slice(simd, r1_s);
+            let i1 = F::Vec::load_slice(simd, i1_s);
             let t1_r = i1.nmadd(w1_i, r1 * w1_r);
             let t1_i = i1.madd(w1_r, r1 * w1_i);
 
-            let w3_r = F::Vec::load(simd, w, w_off + lanes * 4);
-            let w3_i = F::Vec::load(simd, w, w_off + lanes * 5);
-            let r3 = F::Vec::load(simd, in_aosoa, in_shift + three_over_two_n);
-            let i3 = F::Vec::load(simd, in_aosoa, in_shift + three_over_two_n + lanes);
+            let (r3_s, i3_s) = c3.split_at(lanes);
+            let w3_r = F::Vec::load_slice(simd, w3_rs);
+            let w3_i = F::Vec::load_slice(simd, w3_is);
+            let r3 = F::Vec::load_slice(simd, r3_s);
+            let i3 = F::Vec::load_slice(simd, i3_s);
             let t3_r = i3.nmadd(w3_i, r3 * w3_r);
             let t3_i = i3.madd(w3_r, r3 * w3_i);
 
@@ -56,36 +79,39 @@ pub(crate) fn radix4_aosoa<S: Simd, F: FloatSimd<S>>(
             let s3_r = t1_r - t3_r;
             let s3_i = t1_i - t3_i;
 
-            let w2_r = F::Vec::load(simd, w, w_off + lanes * 2);
-            let w2_i = F::Vec::load(simd, w, w_off + lanes * 3);
-            let r2 = F::Vec::load(simd, in_aosoa, in_shift + n);
-            let i2 = F::Vec::load(simd, in_aosoa, in_shift + n + lanes);
+            let (r2_s, i2_s) = c2.split_at(lanes);
+            let w2_r = F::Vec::load_slice(simd, w2_rs);
+            let w2_i = F::Vec::load_slice(simd, w2_is);
+            let r2 = F::Vec::load_slice(simd, r2_s);
+            let i2 = F::Vec::load_slice(simd, i2_s);
             let t2_r = i2.nmadd(w2_i, r2 * w2_r);
             let t2_i = i2.madd(w2_r, r2 * w2_i);
 
-            let r0 = F::Vec::load(simd, in_aosoa, in_shift);
-            let i0 = F::Vec::load(simd, in_aosoa, in_shift + lanes);
+            let (r0_s, i0_s) = c0.split_at(lanes);
+            let r0 = F::Vec::load_slice(simd, r0_s);
+            let i0 = F::Vec::load_slice(simd, i0_s);
 
             let s0_r = r0 + t2_r;
             let s0_i = i0 + t2_i;
             let s1_r = r0 - t2_r;
             let s1_i = i0 - t2_i;
 
-            let out_shift = out_block + offset;
-            (s0_r + s2_r).store(out_aosoa, out_shift);
-            (s0_i + s2_i).store(out_aosoa, out_shift + lanes);
-            (s1_r + s3_i).store(out_aosoa, out_shift + double_width);
-            (s1_i - s3_r).store(out_aosoa, out_shift + double_width + lanes);
-            (s0_r - s2_r).store(out_aosoa, out_shift + quad_width);
-            (s0_i - s2_i).store(out_aosoa, out_shift + quad_width + lanes);
-            (s1_r - s3_i).store(out_aosoa, out_shift + sextuple_width);
-            (s1_i + s3_r).store(out_aosoa, out_shift + sextuple_width + lanes);
+            let (d0_r, d0_i) = d0.split_at_mut(lanes);
+            (s0_r + s2_r).store_slice_at(d0_r);
+            (s0_i + s2_i).store_slice_at(d0_i);
 
-            offset += lanes << 1;
-            w_off += lanes * 6;
+            let (d1_r, d1_i) = d1.split_at_mut(lanes);
+            (s1_r + s3_i).store_slice_at(d1_r);
+            (s1_i - s3_r).store_slice_at(d1_i);
+
+            let (d2_r, d2_i) = d2.split_at_mut(lanes);
+            (s0_r - s2_r).store_slice_at(d2_r);
+            (s0_i - s2_i).store_slice_at(d2_i);
+
+            let (d3_r, d3_i) = d3.split_at_mut(lanes);
+            (s1_r - s3_i).store_slice_at(d3_r);
+            (s1_i + s3_r).store_slice_at(d3_i);
         }
-        in_block += double_width;
-        out_block += width << 3;
     }
 }
 
@@ -99,46 +125,135 @@ pub(crate) fn radix4_first_pass_fused_aosoa<const IS_FORWARD: bool, S: Simd, F: 
 ) {
     let lanes = F::LANES;
     let quarter_n = n >> 2;
-    let half_n = n >> 1;
-    let three_quarter_n = quarter_n + half_n;
+    let pair = lanes << 1;
+    let out_step = lanes << 3;
+    let out_slice = &mut out_aosoa[..n << 1];
 
-    let mut j = 0usize;
-    while j < quarter_n {
-        let (x0_r, x0_i) = F::Vec::load_complex::<IS_FORWARD>(simd, input, j);
-        let (x2_r, x2_i) = F::Vec::load_complex::<IS_FORWARD>(simd, input, j + half_n);
-        let t0_r = x0_r + x2_r;
-        let t0_i = x0_i + x2_i;
-        let t1_r = x0_r - x2_r;
-        let t1_i = x0_i - x2_i;
+    #[inline(always)]
+    fn butterfly_store<S: Simd, F: FloatSimd<S>>(
+        simd: S,
+        x0: (F::Vec, F::Vec),
+        x1: (F::Vec, F::Vec),
+        x2: (F::Vec, F::Vec),
+        x3: (F::Vec, F::Vec),
+        out_blk: &mut [F],
+    ) {
+        let lanes = F::LANES;
+        let pair = lanes << 1;
+        let t0_r = x0.0 + x2.0;
+        let t0_i = x0.1 + x2.1;
+        let t1_r = x0.0 - x2.0;
+        let t1_i = x0.1 - x2.1;
+        let t2_r = x1.0 + x3.0;
+        let t2_i = x1.1 + x3.1;
+        let t3_r = x1.0 - x3.0;
+        let t3_i = x1.1 - x3.1;
 
-        let (x1_r, x1_i) = F::Vec::load_complex::<IS_FORWARD>(simd, input, j + quarter_n);
-        let (x3_r, x3_i) = F::Vec::load_complex::<IS_FORWARD>(simd, input, j + three_quarter_n);
-        let t2_r = x1_r + x3_r;
-        let t2_i = x1_i + x3_i;
-        let t3_r = x1_r - x3_r;
-        let t3_i = x1_i - x3_i;
-
-        let out_shift = j << 3;
         let (r0, r1, r2, r3) =
             F::Vec::transpose_4x4(simd, t0_r + t2_r, t1_r + t3_i, t0_r - t2_r, t1_r - t3_i);
-        r0.store(out_aosoa, out_shift);
-        r1.store(out_aosoa, out_shift + 2 * lanes);
-        r2.store(out_aosoa, out_shift + 4 * lanes);
-        r3.store(out_aosoa, out_shift + 6 * lanes);
-
         let (i0, i1, i2, i3) =
             F::Vec::transpose_4x4(simd, t0_i + t2_i, t1_i - t3_r, t0_i - t2_i, t1_i + t3_r);
-        i0.store(out_aosoa, out_shift + lanes);
-        i1.store(out_aosoa, out_shift + 3 * lanes);
-        i2.store(out_aosoa, out_shift + 5 * lanes);
-        i3.store(out_aosoa, out_shift + 7 * lanes);
 
-        j += lanes;
+        let (s0, rest) = out_blk.split_at_mut(pair);
+        let (s1, rest) = rest.split_at_mut(pair);
+        let (s2, s3) = rest.split_at_mut(pair);
+
+        let (s0_r, s0_i) = s0.split_at_mut(lanes);
+        r0.store_slice_at(s0_r);
+        i0.store_slice_at(s0_i);
+        let (s1_r, s1_i) = s1.split_at_mut(lanes);
+        r1.store_slice_at(s1_r);
+        i1.store_slice_at(s1_i);
+        let (s2_r, s2_i) = s2.split_at_mut(lanes);
+        r2.store_slice_at(s2_r);
+        i2.store_slice_at(s2_i);
+        let (s3_r, s3_i) = s3.split_at_mut(lanes);
+        r3.store_slice_at(s3_r);
+        i3.store_slice_at(s3_i);
+    }
+
+    match input {
+        ComplexIn::AoS(s) => {
+            let (q0, rest) = s[..n].split_at(quarter_n);
+            let (q1, rest) = rest.split_at(quarter_n);
+            let (q2, q3) = rest.split_at(quarter_n);
+            for ((((c0, c1), c2), c3), out_blk) in q0
+                .chunks_exact(lanes)
+                .zip(q1.chunks_exact(lanes))
+                .zip(q2.chunks_exact(lanes))
+                .zip(q3.chunks_exact(lanes))
+                .zip(out_slice.chunks_exact_mut(out_step))
+            {
+                butterfly_store::<S, F>(
+                    simd,
+                    F::Vec::load_aos_slice::<IS_FORWARD>(simd, c0),
+                    F::Vec::load_aos_slice::<IS_FORWARD>(simd, c1),
+                    F::Vec::load_aos_slice::<IS_FORWARD>(simd, c2),
+                    F::Vec::load_aos_slice::<IS_FORWARD>(simd, c3),
+                    out_blk,
+                );
+            }
+        }
+        ComplexIn::Interleaved(s) => {
+            let qlen = quarter_n << 1;
+            let (q0, rest) = s[..n << 1].split_at(qlen);
+            let (q1, rest) = rest.split_at(qlen);
+            let (q2, q3) = rest.split_at(qlen);
+            for ((((c0, c1), c2), c3), out_blk) in q0
+                .chunks_exact(pair)
+                .zip(q1.chunks_exact(pair))
+                .zip(q2.chunks_exact(pair))
+                .zip(q3.chunks_exact(pair))
+                .zip(out_slice.chunks_exact_mut(out_step))
+            {
+                butterfly_store::<S, F>(
+                    simd,
+                    F::Vec::load_interleaved_slice::<IS_FORWARD>(simd, c0),
+                    F::Vec::load_interleaved_slice::<IS_FORWARD>(simd, c1),
+                    F::Vec::load_interleaved_slice::<IS_FORWARD>(simd, c2),
+                    F::Vec::load_interleaved_slice::<IS_FORWARD>(simd, c3),
+                    out_blk,
+                );
+            }
+        }
+        ComplexIn::SoA(re, im) => {
+            let (r0s, rest) = re[..n].split_at(quarter_n);
+            let (r1s, rest) = rest.split_at(quarter_n);
+            let (r2s, r3s) = rest.split_at(quarter_n);
+            let (i0s, rest) = im[..n].split_at(quarter_n);
+            let (i1s, rest) = rest.split_at(quarter_n);
+            let (i2s, i3s) = rest.split_at(quarter_n);
+            for ((((((((a0, a1), a2), a3), b0), b1), b2), b3), out_blk) in r0s
+                .chunks_exact(lanes)
+                .zip(r1s.chunks_exact(lanes))
+                .zip(r2s.chunks_exact(lanes))
+                .zip(r3s.chunks_exact(lanes))
+                .zip(i0s.chunks_exact(lanes))
+                .zip(i1s.chunks_exact(lanes))
+                .zip(i2s.chunks_exact(lanes))
+                .zip(i3s.chunks_exact(lanes))
+                .zip(out_slice.chunks_exact_mut(out_step))
+            {
+                let load_pair = |rs: &[F], is: &[F]| {
+                    let a = F::Vec::load_slice(simd, rs);
+                    let b = F::Vec::load_slice(simd, is);
+                    if IS_FORWARD { (a, b) } else { (b, a) }
+                };
+                butterfly_store::<S, F>(
+                    simd,
+                    load_pair(a0, b0),
+                    load_pair(a1, b1),
+                    load_pair(a2, b2),
+                    load_pair(a3, b3),
+                    out_blk,
+                );
+            }
+        }
     }
 }
 
 /// Stockham DIT radix-4 first pass (AoSoA -> AoSoA, forward only, for hybrid micro-FFTs).
-#[inline(always)]
+#[inline]
 pub(crate) fn radix4_first_pass_aosoa<S: Simd, F: FloatSimd<S>>(
     simd: S,
     in_aosoa: &[F],
@@ -146,52 +261,69 @@ pub(crate) fn radix4_first_pass_aosoa<S: Simd, F: FloatSimd<S>>(
     n: usize,
 ) {
     let lanes = F::LANES;
-    let quarter_n = n >> 2;
-    let off1 = quarter_n << 1;
-    let off2 = n;
-    let off3 = off1 + off2;
+    let half_n = n >> 1;
+    let pair = lanes << 1;
+    let out_step = lanes << 3;
 
-    let mut j = 0usize;
-    while j < quarter_n {
-        let base = j << 1;
-        let x0_r = F::Vec::load(simd, in_aosoa, base);
-        let x0_i = F::Vec::load(simd, in_aosoa, base + lanes);
-        let x2_r = F::Vec::load(simd, in_aosoa, base + off2);
-        let x2_i = F::Vec::load(simd, in_aosoa, base + off2 + lanes);
+    let (q0, rest) = in_aosoa[..n << 1].split_at(half_n);
+    let (q1, rest) = rest.split_at(half_n);
+    let (q2, q3) = rest.split_at(half_n);
+
+    for ((((c0, c1), c2), c3), out_blk) in q0
+        .chunks_exact(pair)
+        .zip(q1.chunks_exact(pair))
+        .zip(q2.chunks_exact(pair))
+        .zip(q3.chunks_exact(pair))
+        .zip(out_aosoa[..n << 1].chunks_exact_mut(out_step))
+    {
+        let (x0_rs, x0_is) = c0.split_at(lanes);
+        let (x2_rs, x2_is) = c2.split_at(lanes);
+        let x0_r = F::Vec::load_slice(simd, x0_rs);
+        let x0_i = F::Vec::load_slice(simd, x0_is);
+        let x2_r = F::Vec::load_slice(simd, x2_rs);
+        let x2_i = F::Vec::load_slice(simd, x2_is);
         let t0_r = x0_r + x2_r;
         let t0_i = x0_i + x2_i;
         let t1_r = x0_r - x2_r;
         let t1_i = x0_i - x2_i;
 
-        let x1_r = F::Vec::load(simd, in_aosoa, base + off1);
-        let x1_i = F::Vec::load(simd, in_aosoa, base + off1 + lanes);
-        let x3_r = F::Vec::load(simd, in_aosoa, base + off3);
-        let x3_i = F::Vec::load(simd, in_aosoa, base + off3 + lanes);
+        let (x1_rs, x1_is) = c1.split_at(lanes);
+        let (x3_rs, x3_is) = c3.split_at(lanes);
+        let x1_r = F::Vec::load_slice(simd, x1_rs);
+        let x1_i = F::Vec::load_slice(simd, x1_is);
+        let x3_r = F::Vec::load_slice(simd, x3_rs);
+        let x3_i = F::Vec::load_slice(simd, x3_is);
         let t2_r = x1_r + x3_r;
         let t2_i = x1_i + x3_i;
         let t3_r = x1_r - x3_r;
         let t3_i = x1_i - x3_i;
 
-        let out_shift = j << 3;
         let (r0, r1, r2, r3) =
             F::Vec::transpose_4x4(simd, t0_r + t2_r, t1_r + t3_i, t0_r - t2_r, t1_r - t3_i);
-        r0.store(out_aosoa, out_shift);
-        r1.store(out_aosoa, out_shift + 2 * lanes);
-        r2.store(out_aosoa, out_shift + 4 * lanes);
-        r3.store(out_aosoa, out_shift + 6 * lanes);
-
         let (i0, i1, i2, i3) =
             F::Vec::transpose_4x4(simd, t0_i + t2_i, t1_i - t3_r, t0_i - t2_i, t1_i + t3_r);
-        i0.store(out_aosoa, out_shift + lanes);
-        i1.store(out_aosoa, out_shift + 3 * lanes);
-        i2.store(out_aosoa, out_shift + 5 * lanes);
-        i3.store(out_aosoa, out_shift + 7 * lanes);
 
-        j += lanes;
+        let (s0, rest) = out_blk.split_at_mut(pair);
+        let (s1, rest) = rest.split_at_mut(pair);
+        let (s2, s3) = rest.split_at_mut(pair);
+
+        let (s0_r, s0_i) = s0.split_at_mut(lanes);
+        r0.store_slice_at(s0_r);
+        i0.store_slice_at(s0_i);
+        let (s1_r, s1_i) = s1.split_at_mut(lanes);
+        r1.store_slice_at(s1_r);
+        i1.store_slice_at(s1_i);
+        let (s2_r, s2_i) = s2.split_at_mut(lanes);
+        r2.store_slice_at(s2_r);
+        i2.store_slice_at(s2_i);
+        let (s3_r, s3_i) = s3.split_at_mut(lanes);
+        r3.store_slice_at(s3_r);
+        i3.store_slice_at(s3_i);
     }
 }
 
 /// Stockham DIT radix-4 pass for `width == 4` (AoSoA -> AoSoA, 128-bit lanes <= 4).
+#[allow(unknown_lints, clippy::chunks_exact_to_as_chunks)]
 #[inline(always)]
 pub(crate) fn radix4_width4_aosoa<S: Simd, F: FloatSimd<S>>(
     simd: S,
@@ -201,36 +333,36 @@ pub(crate) fn radix4_width4_aosoa<S: Simd, F: FloatSimd<S>>(
     w: &[F],
 ) {
     let lanes = F::LANES;
-    let step = 4usize;
-    let vectors_per_step = step / lanes;
-    let width4_size = step;
-
-    let quarter_n = n >> 2;
     let half_n = n >> 1;
-    let three_quarter_n = quarter_n * 3;
-    let three_over_two_n = three_quarter_n << 1;
+    let (q0, rest) = in_aosoa[..n << 1].split_at(half_n);
+    let (q1, rest) = rest.split_at(half_n);
+    let (q2, q3) = rest.split_at(half_n);
+    let out_slice = &mut out_aosoa[..n << 1];
 
-    let mut i = 0usize;
-    while i < quarter_n {
-        for v in 0..vectors_per_step {
-            let vector_index = i + v * lanes;
-            let in_shift = vector_index << 1;
-            let k = (v * lanes) & 3;
+    if lanes == 4 {
+        let w1_r = F::Vec::load(simd, w, 0);
+        let w1_i = F::Vec::load(simd, w, 4);
+        let w2_r = F::Vec::load(simd, w, 8);
+        let w2_i = F::Vec::load(simd, w, 12);
+        let w3_r = F::Vec::load(simd, w, 16);
+        let w3_i = F::Vec::load(simd, w, 20);
 
-            let w1_r = F::Vec::load(simd, w, k);
-            let w1_i = F::Vec::load(simd, w, k + width4_size);
-            let w2_r = F::Vec::load(simd, w, k + width4_size * 2);
-            let w2_i = F::Vec::load(simd, w, k + width4_size * 3);
-            let w3_r = F::Vec::load(simd, w, k + width4_size * 4);
-            let w3_i = F::Vec::load(simd, w, k + width4_size * 5);
-
-            let r1 = F::Vec::load(simd, in_aosoa, in_shift + half_n);
-            let i1 = F::Vec::load(simd, in_aosoa, in_shift + half_n + lanes);
+        for ((((c0, c1), c2), c3), out_blk) in q0
+            .chunks_exact(8)
+            .zip(q1.chunks_exact(8))
+            .zip(q2.chunks_exact(8))
+            .zip(q3.chunks_exact(8))
+            .zip(out_slice.chunks_exact_mut(32))
+        {
+            let (r1_s, i1_s) = c1.split_at(4);
+            let r1 = F::Vec::load_slice(simd, r1_s);
+            let i1 = F::Vec::load_slice(simd, i1_s);
             let t1_r = i1.nmadd(w1_i, r1 * w1_r);
             let t1_i = i1.madd(w1_r, r1 * w1_i);
 
-            let r3 = F::Vec::load(simd, in_aosoa, in_shift + three_over_two_n);
-            let i3 = F::Vec::load(simd, in_aosoa, in_shift + three_over_two_n + lanes);
+            let (r3_s, i3_s) = c3.split_at(4);
+            let r3 = F::Vec::load_slice(simd, r3_s);
+            let i3 = F::Vec::load_slice(simd, i3_s);
             let t3_r = i3.nmadd(w3_i, r3 * w3_r);
             let t3_i = i3.madd(w3_r, r3 * w3_i);
 
@@ -239,30 +371,115 @@ pub(crate) fn radix4_width4_aosoa<S: Simd, F: FloatSimd<S>>(
             let s3_r = t1_r - t3_r;
             let s3_i = t1_i - t3_i;
 
-            let r2 = F::Vec::load(simd, in_aosoa, in_shift + n);
-            let i2 = F::Vec::load(simd, in_aosoa, in_shift + n + lanes);
+            let (r2_s, i2_s) = c2.split_at(4);
+            let r2 = F::Vec::load_slice(simd, r2_s);
+            let i2 = F::Vec::load_slice(simd, i2_s);
             let t2_r = i2.nmadd(w2_i, r2 * w2_r);
             let t2_i = i2.madd(w2_r, r2 * w2_i);
 
-            let r0 = F::Vec::load(simd, in_aosoa, in_shift);
-            let i0 = F::Vec::load(simd, in_aosoa, in_shift + lanes);
+            let (r0_s, i0_s) = c0.split_at(4);
+            let r0 = F::Vec::load_slice(simd, r0_s);
+            let i0 = F::Vec::load_slice(simd, i0_s);
 
             let s0_r = r0 + t2_r;
             let s0_i = i0 + t2_i;
             let s1_r = r0 - t2_r;
             let s1_i = i0 - t2_i;
 
-            let out_shift = (i << 3) + k * 2;
-            (s0_r + s2_r).store(out_aosoa, out_shift);
-            (s0_i + s2_i).store(out_aosoa, out_shift + lanes);
-            (s1_r + s3_i).store(out_aosoa, out_shift + 8);
-            (s1_i - s3_r).store(out_aosoa, out_shift + 8 + lanes);
-            (s0_r - s2_r).store(out_aosoa, out_shift + 16);
-            (s0_i - s2_i).store(out_aosoa, out_shift + 16 + lanes);
-            (s1_r - s3_i).store(out_aosoa, out_shift + 24);
-            (s1_i + s3_r).store(out_aosoa, out_shift + 24 + lanes);
+            let (o0, rest) = out_blk.split_at_mut(8);
+            let (o1, rest) = rest.split_at_mut(8);
+            let (o2, o3) = rest.split_at_mut(8);
+
+            let (o0_r, o0_i) = o0.split_at_mut(4);
+            (s0_r + s2_r).store_slice_at(o0_r);
+            (s0_i + s2_i).store_slice_at(o0_i);
+            let (o1_r, o1_i) = o1.split_at_mut(4);
+            (s1_r + s3_i).store_slice_at(o1_r);
+            (s1_i - s3_r).store_slice_at(o1_i);
+            let (o2_r, o2_i) = o2.split_at_mut(4);
+            (s0_r - s2_r).store_slice_at(o2_r);
+            (s0_i - s2_i).store_slice_at(o2_i);
+            let (o3_r, o3_i) = o3.split_at_mut(4);
+            (s1_r - s3_i).store_slice_at(o3_r);
+            (s1_i + s3_r).store_slice_at(o3_i);
         }
-        i += step;
+    } else {
+        // lanes == 2 (f64): 2 vectors per width=4 step
+        let w1_r = [F::Vec::load(simd, w, 0), F::Vec::load(simd, w, 2)];
+        let w1_i = [F::Vec::load(simd, w, 4), F::Vec::load(simd, w, 6)];
+        let w2_r = [F::Vec::load(simd, w, 8), F::Vec::load(simd, w, 10)];
+        let w2_i = [F::Vec::load(simd, w, 12), F::Vec::load(simd, w, 14)];
+        let w3_r = [F::Vec::load(simd, w, 16), F::Vec::load(simd, w, 18)];
+        let w3_i = [F::Vec::load(simd, w, 20), F::Vec::load(simd, w, 22)];
+
+        for ((((b0, b1), b2), b3), out_blk) in q0
+            .chunks_exact(8)
+            .zip(q1.chunks_exact(8))
+            .zip(q2.chunks_exact(8))
+            .zip(q3.chunks_exact(8))
+            .zip(out_slice.chunks_exact_mut(32))
+        {
+            let (o0, rest) = out_blk.split_at_mut(8);
+            let (o1, rest) = rest.split_at_mut(8);
+            let (o2, o3) = rest.split_at_mut(8);
+
+            for (v, (((((((c0, c1), c2), c3), d0), d1), d2), d3)) in b0
+                .chunks_exact(4)
+                .zip(b1.chunks_exact(4))
+                .zip(b2.chunks_exact(4))
+                .zip(b3.chunks_exact(4))
+                .zip(o0.chunks_exact_mut(4))
+                .zip(o1.chunks_exact_mut(4))
+                .zip(o2.chunks_exact_mut(4))
+                .zip(o3.chunks_exact_mut(4))
+                .enumerate()
+            {
+                let (r1_s, i1_s) = c1.split_at(2);
+                let r1 = F::Vec::load_slice(simd, r1_s);
+                let i1 = F::Vec::load_slice(simd, i1_s);
+                let t1_r = i1.nmadd(w1_i[v], r1 * w1_r[v]);
+                let t1_i = i1.madd(w1_r[v], r1 * w1_i[v]);
+
+                let (r3_s, i3_s) = c3.split_at(2);
+                let r3 = F::Vec::load_slice(simd, r3_s);
+                let i3 = F::Vec::load_slice(simd, i3_s);
+                let t3_r = i3.nmadd(w3_i[v], r3 * w3_r[v]);
+                let t3_i = i3.madd(w3_r[v], r3 * w3_i[v]);
+
+                let s2_r = t1_r + t3_r;
+                let s2_i = t1_i + t3_i;
+                let s3_r = t1_r - t3_r;
+                let s3_i = t1_i - t3_i;
+
+                let (r2_s, i2_s) = c2.split_at(2);
+                let r2 = F::Vec::load_slice(simd, r2_s);
+                let i2 = F::Vec::load_slice(simd, i2_s);
+                let t2_r = i2.nmadd(w2_i[v], r2 * w2_r[v]);
+                let t2_i = i2.madd(w2_r[v], r2 * w2_i[v]);
+
+                let (r0_s, i0_s) = c0.split_at(2);
+                let r0 = F::Vec::load_slice(simd, r0_s);
+                let i0 = F::Vec::load_slice(simd, i0_s);
+
+                let s0_r = r0 + t2_r;
+                let s0_i = i0 + t2_i;
+                let s1_r = r0 - t2_r;
+                let s1_i = i0 - t2_i;
+
+                let (d0_r, d0_i) = d0.split_at_mut(2);
+                (s0_r + s2_r).store_slice_at(d0_r);
+                (s0_i + s2_i).store_slice_at(d0_i);
+                let (d1_r, d1_i) = d1.split_at_mut(2);
+                (s1_r + s3_i).store_slice_at(d1_r);
+                (s1_i - s3_r).store_slice_at(d1_i);
+                let (d2_r, d2_i) = d2.split_at_mut(2);
+                (s0_r - s2_r).store_slice_at(d2_r);
+                (s0_i - s2_i).store_slice_at(d2_i);
+                let (d3_r, d3_i) = d3.split_at_mut(2);
+                (s1_r - s3_i).store_slice_at(d3_r);
+                (s1_i + s3_r).store_slice_at(d3_i);
+            }
+        }
     }
 }
 
@@ -278,28 +495,49 @@ pub(crate) fn radix4_last_pass_fused_aosoa<const IS_FORWARD: bool, S: Simd, F: F
     let lanes = F::LANES;
     let quarter_n = n >> 2;
     let half_n = n >> 1;
-    let three_quarter_n = quarter_n * 3;
+    let pair = lanes << 1;
+    let w_step = lanes * 6;
 
-    let in_offset1 = quarter_n << 1;
-    let in_offset2 = half_n << 1;
-    let in_offset3 = three_quarter_n << 1;
+    let (q0, rest) = in_aosoa[..n << 1].split_at(half_n);
+    let (q1, rest) = rest.split_at(half_n);
+    let (q2, q3) = rest.split_at(half_n);
+    let w_slice = &w[..(quarter_n / lanes) * w_step];
 
-    let mut j = 0usize;
-    let mut w_off = 0usize;
-    while j < quarter_n {
-        let in_shift = j << 1;
+    #[allow(clippy::type_complexity)]
+    #[inline(always)]
+    fn compute<S: Simd, F: FloatSimd<S>>(
+        simd: S,
+        c0: &[F],
+        c1: &[F],
+        c2: &[F],
+        c3: &[F],
+        wb: &[F],
+    ) -> (
+        (F::Vec, F::Vec),
+        (F::Vec, F::Vec),
+        (F::Vec, F::Vec),
+        (F::Vec, F::Vec),
+    ) {
+        let lanes = F::LANES;
+        let (w1_rs, w_rest) = wb.split_at(lanes);
+        let (w1_is, w_rest) = w_rest.split_at(lanes);
+        let (w2_rs, w_rest) = w_rest.split_at(lanes);
+        let (w2_is, w_rest) = w_rest.split_at(lanes);
+        let (w3_rs, w3_is) = w_rest.split_at(lanes);
 
-        let w1_r = F::Vec::load(simd, w, w_off);
-        let w1_i = F::Vec::load(simd, w, w_off + lanes);
-        let r1 = F::Vec::load(simd, in_aosoa, in_shift + in_offset1);
-        let i1 = F::Vec::load(simd, in_aosoa, in_shift + in_offset1 + lanes);
+        let (r1_s, i1_s) = c1.split_at(lanes);
+        let w1_r = F::Vec::load_slice(simd, w1_rs);
+        let w1_i = F::Vec::load_slice(simd, w1_is);
+        let r1 = F::Vec::load_slice(simd, r1_s);
+        let i1 = F::Vec::load_slice(simd, i1_s);
         let t1_r = i1.nmadd(w1_i, r1 * w1_r);
         let t1_i = i1.madd(w1_r, r1 * w1_i);
 
-        let w3_r = F::Vec::load(simd, w, w_off + lanes * 4);
-        let w3_i = F::Vec::load(simd, w, w_off + lanes * 5);
-        let r3 = F::Vec::load(simd, in_aosoa, in_shift + in_offset3);
-        let i3 = F::Vec::load(simd, in_aosoa, in_shift + in_offset3 + lanes);
+        let (r3_s, i3_s) = c3.split_at(lanes);
+        let w3_r = F::Vec::load_slice(simd, w3_rs);
+        let w3_i = F::Vec::load_slice(simd, w3_is);
+        let r3 = F::Vec::load_slice(simd, r3_s);
+        let i3 = F::Vec::load_slice(simd, i3_s);
         let t3_r = i3.nmadd(w3_i, r3 * w3_r);
         let t3_i = i3.madd(w3_r, r3 * w3_i);
 
@@ -308,37 +546,117 @@ pub(crate) fn radix4_last_pass_fused_aosoa<const IS_FORWARD: bool, S: Simd, F: F
         let s3_r = t1_r - t3_r;
         let s3_i = t1_i - t3_i;
 
-        let w2_r = F::Vec::load(simd, w, w_off + lanes * 2);
-        let w2_i = F::Vec::load(simd, w, w_off + lanes * 3);
-        let r2 = F::Vec::load(simd, in_aosoa, in_shift + in_offset2);
-        let i2 = F::Vec::load(simd, in_aosoa, in_shift + in_offset2 + lanes);
+        let (r2_s, i2_s) = c2.split_at(lanes);
+        let w2_r = F::Vec::load_slice(simd, w2_rs);
+        let w2_i = F::Vec::load_slice(simd, w2_is);
+        let r2 = F::Vec::load_slice(simd, r2_s);
+        let i2 = F::Vec::load_slice(simd, i2_s);
         let t2_r = i2.nmadd(w2_i, r2 * w2_r);
         let t2_i = i2.madd(w2_r, r2 * w2_i);
 
-        let r0 = F::Vec::load(simd, in_aosoa, in_shift);
-        let i0 = F::Vec::load(simd, in_aosoa, in_shift + lanes);
+        let (r0_s, i0_s) = c0.split_at(lanes);
+        let r0 = F::Vec::load_slice(simd, r0_s);
+        let i0 = F::Vec::load_slice(simd, i0_s);
         let s0_r = r0 + t2_r;
         let s0_i = i0 + t2_i;
         let s1_r = r0 - t2_r;
         let s1_i = i0 - t2_i;
 
-        F::Vec::store_complex::<IS_FORWARD>(simd, output, j, s0_r + s2_r, s0_i + s2_i);
-        F::Vec::store_complex::<IS_FORWARD>(simd, output, j + half_n, s0_r - s2_r, s0_i - s2_i);
-        F::Vec::store_complex::<IS_FORWARD>(simd, output, j + quarter_n, s1_r + s3_i, s1_i - s3_r);
-        F::Vec::store_complex::<IS_FORWARD>(
-            simd,
-            output,
-            j + three_quarter_n,
-            s1_r - s3_i,
-            s1_i + s3_r,
-        );
+        (
+            (s0_r + s2_r, s0_i + s2_i),
+            (s1_r + s3_i, s1_i - s3_r),
+            (s0_r - s2_r, s0_i - s2_i),
+            (s1_r - s3_i, s1_i + s3_r),
+        )
+    }
 
-        j += lanes;
-        w_off += lanes * 6;
+    match output {
+        ComplexOut::AoS(s) => {
+            let (o0, rest) = s[..n].split_at_mut(quarter_n);
+            let (o1, rest) = rest.split_at_mut(quarter_n);
+            let (o2, o3) = rest.split_at_mut(quarter_n);
+            for ((((((((c0, c1), c2), c3), wb), d0), d1), d2), d3) in q0
+                .chunks_exact(pair)
+                .zip(q1.chunks_exact(pair))
+                .zip(q2.chunks_exact(pair))
+                .zip(q3.chunks_exact(pair))
+                .zip(w_slice.chunks_exact(w_step))
+                .zip(o0.chunks_exact_mut(lanes))
+                .zip(o1.chunks_exact_mut(lanes))
+                .zip(o2.chunks_exact_mut(lanes))
+                .zip(o3.chunks_exact_mut(lanes))
+            {
+                let (y0, y1, y2, y3) = compute::<S, F>(simd, c0, c1, c2, c3, wb);
+                y0.0.store_aos_slice::<IS_FORWARD>(y0.1, d0);
+                y1.0.store_aos_slice::<IS_FORWARD>(y1.1, d1);
+                y2.0.store_aos_slice::<IS_FORWARD>(y2.1, d2);
+                y3.0.store_aos_slice::<IS_FORWARD>(y3.1, d3);
+            }
+        }
+        ComplexOut::Interleaved(s) => {
+            let qlen = quarter_n << 1;
+            let (o0, rest) = s[..n << 1].split_at_mut(qlen);
+            let (o1, rest) = rest.split_at_mut(qlen);
+            let (o2, o3) = rest.split_at_mut(qlen);
+            for ((((((((c0, c1), c2), c3), wb), d0), d1), d2), d3) in q0
+                .chunks_exact(pair)
+                .zip(q1.chunks_exact(pair))
+                .zip(q2.chunks_exact(pair))
+                .zip(q3.chunks_exact(pair))
+                .zip(w_slice.chunks_exact(w_step))
+                .zip(o0.chunks_exact_mut(pair))
+                .zip(o1.chunks_exact_mut(pair))
+                .zip(o2.chunks_exact_mut(pair))
+                .zip(o3.chunks_exact_mut(pair))
+            {
+                let (y0, y1, y2, y3) = compute::<S, F>(simd, c0, c1, c2, c3, wb);
+                y0.0.store_interleaved_slice::<IS_FORWARD>(y0.1, d0);
+                y1.0.store_interleaved_slice::<IS_FORWARD>(y1.1, d1);
+                y2.0.store_interleaved_slice::<IS_FORWARD>(y2.1, d2);
+                y3.0.store_interleaved_slice::<IS_FORWARD>(y3.1, d3);
+            }
+        }
+        ComplexOut::SoA(re, im) => {
+            let (r0s, rest) = re[..n].split_at_mut(quarter_n);
+            let (r1s, rest) = rest.split_at_mut(quarter_n);
+            let (r2s, r3s) = rest.split_at_mut(quarter_n);
+            let (i0s, rest) = im[..n].split_at_mut(quarter_n);
+            let (i1s, rest) = rest.split_at_mut(quarter_n);
+            let (i2s, i3s) = rest.split_at_mut(quarter_n);
+            for (
+                (((((((((((c0, c1), c2), c3), wb), dr0), dr1), dr2), dr3), di0), di1), di2),
+                di3,
+            ) in q0
+                .chunks_exact(pair)
+                .zip(q1.chunks_exact(pair))
+                .zip(q2.chunks_exact(pair))
+                .zip(q3.chunks_exact(pair))
+                .zip(w_slice.chunks_exact(w_step))
+                .zip(r0s.chunks_exact_mut(lanes))
+                .zip(r1s.chunks_exact_mut(lanes))
+                .zip(r2s.chunks_exact_mut(lanes))
+                .zip(r3s.chunks_exact_mut(lanes))
+                .zip(i0s.chunks_exact_mut(lanes))
+                .zip(i1s.chunks_exact_mut(lanes))
+                .zip(i2s.chunks_exact_mut(lanes))
+                .zip(i3s.chunks_exact_mut(lanes))
+            {
+                let (y0, y1, y2, y3) = compute::<S, F>(simd, c0, c1, c2, c3, wb);
+                let store_pair = |y: (F::Vec, F::Vec), rs: &mut [F], is: &mut [F]| {
+                    let (a, b) = if IS_FORWARD { y } else { (y.1, y.0) };
+                    a.store_slice_at(rs);
+                    b.store_slice_at(is);
+                };
+                store_pair(y0, dr0, di0);
+                store_pair(y1, dr1, di1);
+                store_pair(y2, dr2, di2);
+                store_pair(y3, dr3, di3);
+            }
+        }
     }
 }
 
-/// Shared radix-8 butterfly + 128-bit AoSoA scatter body.
+/// Shared radix-8 butterfly + 128-bit AoSoA scatter body (exact `16 * lanes` output block).
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
 fn radix8_butterfly_store_aosoa<S: Simd, F: FloatSimd<S>>(
@@ -352,10 +670,10 @@ fn radix8_butterfly_store_aosoa<S: Simd, F: FloatSimd<S>>(
     x6: (F::Vec, F::Vec),
     x7: (F::Vec, F::Vec),
     inv_sqrt2: F::Vec,
-    out_aosoa: &mut [F],
-    out_shift: usize,
+    out_blk: &mut [F],
 ) {
     let lanes = F::LANES;
+    let pair = lanes << 1;
 
     let t0_r = x0.0 + x4.0;
     let t0_i = x0.1 + x4.1;
@@ -402,54 +720,95 @@ fn radix8_butterfly_store_aosoa<S: Simd, F: FloatSimd<S>>(
     let y13_r = (y13_i_raw - y13_r_raw) * inv_sqrt2;
     let y13_i = -(y13_r_raw + y13_i_raw) * inv_sqrt2;
 
+    let (p0, rest) = out_blk.split_at_mut(pair);
+    let (p1, rest) = rest.split_at_mut(pair);
+    let (p2, rest) = rest.split_at_mut(pair);
+    let (p3, rest) = rest.split_at_mut(pair);
+    let (p4, rest) = rest.split_at_mut(pair);
+    let (p5, rest) = rest.split_at_mut(pair);
+    let (p6, p7) = rest.split_at_mut(pair);
+
+    let (p0_r, p0_i) = p0.split_at_mut(lanes);
+    let (p1_r, p1_i) = p1.split_at_mut(lanes);
+    let (p2_r, p2_i) = p2.split_at_mut(lanes);
+    let (p3_r, p3_i) = p3.split_at_mut(lanes);
+    let (p4_r, p4_i) = p4.split_at_mut(lanes);
+    let (p5_r, p5_i) = p5.split_at_mut(lanes);
+    let (p6_r, p6_i) = p6.split_at_mut(lanes);
+    let (p7_r, p7_i) = p7.split_at_mut(lanes);
+
     {
-        let il_00 = (y00_r + y10_r).interleave_low(y00_r - y10_r);
-        let il_01 = (y01_r + y11_r).interleave_low(y01_r - y11_r);
-        let il_02 = (y02_r + y12_r).interleave_low(y02_r - y12_r);
-        let il_03 = (y03_r + y13_r).interleave_low(y03_r - y13_r);
-        let (r0, r1, r2, r3) = F::Vec::transpose_4x4(simd, il_00, il_01, il_02, il_03);
-        r0.store(out_aosoa, out_shift);
-        r1.store(out_aosoa, out_shift + 2 * lanes);
-        r2.store(out_aosoa, out_shift + 4 * lanes);
-        r3.store(out_aosoa, out_shift + 6 * lanes);
+        let a0 = y00_r + y10_r;
+        let b0 = y00_r - y10_r;
+        let a1 = y01_r + y11_r;
+        let b1 = y01_r - y11_r;
+        let a2 = y02_r + y12_r;
+        let b2 = y02_r - y12_r;
+        let a3 = y03_r + y13_r;
+        let b3 = y03_r - y13_r;
+
+        let (r0, r1, r2, r3) = F::Vec::transpose_4x4(
+            simd,
+            a0.interleave_low(b0),
+            a1.interleave_low(b1),
+            a2.interleave_low(b2),
+            a3.interleave_low(b3),
+        );
+        r0.store_slice_at(p0_r);
+        r1.store_slice_at(p1_r);
+        r2.store_slice_at(p2_r);
+        r3.store_slice_at(p3_r);
+
+        let (r4, r5, r6, r7) = F::Vec::transpose_4x4(
+            simd,
+            a0.interleave_high(b0),
+            a1.interleave_high(b1),
+            a2.interleave_high(b2),
+            a3.interleave_high(b3),
+        );
+        r4.store_slice_at(p4_r);
+        r5.store_slice_at(p5_r);
+        r6.store_slice_at(p6_r);
+        r7.store_slice_at(p7_r);
     }
     {
-        let iu_00 = (y00_r + y10_r).interleave_high(y00_r - y10_r);
-        let iu_01 = (y01_r + y11_r).interleave_high(y01_r - y11_r);
-        let iu_02 = (y02_r + y12_r).interleave_high(y02_r - y12_r);
-        let iu_03 = (y03_r + y13_r).interleave_high(y03_r - y13_r);
-        let (r0, r1, r2, r3) = F::Vec::transpose_4x4(simd, iu_00, iu_01, iu_02, iu_03);
-        r0.store(out_aosoa, out_shift + 8 * lanes);
-        r1.store(out_aosoa, out_shift + 10 * lanes);
-        r2.store(out_aosoa, out_shift + 12 * lanes);
-        r3.store(out_aosoa, out_shift + 14 * lanes);
-    }
-    {
-        let il_00 = (y00_i + y10_i).interleave_low(y00_i - y10_i);
-        let il_01 = (y01_i + y11_i).interleave_low(y01_i - y11_i);
-        let il_02 = (y02_i + y12_i).interleave_low(y02_i - y12_i);
-        let il_03 = (y03_i + y13_i).interleave_low(y03_i - y13_i);
-        let (i0, i1, i2, i3) = F::Vec::transpose_4x4(simd, il_00, il_01, il_02, il_03);
-        i0.store(out_aosoa, out_shift + lanes);
-        i1.store(out_aosoa, out_shift + 3 * lanes);
-        i2.store(out_aosoa, out_shift + 5 * lanes);
-        i3.store(out_aosoa, out_shift + 7 * lanes);
-    }
-    {
-        let iu_00 = (y00_i + y10_i).interleave_high(y00_i - y10_i);
-        let iu_01 = (y01_i + y11_i).interleave_high(y01_i - y11_i);
-        let iu_02 = (y02_i + y12_i).interleave_high(y02_i - y12_i);
-        let iu_03 = (y03_i + y13_i).interleave_high(y03_i - y13_i);
-        let (i0, i1, i2, i3) = F::Vec::transpose_4x4(simd, iu_00, iu_01, iu_02, iu_03);
-        i0.store(out_aosoa, out_shift + 9 * lanes);
-        i1.store(out_aosoa, out_shift + 11 * lanes);
-        i2.store(out_aosoa, out_shift + 13 * lanes);
-        i3.store(out_aosoa, out_shift + 15 * lanes);
+        let a0 = y00_i + y10_i;
+        let b0 = y00_i - y10_i;
+        let a1 = y01_i + y11_i;
+        let b1 = y01_i - y11_i;
+        let a2 = y02_i + y12_i;
+        let b2 = y02_i - y12_i;
+        let a3 = y03_i + y13_i;
+        let b3 = y03_i - y13_i;
+
+        let (i0, i1, i2, i3) = F::Vec::transpose_4x4(
+            simd,
+            a0.interleave_low(b0),
+            a1.interleave_low(b1),
+            a2.interleave_low(b2),
+            a3.interleave_low(b3),
+        );
+        i0.store_slice_at(p0_i);
+        i1.store_slice_at(p1_i);
+        i2.store_slice_at(p2_i);
+        i3.store_slice_at(p3_i);
+
+        let (i4, i5, i6, i7) = F::Vec::transpose_4x4(
+            simd,
+            a0.interleave_high(b0),
+            a1.interleave_high(b1),
+            a2.interleave_high(b2),
+            a3.interleave_high(b3),
+        );
+        i4.store_slice_at(p4_i);
+        i5.store_slice_at(p5_i);
+        i6.store_slice_at(p6_i);
+        i7.store_slice_at(p7_i);
     }
 }
 
 /// Stockham DIT radix-8 first pass (AoS/SoA -> AoSoA).
-#[inline(always)]
+#[inline]
 pub(crate) fn radix8_first_pass_fused_aosoa<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
     simd: S,
     input: &ComplexIn<'_, F>,
@@ -458,39 +817,149 @@ pub(crate) fn radix8_first_pass_fused_aosoa<const IS_FORWARD: bool, S: Simd, F: 
 ) {
     let lanes = F::LANES;
     let eighth_n = n >> 3;
+    let pair = lanes << 1;
+    let out_step = lanes << 4;
     let inv_sqrt2 = F::Vec::splat(simd, F::INV_SQRT2);
+    let out_slice = &mut out_aosoa[..n << 1];
 
-    let mut j = 0usize;
-    while j < eighth_n {
-        let x0 = F::Vec::load_complex::<IS_FORWARD>(simd, input, j);
-        let x1 = F::Vec::load_complex::<IS_FORWARD>(simd, input, j + eighth_n);
-        let x2 = F::Vec::load_complex::<IS_FORWARD>(simd, input, j + 2 * eighth_n);
-        let x3 = F::Vec::load_complex::<IS_FORWARD>(simd, input, j + 3 * eighth_n);
-        let x4 = F::Vec::load_complex::<IS_FORWARD>(simd, input, j + 4 * eighth_n);
-        let x5 = F::Vec::load_complex::<IS_FORWARD>(simd, input, j + 5 * eighth_n);
-        let x6 = F::Vec::load_complex::<IS_FORWARD>(simd, input, j + 6 * eighth_n);
-        let x7 = F::Vec::load_complex::<IS_FORWARD>(simd, input, j + 7 * eighth_n);
+    match input {
+        ComplexIn::AoS(s) => {
+            let (q0, rest) = s[..n].split_at(eighth_n);
+            let (q1, rest) = rest.split_at(eighth_n);
+            let (q2, rest) = rest.split_at(eighth_n);
+            let (q3, rest) = rest.split_at(eighth_n);
+            let (q4, rest) = rest.split_at(eighth_n);
+            let (q5, rest) = rest.split_at(eighth_n);
+            let (q6, q7) = rest.split_at(eighth_n);
+            for ((((((((c0, c1), c2), c3), c4), c5), c6), c7), out_blk) in q0
+                .chunks_exact(lanes)
+                .zip(q1.chunks_exact(lanes))
+                .zip(q2.chunks_exact(lanes))
+                .zip(q3.chunks_exact(lanes))
+                .zip(q4.chunks_exact(lanes))
+                .zip(q5.chunks_exact(lanes))
+                .zip(q6.chunks_exact(lanes))
+                .zip(q7.chunks_exact(lanes))
+                .zip(out_slice.chunks_exact_mut(out_step))
+            {
+                radix8_butterfly_store_aosoa::<S, F>(
+                    simd,
+                    F::Vec::load_aos_slice::<IS_FORWARD>(simd, c0),
+                    F::Vec::load_aos_slice::<IS_FORWARD>(simd, c1),
+                    F::Vec::load_aos_slice::<IS_FORWARD>(simd, c2),
+                    F::Vec::load_aos_slice::<IS_FORWARD>(simd, c3),
+                    F::Vec::load_aos_slice::<IS_FORWARD>(simd, c4),
+                    F::Vec::load_aos_slice::<IS_FORWARD>(simd, c5),
+                    F::Vec::load_aos_slice::<IS_FORWARD>(simd, c6),
+                    F::Vec::load_aos_slice::<IS_FORWARD>(simd, c7),
+                    inv_sqrt2,
+                    out_blk,
+                );
+            }
+        }
+        ComplexIn::Interleaved(s) => {
+            let oct = eighth_n << 1;
+            let (q0, rest) = s[..n << 1].split_at(oct);
+            let (q1, rest) = rest.split_at(oct);
+            let (q2, rest) = rest.split_at(oct);
+            let (q3, rest) = rest.split_at(oct);
+            let (q4, rest) = rest.split_at(oct);
+            let (q5, rest) = rest.split_at(oct);
+            let (q6, q7) = rest.split_at(oct);
+            for ((((((((c0, c1), c2), c3), c4), c5), c6), c7), out_blk) in q0
+                .chunks_exact(pair)
+                .zip(q1.chunks_exact(pair))
+                .zip(q2.chunks_exact(pair))
+                .zip(q3.chunks_exact(pair))
+                .zip(q4.chunks_exact(pair))
+                .zip(q5.chunks_exact(pair))
+                .zip(q6.chunks_exact(pair))
+                .zip(q7.chunks_exact(pair))
+                .zip(out_slice.chunks_exact_mut(out_step))
+            {
+                radix8_butterfly_store_aosoa::<S, F>(
+                    simd,
+                    F::Vec::load_interleaved_slice::<IS_FORWARD>(simd, c0),
+                    F::Vec::load_interleaved_slice::<IS_FORWARD>(simd, c1),
+                    F::Vec::load_interleaved_slice::<IS_FORWARD>(simd, c2),
+                    F::Vec::load_interleaved_slice::<IS_FORWARD>(simd, c3),
+                    F::Vec::load_interleaved_slice::<IS_FORWARD>(simd, c4),
+                    F::Vec::load_interleaved_slice::<IS_FORWARD>(simd, c5),
+                    F::Vec::load_interleaved_slice::<IS_FORWARD>(simd, c6),
+                    F::Vec::load_interleaved_slice::<IS_FORWARD>(simd, c7),
+                    inv_sqrt2,
+                    out_blk,
+                );
+            }
+        }
+        ComplexIn::SoA(re, im) => {
+            let (r0, rest) = re[..n].split_at(eighth_n);
+            let (r1, rest) = rest.split_at(eighth_n);
+            let (r2, rest) = rest.split_at(eighth_n);
+            let (r3, rest) = rest.split_at(eighth_n);
+            let (r4, rest) = rest.split_at(eighth_n);
+            let (r5, rest) = rest.split_at(eighth_n);
+            let (r6, r7) = rest.split_at(eighth_n);
+            let (i0, rest) = im[..n].split_at(eighth_n);
+            let (i1, rest) = rest.split_at(eighth_n);
+            let (i2, rest) = rest.split_at(eighth_n);
+            let (i3, rest) = rest.split_at(eighth_n);
+            let (i4, rest) = rest.split_at(eighth_n);
+            let (i5, rest) = rest.split_at(eighth_n);
+            let (i6, i7) = rest.split_at(eighth_n);
 
-        radix8_butterfly_store_aosoa(
-            simd,
-            x0,
-            x1,
-            x2,
-            x3,
-            x4,
-            x5,
-            x6,
-            x7,
-            inv_sqrt2,
-            out_aosoa,
-            j << 4,
-        );
-        j += lanes;
+            let it_r = r0
+                .chunks_exact(lanes)
+                .zip(r1.chunks_exact(lanes))
+                .zip(r2.chunks_exact(lanes))
+                .zip(r3.chunks_exact(lanes))
+                .zip(r4.chunks_exact(lanes))
+                .zip(r5.chunks_exact(lanes))
+                .zip(r6.chunks_exact(lanes))
+                .zip(r7.chunks_exact(lanes));
+            let it_i = i0
+                .chunks_exact(lanes)
+                .zip(i1.chunks_exact(lanes))
+                .zip(i2.chunks_exact(lanes))
+                .zip(i3.chunks_exact(lanes))
+                .zip(i4.chunks_exact(lanes))
+                .zip(i5.chunks_exact(lanes))
+                .zip(i6.chunks_exact(lanes))
+                .zip(i7.chunks_exact(lanes));
+
+            for (
+                (
+                    (((((((a0, a1), a2), a3), a4), a5), a6), a7),
+                    (((((((b0, b1), b2), b3), b4), b5), b6), b7),
+                ),
+                out_blk,
+            ) in it_r.zip(it_i).zip(out_slice.chunks_exact_mut(out_step))
+            {
+                let lp = |rs: &[F], is: &[F]| {
+                    let a = F::Vec::load_slice(simd, rs);
+                    let b = F::Vec::load_slice(simd, is);
+                    if IS_FORWARD { (a, b) } else { (b, a) }
+                };
+                radix8_butterfly_store_aosoa::<S, F>(
+                    simd,
+                    lp(a0, b0),
+                    lp(a1, b1),
+                    lp(a2, b2),
+                    lp(a3, b3),
+                    lp(a4, b4),
+                    lp(a5, b5),
+                    lp(a6, b6),
+                    lp(a7, b7),
+                    inv_sqrt2,
+                    out_blk,
+                );
+            }
+        }
     }
 }
 
 /// Stockham DIT radix-8 first pass (AoSoA -> AoSoA, forward only, for hybrid micro-FFTs).
-#[inline(always)]
+#[inline]
 pub(crate) fn radix8_first_pass_aosoa<S: Simd, F: FloatSimd<S>>(
     simd: S,
     in_aosoa: &[F],
@@ -498,40 +967,52 @@ pub(crate) fn radix8_first_pass_aosoa<S: Simd, F: FloatSimd<S>>(
     n: usize,
 ) {
     let lanes = F::LANES;
-    let eighth_n = n >> 3;
-    let step = eighth_n << 1;
+    let oct = n >> 2;
+    let pair = lanes << 1;
+    let out_step = lanes << 4;
     let inv_sqrt2 = F::Vec::splat(simd, F::INV_SQRT2);
 
-    let mut j = 0usize;
-    while j < eighth_n {
-        let b = j << 1;
-        let load = |arm: usize| -> (F::Vec, F::Vec) {
-            let off = b + arm * step;
-            (
-                F::Vec::load(simd, in_aosoa, off),
-                F::Vec::load(simd, in_aosoa, off + lanes),
-            )
+    let (q0, rest) = in_aosoa[..n << 1].split_at(oct);
+    let (q1, rest) = rest.split_at(oct);
+    let (q2, rest) = rest.split_at(oct);
+    let (q3, rest) = rest.split_at(oct);
+    let (q4, rest) = rest.split_at(oct);
+    let (q5, rest) = rest.split_at(oct);
+    let (q6, q7) = rest.split_at(oct);
+
+    for ((((((((c0, c1), c2), c3), c4), c5), c6), c7), out_blk) in q0
+        .chunks_exact(pair)
+        .zip(q1.chunks_exact(pair))
+        .zip(q2.chunks_exact(pair))
+        .zip(q3.chunks_exact(pair))
+        .zip(q4.chunks_exact(pair))
+        .zip(q5.chunks_exact(pair))
+        .zip(q6.chunks_exact(pair))
+        .zip(q7.chunks_exact(pair))
+        .zip(out_aosoa[..n << 1].chunks_exact_mut(out_step))
+    {
+        let lp = |c: &[F]| {
+            let (rs, is) = c.split_at(lanes);
+            (F::Vec::load_slice(simd, rs), F::Vec::load_slice(simd, is))
         };
-        radix8_butterfly_store_aosoa(
+        radix8_butterfly_store_aosoa::<S, F>(
             simd,
-            load(0),
-            load(1),
-            load(2),
-            load(3),
-            load(4),
-            load(5),
-            load(6),
-            load(7),
+            lp(c0),
+            lp(c1),
+            lp(c2),
+            lp(c3),
+            lp(c4),
+            lp(c5),
+            lp(c6),
+            lp(c7),
             inv_sqrt2,
-            out_aosoa,
-            j << 4,
+            out_blk,
         );
-        j += lanes;
     }
 }
 
 /// Cooley-Tukey DIF radix-4 first pass (AoS/SoA -> AoSoA).
-#[inline(always)]
+#[inline]
 pub(crate) fn radix4_first_pass_dif_fused_aosoa<
     const IS_FORWARD: bool,
     S: Simd,
@@ -546,67 +1027,182 @@ pub(crate) fn radix4_first_pass_dif_fused_aosoa<
     let lanes = F::LANES;
     let quarter_n = n >> 2;
     let half_n = n >> 1;
-    let three_quarter_n = quarter_n + half_n;
+    let pair = lanes << 1;
+    let w_step = lanes * 6;
 
-    let out_offset1 = quarter_n << 1;
-    let out_offset2 = n;
-    let out_offset3 = out_offset1 + out_offset2;
+    let (o0, rest) = out_aosoa[..n << 1].split_at_mut(half_n);
+    let (o1, rest) = rest.split_at_mut(half_n);
+    let (o2, o3) = rest.split_at_mut(half_n);
+    let w_slice = &w[..(quarter_n / lanes) * w_step];
 
-    let mut i = 0usize;
-    while i < quarter_n {
-        let w_shift = i * 6;
-        let out_shift = i << 1;
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    fn dif_store<S: Simd, F: FloatSimd<S>>(
+        simd: S,
+        x0: (F::Vec, F::Vec),
+        x1: (F::Vec, F::Vec),
+        x2: (F::Vec, F::Vec),
+        x3: (F::Vec, F::Vec),
+        wb: &[F],
+        d0: &mut [F],
+        d1: &mut [F],
+        d2: &mut [F],
+        d3: &mut [F],
+    ) {
+        let lanes = F::LANES;
+        let t0_r = x0.0 + x2.0;
+        let t0_i = x0.1 + x2.1;
+        let t1_r = x0.0 - x2.0;
+        let t1_i = x0.1 - x2.1;
+        let t2_r = x1.0 + x3.0;
+        let t2_i = x1.1 + x3.1;
+        let t3_r = x1.0 - x3.0;
+        let t3_i = x1.1 - x3.1;
 
-        let (r0, i0) = F::Vec::load_complex::<IS_FORWARD>(simd, input, i);
-        let (r2, i2) = F::Vec::load_complex::<IS_FORWARD>(simd, input, i + half_n);
-        let t0_r = r0 + r2;
-        let t0_i = i0 + i2;
-        let t1_r = r0 - r2;
-        let t1_i = i0 - i2;
+        let (d0_r, d0_i) = d0.split_at_mut(lanes);
+        (t0_r + t2_r).store_slice_at(d0_r);
+        (t0_i + t2_i).store_slice_at(d0_i);
 
-        let (r1, i1) = F::Vec::load_complex::<IS_FORWARD>(simd, input, i + quarter_n);
-        let (r3, i3) = F::Vec::load_complex::<IS_FORWARD>(simd, input, i + three_quarter_n);
-        let t2_r = r1 + r3;
-        let t2_i = i1 + i3;
-        let t3_r = r1 - r3;
-        let t3_i = i1 - i3;
-
-        (t0_r + t2_r).store(out_aosoa, out_shift);
-        (t0_i + t2_i).store(out_aosoa, out_shift + lanes);
+        let (w1_rs, w_rest) = wb.split_at(lanes);
+        let (w1_is, w_rest) = w_rest.split_at(lanes);
+        let (w2_rs, w_rest) = w_rest.split_at(lanes);
+        let (w2_is, w_rest) = w_rest.split_at(lanes);
+        let (w3_rs, w3_is) = w_rest.split_at(lanes);
 
         let y2_r = t0_r - t2_r;
         let y2_i = t0_i - t2_i;
-        let w2_r = F::Vec::load(simd, w, w_shift + lanes * 2);
-        let w2_i = F::Vec::load(simd, w, w_shift + lanes * 3);
-        y2_i.nmadd(w2_i, y2_r * w2_r)
-            .store(out_aosoa, out_shift + out_offset2);
-        y2_i.madd(w2_r, y2_r * w2_i)
-            .store(out_aosoa, out_shift + out_offset2 + lanes);
+        let w2_r = F::Vec::load_slice(simd, w2_rs);
+        let w2_i = F::Vec::load_slice(simd, w2_is);
+        let (d2_r, d2_i) = d2.split_at_mut(lanes);
+        y2_i.nmadd(w2_i, y2_r * w2_r).store_slice_at(d2_r);
+        y2_i.madd(w2_r, y2_r * w2_i).store_slice_at(d2_i);
 
         let y1_r = t1_r + t3_i;
         let y1_i = t1_i - t3_r;
-        let w1_r = F::Vec::load(simd, w, w_shift);
-        let w1_i = F::Vec::load(simd, w, w_shift + lanes);
-        y1_i.nmadd(w1_i, y1_r * w1_r)
-            .store(out_aosoa, out_shift + out_offset1);
-        y1_i.madd(w1_r, y1_r * w1_i)
-            .store(out_aosoa, out_shift + out_offset1 + lanes);
+        let w1_r = F::Vec::load_slice(simd, w1_rs);
+        let w1_i = F::Vec::load_slice(simd, w1_is);
+        let (d1_r, d1_i) = d1.split_at_mut(lanes);
+        y1_i.nmadd(w1_i, y1_r * w1_r).store_slice_at(d1_r);
+        y1_i.madd(w1_r, y1_r * w1_i).store_slice_at(d1_i);
 
         let y3_r = t1_r - t3_i;
         let y3_i = t1_i + t3_r;
-        let w3_r = F::Vec::load(simd, w, w_shift + lanes * 4);
-        let w3_i = F::Vec::load(simd, w, w_shift + lanes * 5);
-        y3_i.nmadd(w3_i, y3_r * w3_r)
-            .store(out_aosoa, out_shift + out_offset3);
-        y3_i.madd(w3_r, y3_r * w3_i)
-            .store(out_aosoa, out_shift + out_offset3 + lanes);
+        let w3_r = F::Vec::load_slice(simd, w3_rs);
+        let w3_i = F::Vec::load_slice(simd, w3_is);
+        let (d3_r, d3_i) = d3.split_at_mut(lanes);
+        y3_i.nmadd(w3_i, y3_r * w3_r).store_slice_at(d3_r);
+        y3_i.madd(w3_r, y3_r * w3_i).store_slice_at(d3_i);
+    }
 
-        i += lanes;
+    match input {
+        ComplexIn::AoS(s) => {
+            let (q0, rest) = s[..n].split_at(quarter_n);
+            let (q1, rest) = rest.split_at(quarter_n);
+            let (q2, q3) = rest.split_at(quarter_n);
+            for ((((((((c0, c1), c2), c3), wb), d0), d1), d2), d3) in q0
+                .chunks_exact(lanes)
+                .zip(q1.chunks_exact(lanes))
+                .zip(q2.chunks_exact(lanes))
+                .zip(q3.chunks_exact(lanes))
+                .zip(w_slice.chunks_exact(w_step))
+                .zip(o0.chunks_exact_mut(pair))
+                .zip(o1.chunks_exact_mut(pair))
+                .zip(o2.chunks_exact_mut(pair))
+                .zip(o3.chunks_exact_mut(pair))
+            {
+                dif_store::<S, F>(
+                    simd,
+                    F::Vec::load_aos_slice::<IS_FORWARD>(simd, c0),
+                    F::Vec::load_aos_slice::<IS_FORWARD>(simd, c1),
+                    F::Vec::load_aos_slice::<IS_FORWARD>(simd, c2),
+                    F::Vec::load_aos_slice::<IS_FORWARD>(simd, c3),
+                    wb,
+                    d0,
+                    d1,
+                    d2,
+                    d3,
+                );
+            }
+        }
+        ComplexIn::Interleaved(s) => {
+            let qlen = quarter_n << 1;
+            let (q0, rest) = s[..n << 1].split_at(qlen);
+            let (q1, rest) = rest.split_at(qlen);
+            let (q2, q3) = rest.split_at(qlen);
+            for ((((((((c0, c1), c2), c3), wb), d0), d1), d2), d3) in q0
+                .chunks_exact(pair)
+                .zip(q1.chunks_exact(pair))
+                .zip(q2.chunks_exact(pair))
+                .zip(q3.chunks_exact(pair))
+                .zip(w_slice.chunks_exact(w_step))
+                .zip(o0.chunks_exact_mut(pair))
+                .zip(o1.chunks_exact_mut(pair))
+                .zip(o2.chunks_exact_mut(pair))
+                .zip(o3.chunks_exact_mut(pair))
+            {
+                dif_store::<S, F>(
+                    simd,
+                    F::Vec::load_interleaved_slice::<IS_FORWARD>(simd, c0),
+                    F::Vec::load_interleaved_slice::<IS_FORWARD>(simd, c1),
+                    F::Vec::load_interleaved_slice::<IS_FORWARD>(simd, c2),
+                    F::Vec::load_interleaved_slice::<IS_FORWARD>(simd, c3),
+                    wb,
+                    d0,
+                    d1,
+                    d2,
+                    d3,
+                );
+            }
+        }
+        ComplexIn::SoA(re, im) => {
+            let (r0s, rest) = re[..n].split_at(quarter_n);
+            let (r1s, rest) = rest.split_at(quarter_n);
+            let (r2s, r3s) = rest.split_at(quarter_n);
+            let (i0s, rest) = im[..n].split_at(quarter_n);
+            let (i1s, rest) = rest.split_at(quarter_n);
+            let (i2s, i3s) = rest.split_at(quarter_n);
+            let it_in = r0s
+                .chunks_exact(lanes)
+                .zip(r1s.chunks_exact(lanes))
+                .zip(r2s.chunks_exact(lanes))
+                .zip(r3s.chunks_exact(lanes))
+                .zip(i0s.chunks_exact(lanes))
+                .zip(i1s.chunks_exact(lanes))
+                .zip(i2s.chunks_exact(lanes))
+                .zip(i3s.chunks_exact(lanes));
+            let it_out = w_slice
+                .chunks_exact(w_step)
+                .zip(o0.chunks_exact_mut(pair))
+                .zip(o1.chunks_exact_mut(pair))
+                .zip(o2.chunks_exact_mut(pair))
+                .zip(o3.chunks_exact_mut(pair));
+            for ((((((((a0, a1), a2), a3), b0), b1), b2), b3), ((((wb, d0), d1), d2), d3)) in
+                it_in.zip(it_out)
+            {
+                let lp = |rs: &[F], is: &[F]| {
+                    let a = F::Vec::load_slice(simd, rs);
+                    let b = F::Vec::load_slice(simd, is);
+                    if IS_FORWARD { (a, b) } else { (b, a) }
+                };
+                dif_store::<S, F>(
+                    simd,
+                    lp(a0, b0),
+                    lp(a1, b1),
+                    lp(a2, b2),
+                    lp(a3, b3),
+                    wb,
+                    d0,
+                    d1,
+                    d2,
+                    d3,
+                );
+            }
+        }
     }
 }
 
 /// One in-place Cooley-Tukey DIF radix-4 block on AoSoA data.
-#[inline(always)]
+#[inline]
 fn radix4_dif_aosoa_block<S: Simd, F: FloatSimd<S>>(
     simd: S,
     workspace: &mut [F],
@@ -614,64 +1210,73 @@ fn radix4_dif_aosoa_block<S: Simd, F: FloatSimd<S>>(
     w: &[F],
 ) {
     let lanes = F::LANES;
-    let offset1 = width << 1;
-    let offset2 = width << 2;
-    let offset3 = offset1 + offset2;
+    let quad = width << 1;
+    let pair = lanes << 1;
+    let w_step = lanes * 6;
 
-    let mut i = 0usize;
-    while i < width {
-        let w_shift = i * 6;
-        let data_shift = i << 1;
+    let (q0, rest) = workspace[..width << 3].split_at_mut(quad);
+    let (q1, rest) = rest.split_at_mut(quad);
+    let (q2, q3) = rest.split_at_mut(quad);
+    let w_slice = &w[..(width / lanes) * w_step];
 
-        let r0 = F::Vec::load(simd, workspace, data_shift);
-        let i0 = F::Vec::load(simd, workspace, data_shift + lanes);
-        let r2 = F::Vec::load(simd, workspace, data_shift + offset2);
-        let i2 = F::Vec::load(simd, workspace, data_shift + offset2 + lanes);
+    for ((((c0, c1), c2), c3), wb) in q0
+        .chunks_exact_mut(pair)
+        .zip(q1.chunks_exact_mut(pair))
+        .zip(q2.chunks_exact_mut(pair))
+        .zip(q3.chunks_exact_mut(pair))
+        .zip(w_slice.chunks_exact(w_step))
+    {
+        let (c0_r, c0_i) = c0.split_at_mut(lanes);
+        let (c2_r, c2_i) = c2.split_at_mut(lanes);
+        let r0 = F::Vec::load_slice(simd, c0_r);
+        let i0 = F::Vec::load_slice(simd, c0_i);
+        let r2 = F::Vec::load_slice(simd, c2_r);
+        let i2 = F::Vec::load_slice(simd, c2_i);
         let t0_r = r0 + r2;
         let t0_i = i0 + i2;
         let t1_r = r0 - r2;
         let t1_i = i0 - i2;
 
-        let r1 = F::Vec::load(simd, workspace, data_shift + offset1);
-        let i1 = F::Vec::load(simd, workspace, data_shift + offset1 + lanes);
-        let r3 = F::Vec::load(simd, workspace, data_shift + offset3);
-        let i3 = F::Vec::load(simd, workspace, data_shift + offset3 + lanes);
+        let (c1_r, c1_i) = c1.split_at_mut(lanes);
+        let (c3_r, c3_i) = c3.split_at_mut(lanes);
+        let r1 = F::Vec::load_slice(simd, c1_r);
+        let i1 = F::Vec::load_slice(simd, c1_i);
+        let r3 = F::Vec::load_slice(simd, c3_r);
+        let i3 = F::Vec::load_slice(simd, c3_i);
         let t2_r = r1 + r3;
         let t2_i = i1 + i3;
         let t3_r = r1 - r3;
         let t3_i = i1 - i3;
 
-        (t0_r + t2_r).store(workspace, data_shift);
-        (t0_i + t2_i).store(workspace, data_shift + lanes);
+        (t0_r + t2_r).store_slice_at(c0_r);
+        (t0_i + t2_i).store_slice_at(c0_i);
+
+        let (w1_rs, w_rest) = wb.split_at(lanes);
+        let (w1_is, w_rest) = w_rest.split_at(lanes);
+        let (w2_rs, w_rest) = w_rest.split_at(lanes);
+        let (w2_is, w_rest) = w_rest.split_at(lanes);
+        let (w3_rs, w3_is) = w_rest.split_at(lanes);
 
         let y2_r = t0_r - t2_r;
         let y2_i = t0_i - t2_i;
-        let w2_r = F::Vec::load(simd, w, w_shift + lanes * 2);
-        let w2_i = F::Vec::load(simd, w, w_shift + lanes * 3);
-        y2_i.nmadd(w2_i, y2_r * w2_r)
-            .store(workspace, data_shift + offset2);
-        y2_i.madd(w2_r, y2_r * w2_i)
-            .store(workspace, data_shift + offset2 + lanes);
+        let w2_r = F::Vec::load_slice(simd, w2_rs);
+        let w2_i = F::Vec::load_slice(simd, w2_is);
+        y2_i.nmadd(w2_i, y2_r * w2_r).store_slice_at(c2_r);
+        y2_i.madd(w2_r, y2_r * w2_i).store_slice_at(c2_i);
 
         let y1_r = t1_r + t3_i;
         let y1_i = t1_i - t3_r;
-        let w1_r = F::Vec::load(simd, w, w_shift);
-        let w1_i = F::Vec::load(simd, w, w_shift + lanes);
-        y1_i.nmadd(w1_i, y1_r * w1_r)
-            .store(workspace, data_shift + offset1);
-        y1_i.madd(w1_r, y1_r * w1_i)
-            .store(workspace, data_shift + offset1 + lanes);
+        let w1_r = F::Vec::load_slice(simd, w1_rs);
+        let w1_i = F::Vec::load_slice(simd, w1_is);
+        y1_i.nmadd(w1_i, y1_r * w1_r).store_slice_at(c1_r);
+        y1_i.madd(w1_r, y1_r * w1_i).store_slice_at(c1_i);
 
         let y3_r = t1_r - t3_i;
         let y3_i = t1_i + t3_r;
-        let w3_r = F::Vec::load(simd, w, w_shift + lanes * 4);
-        let w3_i = F::Vec::load(simd, w, w_shift + lanes * 5);
-        y3_i.nmadd(w3_i, y3_r * w3_r)
-            .store(workspace, data_shift + offset3);
-        y3_i.madd(w3_r, y3_r * w3_i)
-            .store(workspace, data_shift + offset3 + lanes);
-
-        i += lanes;
+        let w3_r = F::Vec::load_slice(simd, w3_rs);
+        let w3_i = F::Vec::load_slice(simd, w3_is);
+        y3_i.nmadd(w3_i, y3_r * w3_r).store_slice_at(c3_r);
+        y3_i.madd(w3_r, y3_r * w3_i).store_slice_at(c3_i);
     }
 }
 

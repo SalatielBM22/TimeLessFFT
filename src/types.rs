@@ -99,6 +99,35 @@ impl<'a, F: Copy> ComplexOut<'a, F> {
     }
 
     #[inline(always)]
+    pub fn load_scalar<const IS_FORWARD: bool>(&self, idx: usize) -> (F, F) {
+        match self {
+            Self::AoS(s) => {
+                let c = s[idx];
+                if IS_FORWARD {
+                    (c.re, c.im)
+                } else {
+                    (c.im, c.re)
+                }
+            }
+            Self::SoA(re, im) => {
+                if IS_FORWARD {
+                    (re[idx], im[idx])
+                } else {
+                    (im[idx], re[idx])
+                }
+            }
+            Self::Interleaved(s) => {
+                let base = idx * 2;
+                if IS_FORWARD {
+                    (s[base], s[base + 1])
+                } else {
+                    (s[base + 1], s[base])
+                }
+            }
+        }
+    }
+
+    #[inline(always)]
     pub fn store_scalar<const IS_FORWARD: bool>(&mut self, idx: usize, r: F, i: F) {
         let (o0, o1) = if IS_FORWARD { (r, i) } else { (i, r) };
         match self {

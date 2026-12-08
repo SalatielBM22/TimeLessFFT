@@ -1,0 +1,89 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    name: Format, Clippy, Docs & Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --no-default-features -- -D warnings
+      - run: cargo clippy --all-targets --all-features -- -D warnings
+      - run: RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --no-default-features
+      - run: RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features
+      - run: cargo test --no-default-features
+      - run: cargo test --release --all-features
+
+  asm-audit:
+    name: Assembly & Hot-Loop Panic Audit (${{ matrix.label }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: x86_64-sse42
+            os: ubuntu-latest
+            arch: x86_64
+            max_stack: 2048
+            rustflags: ""
+            extra_flags: ""
+          - label: x86_64-avx2-fma
+            os: ubuntu-latest
+            arch: x86_64
+            max_stack: 2048
+            rustflags: "-C target-cpu=x86-64-v3"
+            extra_flags: ""
+          - label: aarch64-neon
+            os: ubuntu-24.04-arm
+            arch: aarch64
+            max_stack: 1024
+            rustflags: ""
+            extra_flags: "--forbid-neon-fneg"
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools
+      - name: Self-test assembly audit harness
+        run: python3 scripts/check_asm.py --self-test
+      - name: Build release bench binary and audit hot-loop assembly
+        shell: bash
+        env:
+          RUSTFLAGS: ${{ matrix.rustflags }}
+        run: |
+          set -euo pipefail
+          cargo build --release --example bench
+          host="$(rustc -vV | sed -n 's/^host: //p')"
+          llvm_objdump="$(rustc --print sysroot)/lib/rustlib/$host/bin/llvm-objdump"
+          "$llvm_objdump" -d --demangle target/release/examples/bench > target/bench.asm
+          python3 scripts/check_asm.py \
+            --arch "${{ matrix.arch }}" \
+            --max-stack "${{ matrix.max_stack }}" \
+            --check-hot-panics \
+            --check-no-alloc \
+            ${{ matrix.extra_flags }} \
+            target/bench.asm
+
+  nostd:
+    name: Embedded no_std Cross-Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-unknown-none, thumbv7em-none-eabihf, riscv32imac-unknown-none-elf
+      - run: cargo check --no-default-features --target aarch64-unknown-none
+      - run: cargo check --no-default-features --target thumbv7em-none-eabihf
+      - run: cargo check --no-default-features --target riscv32imac-unknown-none-elf

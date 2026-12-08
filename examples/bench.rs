@@ -2,6 +2,17 @@ use std::hint::black_box;
 use std::time::Instant;
 use zldsp_fft::{Cfft, Complex, Rfft, detect_level};
 
+fn median_secs(rounds: usize, mut f: impl FnMut()) -> f64 {
+    let mut times = Vec::with_capacity(rounds);
+    for _ in 0..rounds {
+        let t0 = Instant::now();
+        f();
+        times.push(t0.elapsed().as_secs_f64());
+    }
+    times.sort_by(|a, b| a.total_cmp(b));
+    times[rounds / 2]
+}
+
 fn bench_cfft_f32(order: usize, iters: usize) -> (f64, f64) {
     let n = 1usize << order;
     let mut fft = Cfft::<f32>::new(order);
@@ -14,13 +25,14 @@ fn bench_cfft_f32(order: usize, iters: usize) -> (f64, f64) {
         fft.forward_aos(black_box(&inp), black_box(&mut out));
     }
 
-    let t0 = Instant::now();
-    for _ in 0..iters {
-        fft.forward_aos(black_box(&inp), black_box(&mut out));
-    }
-    let secs = t0.elapsed().as_secs_f64();
-    let us = (secs / iters as f64) * 1e6;
-    let mflops = (5.0 * (n as f64) * (order as f64) * (iters as f64)) / (secs * 1e6);
+    let round_iters = (iters / 5).max(8);
+    let secs = median_secs(5, || {
+        for _ in 0..round_iters {
+            fft.forward_aos(black_box(&inp), black_box(&mut out));
+        }
+    });
+    let us = (secs / round_iters as f64) * 1e6;
+    let mflops = (5.0 * (n as f64) * (order as f64) * (round_iters as f64)) / (secs * 1e6);
     (us, mflops)
 }
 
@@ -36,13 +48,14 @@ fn bench_cfft_f64(order: usize, iters: usize) -> (f64, f64) {
         fft.forward_aos(black_box(&inp), black_box(&mut out));
     }
 
-    let t0 = Instant::now();
-    for _ in 0..iters {
-        fft.forward_aos(black_box(&inp), black_box(&mut out));
-    }
-    let secs = t0.elapsed().as_secs_f64();
-    let us = (secs / iters as f64) * 1e6;
-    let mflops = (5.0 * (n as f64) * (order as f64) * (iters as f64)) / (secs * 1e6);
+    let round_iters = (iters / 5).max(8);
+    let secs = median_secs(5, || {
+        for _ in 0..round_iters {
+            fft.forward_aos(black_box(&inp), black_box(&mut out));
+        }
+    });
+    let us = (secs / round_iters as f64) * 1e6;
+    let mflops = (5.0 * (n as f64) * (order as f64) * (round_iters as f64)) / (secs * 1e6);
     (us, mflops)
 }
 
@@ -56,13 +69,14 @@ fn bench_rfft_f32(order: usize, iters: usize) -> (f64, f64) {
         rfft.forward_aos(black_box(&inp), black_box(&mut out));
     }
 
-    let t0 = Instant::now();
-    for _ in 0..iters {
-        rfft.forward_aos(black_box(&inp), black_box(&mut out));
-    }
-    let secs = t0.elapsed().as_secs_f64();
-    let us = (secs / iters as f64) * 1e6;
-    let mflops = (2.5 * (n as f64) * (order as f64) * (iters as f64)) / (secs * 1e6);
+    let round_iters = (iters / 5).max(8);
+    let secs = median_secs(5, || {
+        for _ in 0..round_iters {
+            rfft.forward_aos(black_box(&inp), black_box(&mut out));
+        }
+    });
+    let us = (secs / round_iters as f64) * 1e6;
+    let mflops = (2.5 * (n as f64) * (order as f64) * (round_iters as f64)) / (secs * 1e6);
     (us, mflops)
 }
 
@@ -76,13 +90,14 @@ fn bench_rfft_f64(order: usize, iters: usize) -> (f64, f64) {
         rfft.forward_aos(black_box(&inp), black_box(&mut out));
     }
 
-    let t0 = Instant::now();
-    for _ in 0..iters {
-        rfft.forward_aos(black_box(&inp), black_box(&mut out));
-    }
-    let secs = t0.elapsed().as_secs_f64();
-    let us = (secs / iters as f64) * 1e6;
-    let mflops = (2.5 * (n as f64) * (order as f64) * (iters as f64)) / (secs * 1e6);
+    let round_iters = (iters / 5).max(8);
+    let secs = median_secs(5, || {
+        for _ in 0..round_iters {
+            rfft.forward_aos(black_box(&inp), black_box(&mut out));
+        }
+    });
+    let us = (secs / round_iters as f64) * 1e6;
+    let mflops = (2.5 * (n as f64) * (order as f64) * (round_iters as f64)) / (secs * 1e6);
     (us, mflops)
 }
 
