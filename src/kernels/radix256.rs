@@ -94,89 +94,6 @@ fn radix8_first_256<const IS_FORWARD: bool, S: Simd, F: Float, V: SimdVec<S, F>>
     }
 }
 
-#[cfg_attr(not(debug_assertions), inline(always))]
-fn radix16_first_256<const IS_FORWARD: bool, S: Simd, F: Float, V: SimdVec<S, F>>(
-    simd: S,
-    input: &ComplexIn<'_, F>,
-    out_aosoa: &mut [F],
-    n: usize,
-) {
-    let lanes = V::LANES;
-    let step = n >> 4;
-    let out_step = lanes << 5;
-    let mut idx = 0usize;
-    for out_blk in out_aosoa[..n << 1].chunks_exact_mut(out_step) {
-        let x = [
-            V::load_complex::<IS_FORWARD>(simd, input, idx),
-            V::load_complex::<IS_FORWARD>(simd, input, step + idx),
-            V::load_complex::<IS_FORWARD>(simd, input, 2 * step + idx),
-            V::load_complex::<IS_FORWARD>(simd, input, 3 * step + idx),
-            V::load_complex::<IS_FORWARD>(simd, input, 4 * step + idx),
-            V::load_complex::<IS_FORWARD>(simd, input, 5 * step + idx),
-            V::load_complex::<IS_FORWARD>(simd, input, 6 * step + idx),
-            V::load_complex::<IS_FORWARD>(simd, input, 7 * step + idx),
-            V::load_complex::<IS_FORWARD>(simd, input, 8 * step + idx),
-            V::load_complex::<IS_FORWARD>(simd, input, 9 * step + idx),
-            V::load_complex::<IS_FORWARD>(simd, input, 10 * step + idx),
-            V::load_complex::<IS_FORWARD>(simd, input, 11 * step + idx),
-            V::load_complex::<IS_FORWARD>(simd, input, 12 * step + idx),
-            V::load_complex::<IS_FORWARD>(simd, input, 13 * step + idx),
-            V::load_complex::<IS_FORWARD>(simd, input, 14 * step + idx),
-            V::load_complex::<IS_FORWARD>(simd, input, 15 * step + idx),
-        ];
-        let y = crate::kernels::codelets::radix16_butterfly_fwd_symbolic::<S, F, V>(simd, x);
-        if lanes == 8 {
-            let mut yr0 = [
-                y[0].0, y[1].0, y[2].0, y[3].0, y[4].0, y[5].0, y[6].0, y[7].0,
-            ];
-            let mut yi0 = [
-                y[0].1, y[1].1, y[2].1, y[3].1, y[4].1, y[5].1, y[6].1, y[7].1,
-            ];
-            let mut yr1 = [
-                y[8].0, y[9].0, y[10].0, y[11].0, y[12].0, y[13].0, y[14].0, y[15].0,
-            ];
-            let mut yi1 = [
-                y[8].1, y[9].1, y[10].1, y[11].1, y[12].1, y[13].1, y[14].1, y[15].1,
-            ];
-            V::transpose_square(simd, &mut yr0);
-            V::transpose_square(simd, &mut yi0);
-            V::transpose_square(simd, &mut yr1);
-            V::transpose_square(simd, &mut yi1);
-            for (l, dst) in out_blk.chunks_exact_mut(32).enumerate() {
-                let (p0, p1) = dst.split_at_mut(16);
-                let (p0r, p0i) = p0.split_at_mut(8);
-                yr0[l].store_slice_at(p0r);
-                yi0[l].store_slice_at(p0i);
-                let (p1r, p1i) = p1.split_at_mut(8);
-                yr1[l].store_slice_at(p1r);
-                yi1[l].store_slice_at(p1i);
-            }
-        } else {
-            // lanes == 4 (f64x4): 4 DFT blocks of 32 scalars (4 AoSoA-4 pairs each).
-            let (b0, rest) = out_blk.split_at_mut(32);
-            let (b1, rest) = rest.split_at_mut(32);
-            let (b2, b3) = rest.split_at_mut(32);
-            for g in 0..4 {
-                let base = g * 4;
-                let off = g * 8;
-                let (r0, r1, r2, r3) =
-                    V::transpose_4x4(simd, y[base].0, y[base + 1].0, y[base + 2].0, y[base + 3].0);
-                let (i0, i1, i2, i3) =
-                    V::transpose_4x4(simd, y[base].1, y[base + 1].1, y[base + 2].1, y[base + 3].1);
-                r0.store_slice_at(&mut b0[off..off + 4]);
-                i0.store_slice_at(&mut b0[off + 4..off + 8]);
-                r1.store_slice_at(&mut b1[off..off + 4]);
-                i1.store_slice_at(&mut b1[off + 4..off + 8]);
-                r2.store_slice_at(&mut b2[off..off + 4]);
-                i2.store_slice_at(&mut b2[off + 4..off + 8]);
-                r3.store_slice_at(&mut b3[off..off + 4]);
-                i3.store_slice_at(&mut b3[off + 4..off + 8]);
-            }
-        }
-        idx += lanes;
-    }
-}
-
 #[inline(always)]
 fn cmul_load_256<S: Simd, F: Float, V: SimdVec<S, F>>(
     simd: S,
@@ -552,16 +469,8 @@ pub(crate) fn execute_stockham_cfft_256<
             let w = &state.micro_w;
             let w_strides = &state.micro_w_strides;
 
-            let mut width = match stages[0] {
-                StageType::Radix16FirstPass => {
-                    radix16_first_256::<IS_FORWARD, S, F, V>(simd, input, buf1, n);
-                    16
-                }
-                _ => {
-                    radix8_first_256::<IS_FORWARD, S, F, V>(simd, input, buf1, n);
-                    8
-                }
-            };
+            radix8_first_256::<IS_FORWARD, S, F, V>(simd, input, buf1, n);
+            let mut width = 8usize;
             let mut w_off = 0usize;
             let mut in_is_buf0 = false;
 
