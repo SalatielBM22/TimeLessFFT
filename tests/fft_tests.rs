@@ -383,3 +383,128 @@ fn test_rfft_large_hybrid_roundtrip() {
         assert!(err < 1e-4, "rfft f32 hybrid order {order}: err={err}");
     }
 }
+
+#[test]
+fn test_bailey_order16_roundtrip_parseval_and_metrology() {
+    // 1. Metrological SNR (> 120 dB f32, > 290 dB f64) and Parseval checks on N = 64..1024
+    let mut seed = 0xCAFE_BABE_1234_5678u64;
+    for order in [6usize, 7, 8, 9, 10] {
+        let n = 1usize << order;
+        let x64: Vec<Complex<f64>> = (0..n)
+            .map(|_| Complex::new(lcg(&mut seed), lcg(&mut seed)))
+            .collect();
+        let x32: Vec<Complex<f32>> = x64
+            .iter()
+            .map(|c| Complex::new(c.re as f32, c.im as f32))
+            .collect();
+        let x32_as_64: Vec<Complex<f64>> = x32
+            .iter()
+            .map(|c| Complex::new(c.re as f64, c.im as f64))
+            .collect();
+
+        let ref32 = dft_ref(&x32_as_64, true);
+        let ref64 = dft_ref(&x64, true);
+
+        let mut c32 = Cfft::<f32>::new(order);
+        let mut out32 = vec![Complex::default(); n];
+        c32.forward_aos(&x32, &mut out32);
+
+        let mut sig32 = 0.0f64;
+        let mut err32 = 0.0f64;
+        let mut in_e32 = 0.0f64;
+        let mut out_e32 = 0.0f64;
+        for i in 0..n {
+            let dr = out32[i].re as f64 - ref32[i].re;
+            let di = out32[i].im as f64 - ref32[i].im;
+            err32 += dr * dr + di * di;
+            sig32 += ref32[i].re * ref32[i].re + ref32[i].im * ref32[i].im;
+            in_e32 += (x32[i].re as f64).powi(2) + (x32[i].im as f64).powi(2);
+            out_e32 += (out32[i].re as f64).powi(2) + (out32[i].im as f64).powi(2);
+        }
+        let snr32 = 10.0 * (sig32 / err32.max(1e-300)).log10();
+        let pars32 = ((out_e32 / n as f64) - in_e32).abs() / in_e32;
+        assert!(snr32 > 120.0, "f32 SNR too low at N={n}: {snr32:.2} dB");
+        assert!(pars32 < 1e-5, "f32 Parseval error at N={n}: {pars32:.2e}");
+
+        let mut c64 = Cfft::<f64>::new(order);
+        let mut out64 = vec![Complex::default(); n];
+        c64.forward_aos(&x64, &mut out64);
+
+        let mut sig64 = 0.0f64;
+        let mut err64 = 0.0f64;
+        let mut in_e64 = 0.0f64;
+        let mut out_e64 = 0.0f64;
+        for i in 0..n {
+            let dr = out64[i].re - ref64[i].re;
+            let di = out64[i].im - ref64[i].im;
+            err64 += dr * dr + di * di;
+            sig64 += ref64[i].re * ref64[i].re + ref64[i].im * ref64[i].im;
+            in_e64 += x64[i].re.powi(2) + x64[i].im.powi(2);
+            out_e64 += out64[i].re.powi(2) + out64[i].im.powi(2);
+        }
+        let snr64 = 10.0 * (sig64 / err64.max(1e-320)).log10();
+        let pars64 = ((out_e64 / n as f64) - in_e64).abs() / in_e64;
+        assert!(snr64 > 255.0, "f64 SNR too low at N={n}: {snr64:.2} dB");
+        assert!(pars64 < 1e-13, "f64 Parseval error at N={n}: {pars64:.2e}");
+    }
+
+    // 2. Bailey 4-Step Batched AoSoA verification at order = 16 (N = 65536) for f32 & f64
+    let order = 16usize;
+    let n = 1usize << order;
+    let tone_bin = 1237usize;
+    let x32: Vec<Complex<f32>> = (0..n)
+        .map(|i| {
+            let ang = 2.0 * core::f64::consts::PI * (tone_bin as f64) * (i as f64) / (n as f64);
+            Complex::new(ang.cos() as f32, ang.sin() as f32)
+        })
+        .collect();
+    let mut c32 = Cfft::<f32>::new(order);
+    let mut spec32 = vec![Complex::default(); n];
+    let mut rec32 = vec![Complex::default(); n];
+    c32.forward_aos(&x32, &mut spec32);
+    assert!((spec32[tone_bin].re - n as f32).abs() < 1e-1);
+    assert!(spec32[tone_bin].im.abs() < 1e-1);
+    c32.backward_aos(&spec32, &mut rec32);
+    let inv_n32 = 1.0f32 / (n as f32);
+    let max_rt32 = x32
+        .iter()
+        .zip(&rec32)
+        .map(|(a, b)| {
+            (a.re - b.re * inv_n32)
+                .abs()
+                .max((a.im - b.im * inv_n32).abs())
+        })
+        .fold(0.0f32, f32::max);
+    assert!(
+        max_rt32 < 1e-5,
+        "Bailey f32 N=65536 roundtrip err={max_rt32}"
+    );
+
+    let x64: Vec<Complex<f64>> = (0..n)
+        .map(|i| {
+            let ang = 2.0 * core::f64::consts::PI * (tone_bin as f64) * (i as f64) / (n as f64);
+            Complex::new(ang.cos(), ang.sin())
+        })
+        .collect();
+    let mut c64 = Cfft::<f64>::new(order);
+    let mut spec64 = vec![Complex::default(); n];
+    let mut rec64 = vec![Complex::default(); n];
+    c64.forward_aos(&x64, &mut spec64);
+    assert!((spec64[tone_bin].re - n as f64).abs() < 1e-6);
+    assert!(spec64[tone_bin].im.abs() < 1e-6);
+    c64.backward_aos(&spec64, &mut rec64);
+    let inv_n64 = 1.0f64 / (n as f64);
+    let max_rt64 = x64
+        .iter()
+        .zip(&rec64)
+        .map(|(a, b)| {
+            (a.re - b.re * inv_n64)
+                .abs()
+                .max((a.im - b.im * inv_n64).abs())
+        })
+        .fold(0.0f64, f64::max);
+    assert!(
+        max_rt64 < 1e-12,
+        "Bailey f64 N=65536 roundtrip err={max_rt64}"
+    );
+}

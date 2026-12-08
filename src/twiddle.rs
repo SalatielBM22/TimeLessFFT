@@ -263,6 +263,12 @@ pub(crate) fn generate_dense_radix4_w<F: Float>(width: usize, lanes: usize, w: &
 
 /// Exact forward unit root `exp(-2*pi*i * idx / n)` via 8-octant symmetry of `SplitTable`.
 #[inline(always)]
+pub(crate) fn octant_root_pub<F: Float>(table: &SplitTable, n: usize, idx: usize) -> Pair<F> {
+    octant_root::<F>(table, n, idx)
+}
+
+/// Exact forward unit root `exp(-2*pi*i * idx / n)` via 8-octant symmetry of `SplitTable`.
+#[inline(always)]
 fn octant_root<F: Float>(table: &SplitTable, n: usize, idx: usize) -> Pair<F> {
     let idx = idx & (n - 1);
     let oct = n >> 3;

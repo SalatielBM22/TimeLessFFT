@@ -9,6 +9,7 @@
 
 use fearless_simd::Simd;
 
+use crate::bailey::execute_bailey_cfft;
 use crate::kernel::{
     execute_cfft_order_0, execute_cfft_order_1, execute_cfft_order_2, execute_cfft_order_3,
     execute_cfft_order_4, execute_cfft_order_5,
@@ -20,7 +21,8 @@ use crate::radix::{
     radix4_width4_aosoa, radix8_aosoa, radix8_first_pass_aosoa, radix8_first_pass_fused_aosoa,
     radix8_last_pass_fused_aosoa, radix16_first_pass_aosoa, radix16_first_pass_fused_aosoa,
 };
-use crate::simd_ops::{FloatSimd, SimdVec};
+use crate::radix256::execute_stockham_cfft_256;
+use crate::simd_ops::{FloatSimd, SimdPreferredWidth, SimdVec};
 use crate::twiddle::rfft_lanes_for_order;
 use crate::types::{ComplexIn, ComplexOut};
 
@@ -544,16 +546,28 @@ fn transpose_hybrid_tile<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
     }
 }
 
-/// Execute CFFT (automatically selects pure Stockham or Hybrid Cooley-Tukey DIF + Micro Stockham).
+/// Execute CFFT (pure Stockham for L1/L2 sizes, Bailey 4-step batched AoSoA for large sizes).
 #[inline(always)]
-pub(crate) fn execute_cfft<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
+pub(crate) fn execute_cfft<const IS_FORWARD: bool, S: SimdPreferredWidth, F: FloatSimd<S>>(
     simd: S,
     state: &mut CfftState<F>,
     input: &ComplexIn<'_, F>,
     output: &mut ComplexOut<'_, F>,
 ) {
+    if let Some(bailey) = state.bailey.as_mut() {
+        if S::USE_256 {
+            execute_bailey_cfft::<IS_FORWARD, S, F, F::Vec256>(simd, bailey, input, output);
+        } else {
+            execute_bailey_cfft::<IS_FORWARD, S, F, F::Vec>(simd, bailey, input, output);
+        }
+        return;
+    }
     if state.num_macro_stages == 0 {
-        execute_stockham_cfft::<IS_FORWARD, S, F>(simd, state, input, output);
+        if S::USE_256 && state.micro_order >= 6 {
+            execute_stockham_cfft_256::<IS_FORWARD, S, F, F::Vec256>(simd, state, input, output);
+        } else {
+            execute_stockham_cfft::<IS_FORWARD, S, F>(simd, state, input, output);
+        }
         return;
     }
     execute_hybrid_cfft::<IS_FORWARD, S, F>(simd, state, input, output);

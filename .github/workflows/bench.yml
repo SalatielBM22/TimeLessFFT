@@ -1,0 +1,71 @@
+name: Multi-ISA Benchmarks
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "build.rs"
+      - "examples/bench.rs"
+      - ".github/workflows/bench.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "src/**"
+      - "build.rs"
+      - "examples/bench.rs"
+      - ".github/workflows/bench.yml"
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  bench:
+    name: Benchmark (${{ matrix.label }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: x86_64-sse42
+            os: ubuntu-latest
+            rustflags: ""
+          - label: x86_64-avx2-fma-256bit
+            os: ubuntu-latest
+            rustflags: "-C target-cpu=x86-64-v3"
+          - label: aarch64-neon-128bit
+            os: ubuntu-24.04-arm
+            rustflags: ""
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build and run release benchmark
+        shell: bash
+        env:
+          RUSTFLAGS: ${{ matrix.rustflags }}
+        run: |
+          set -euo pipefail
+          mkdir -p bench_artifacts
+          cargo build --release --example bench
+          {
+            echo "# ${{ matrix.label }}"
+            echo "rustc: $(rustc -V)"
+            echo "cpu: $(lscpu 2>/dev/null | grep -m1 'Model name' || uname -m)"
+            echo ""
+            ./target/release/examples/bench
+          } | tee "bench_artifacts/bench_${{ matrix.label }}.txt"
+
+          {
+            echo "### Benchmark — \`${{ matrix.label }}\`"
+            echo '```text'
+            cat "bench_artifacts/bench_${{ matrix.label }}.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload benchmark artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: bench-${{ matrix.label }}
+          path: bench_artifacts/bench_${{ matrix.label }}.txt
+          retention-days: 30

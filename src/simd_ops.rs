@@ -1,14 +1,42 @@
-//! Safe 128-bit SIMD operations built on `fearless_simd` (`f32x4` and `f64x2`).
+//! Safe 128-bit & 256-bit SIMD operations built on `fearless_simd`
+//! (`f32x4`/`f64x2` for 128-bit backends, `f32x8`/`f64x4` for AVX2/AVX-512).
 
 use core::ops::{Add, Mul, Neg, Sub};
-use fearless_simd::{Bytes, Simd, SimdBase, SimdFloat, SimdInterleaved, f32x4, f64x2};
+use fearless_simd::{
+    Bytes, Level, Simd, SimdBase, SimdCombine, SimdFloat, SimdInterleaved, SimdSplit, f32x4, f32x8,
+    f64x2, f64x4,
+};
 
 use crate::types::{Complex, ComplexIn, ComplexOut, Float};
 
-/// 128-bit SIMD vector abstraction over `f32` (`f32x4`) and `f64` (`f64x2`).
+/// Compile-time preferred SIMD width selector (`true` on 256-bit+ backends like AVX2/AVX-512).
+pub(crate) trait SimdPreferredWidth: Simd {
+    const USE_256: bool;
+}
+
+impl<S: Simd> SimdPreferredWidth for S {
+    const USE_256: bool = core::mem::size_of::<S::f32s>() >= 32;
+}
+
+/// Returns `true` when `level` supports native 256-bit YMM vectors (`Avx2` / `Avx512`).
+#[inline(always)]
+pub(crate) fn level_uses_256(level: Level) -> bool {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    {
+        level.as_avx2().is_some() || level.as_avx512().is_some()
+    }
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    {
+        let _ = level;
+        false
+    }
+}
+
+/// SIMD vector abstraction over 128-bit (`f32x4`, `f64x2`) and 256-bit (`f32x8`, `f64x4`).
 pub(crate) trait SimdVec<S: Simd, F: Float>:
     Copy + Add<Output = Self> + Sub<Output = Self> + Mul<Output = Self> + Neg<Output = Self>
 {
+    const LANES: usize;
     fn splat(simd: S, value: F) -> Self;
     fn load(simd: S, slice: &[F], offset: usize) -> Self;
     fn load_slice(simd: S, slice: &[F]) -> Self;
@@ -22,6 +50,8 @@ pub(crate) trait SimdVec<S: Simd, F: Float>:
     fn interleave_high(self, rhs: Self) -> Self;
     fn reverse(self, simd: S) -> Self;
     fn transpose_4x4(simd: S, v0: Self, v1: Self, v2: Self, v3: Self) -> (Self, Self, Self, Self);
+    /// In-place `LANES x LANES` square transpose of `rows[..LANES]`.
+    fn transpose_square(simd: S, rows: &mut [Self]);
     fn store_interleaved4(
         simd: S,
         v0: Self,
@@ -54,20 +84,24 @@ pub(crate) trait SimdVec<S: Simd, F: Float>:
     );
 }
 
-/// Associates a `Float` scalar type with its 128-bit `fearless_simd` vector type.
+/// Associates a `Float` scalar type with its 128-bit and 256-bit `fearless_simd` vector types.
 pub(crate) trait FloatSimd<S: Simd>: Float {
     type Vec: SimdVec<S, Self>;
+    type Vec256: SimdVec<S, Self>;
 }
 
 impl<S: Simd> FloatSimd<S> for f32 {
     type Vec = f32x4<S>;
+    type Vec256 = f32x8<S>;
 }
 
 impl<S: Simd> FloatSimd<S> for f64 {
     type Vec = f64x2<S>;
+    type Vec256 = f64x4<S>;
 }
 
 impl<S: Simd> SimdVec<S, f32> for f32x4<S> {
+    const LANES: usize = 4;
     #[inline(always)]
     fn splat(simd: S, value: f32) -> Self {
         <f32x4<S> as SimdBase<S>>::splat(simd, value)
@@ -131,6 +165,15 @@ impl<S: Simd> SimdVec<S, f32> for f32x4<S> {
             f32x4::from_bytes(t2.zip_low(t3).to_bytes()),
             f32x4::from_bytes(t2.zip_high(t3).to_bytes()),
         )
+    }
+
+    #[inline(always)]
+    fn transpose_square(simd: S, rows: &mut [Self]) {
+        let (r0, r1, r2, r3) = Self::transpose_4x4(simd, rows[0], rows[1], rows[2], rows[3]);
+        rows[0] = r0;
+        rows[1] = r1;
+        rows[2] = r2;
+        rows[3] = r3;
     }
 
     #[inline(always)]
@@ -268,6 +311,7 @@ impl<S: Simd> SimdVec<S, f32> for f32x4<S> {
 }
 
 impl<S: Simd> SimdVec<S, f64> for f64x2<S> {
+    const LANES: usize = 2;
     #[inline(always)]
     fn splat(simd: S, value: f64) -> Self {
         <f64x2<S> as SimdBase<S>>::splat(simd, value)
@@ -327,6 +371,14 @@ impl<S: Simd> SimdVec<S, f64> for f64x2<S> {
             v0.zip_high(v1),
             v2.zip_high(v3),
         )
+    }
+
+    #[inline(always)]
+    fn transpose_square(_simd: S, rows: &mut [Self]) {
+        let r0 = rows[0].zip_low(rows[1]);
+        let r1 = rows[0].zip_high(rows[1]);
+        rows[0] = r0;
+        rows[1] = r1;
     }
 
     #[inline(always)]
@@ -456,6 +508,409 @@ impl<S: Simd> SimdVec<S, f64> for f64x2<S> {
                 let base = idx * 2;
                 a.zip_low(b).store(s, base);
                 a.zip_high(b).store(s, base + 2);
+            }
+        }
+    }
+}
+
+impl<S: Simd> SimdVec<S, f32> for f32x8<S> {
+    const LANES: usize = 8;
+
+    #[inline(always)]
+    fn splat(simd: S, value: f32) -> Self {
+        <f32x8<S> as SimdBase<S>>::splat(simd, value)
+    }
+
+    #[inline(always)]
+    fn load(simd: S, slice: &[f32], offset: usize) -> Self {
+        f32x8::from_slice(simd, &slice[offset..offset + 8])
+    }
+
+    #[inline(always)]
+    fn load_slice(simd: S, slice: &[f32]) -> Self {
+        f32x8::from_slice(simd, slice)
+    }
+
+    #[inline(always)]
+    fn store(self, slice: &mut [f32], offset: usize) {
+        self.store_slice(&mut slice[offset..offset + 8]);
+    }
+
+    #[inline(always)]
+    fn store_slice_at(self, slice: &mut [f32]) {
+        self.store_slice(slice);
+    }
+
+    #[inline(always)]
+    fn madd(self, a: Self, b: Self) -> Self {
+        self.mul_add(a, b)
+    }
+
+    #[inline(always)]
+    fn nmadd(self, a: Self, b: Self) -> Self {
+        (-self).mul_add(a, b)
+    }
+
+    #[inline(always)]
+    fn interleave_low(self, rhs: Self) -> Self {
+        self.zip_low(rhs)
+    }
+
+    #[inline(always)]
+    fn interleave_high(self, rhs: Self) -> Self {
+        self.zip_high(rhs)
+    }
+
+    #[inline(always)]
+    fn reverse(self, simd: S) -> Self {
+        let (lo, hi) = self.split();
+        SimdVec::reverse(hi, simd).combine(SimdVec::reverse(lo, simd))
+    }
+
+    #[inline(always)]
+    fn transpose_4x4(simd: S, v0: Self, v1: Self, v2: Self, v3: Self) -> (Self, Self, Self, Self) {
+        let (l0, h0) = v0.split();
+        let (l1, h1) = v1.split();
+        let (l2, h2) = v2.split();
+        let (l3, h3) = v3.split();
+        let (tl0, tl1, tl2, tl3) = f32x4::transpose_4x4(simd, l0, l1, l2, l3);
+        let (th0, th1, th2, th3) = f32x4::transpose_4x4(simd, h0, h1, h2, h3);
+        (
+            tl0.combine(th0),
+            tl1.combine(th1),
+            tl2.combine(th2),
+            tl3.combine(th3),
+        )
+    }
+
+    #[inline(always)]
+    fn transpose_square(simd: S, rows: &mut [Self]) {
+        let (l0, h0) = rows[0].split();
+        let (l1, h1) = rows[1].split();
+        let (l2, h2) = rows[2].split();
+        let (l3, h3) = rows[3].split();
+        let (l4, h4) = rows[4].split();
+        let (l5, h5) = rows[5].split();
+        let (l6, h6) = rows[6].split();
+        let (l7, h7) = rows[7].split();
+
+        let (a0, a1, a2, a3) = f32x4::transpose_4x4(simd, l0, l1, l2, l3);
+        let (b0, b1, b2, b3) = f32x4::transpose_4x4(simd, l4, l5, l6, l7);
+        let (c0, c1, c2, c3) = f32x4::transpose_4x4(simd, h0, h1, h2, h3);
+        let (d0, d1, d2, d3) = f32x4::transpose_4x4(simd, h4, h5, h6, h7);
+
+        rows[0] = a0.combine(b0);
+        rows[1] = a1.combine(b1);
+        rows[2] = a2.combine(b2);
+        rows[3] = a3.combine(b3);
+        rows[4] = c0.combine(d0);
+        rows[5] = c1.combine(d1);
+        rows[6] = c2.combine(d2);
+        rows[7] = c3.combine(d3);
+    }
+
+    #[inline(always)]
+    fn store_interleaved4(
+        simd: S,
+        v0: Self,
+        v1: Self,
+        v2: Self,
+        v3: Self,
+        dst: &mut [f32],
+        offset: usize,
+    ) {
+        let (l0, h0) = v0.split();
+        let (l1, h1) = v1.split();
+        let (l2, h2) = v2.split();
+        let (l3, h3) = v3.split();
+        f32x4::store_interleaved4(simd, l0, l1, l2, l3, dst, offset);
+        f32x4::store_interleaved4(simd, h0, h1, h2, h3, dst, offset + 16);
+    }
+
+    #[inline(always)]
+    fn load_complex<const IS_FORWARD: bool>(
+        simd: S,
+        input: &ComplexIn<'_, f32>,
+        idx: usize,
+    ) -> (Self, Self) {
+        match input {
+            ComplexIn::SoA(re, im) => {
+                let a = Self::load(simd, re, idx);
+                let b = Self::load(simd, im, idx);
+                if IS_FORWARD { (a, b) } else { (b, a) }
+            }
+            ComplexIn::AoS(s) => Self::load_aos_slice::<IS_FORWARD>(simd, &s[idx..idx + 8]),
+            ComplexIn::Interleaved(s) => {
+                let base = idx * 2;
+                Self::load_interleaved_slice::<IS_FORWARD>(simd, &s[base..base + 16])
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn load_complex_out<const IS_FORWARD: bool>(
+        simd: S,
+        output: &ComplexOut<'_, f32>,
+        idx: usize,
+    ) -> (Self, Self) {
+        match output {
+            ComplexOut::SoA(re, im) => {
+                let a = Self::load(simd, re, idx);
+                let b = Self::load(simd, im, idx);
+                if IS_FORWARD { (a, b) } else { (b, a) }
+            }
+            ComplexOut::AoS(s) => Self::load_aos_slice::<IS_FORWARD>(simd, &s[idx..idx + 8]),
+            ComplexOut::Interleaved(s) => {
+                let base = idx * 2;
+                Self::load_interleaved_slice::<IS_FORWARD>(simd, &s[base..base + 16])
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn load_aos_slice<const IS_FORWARD: bool>(simd: S, s: &[Complex<f32>]) -> (Self, Self) {
+        let (lo_s, hi_s) = s.split_at(4);
+        let (r0, i0) = f32x4::load_aos_slice::<IS_FORWARD>(simd, lo_s);
+        let (r1, i1) = f32x4::load_aos_slice::<IS_FORWARD>(simd, hi_s);
+        (r0.combine(r1), i0.combine(i1))
+    }
+
+    #[inline(always)]
+    fn store_aos_slice<const IS_FORWARD: bool>(self, i: Self, s: &mut [Complex<f32>]) {
+        let (lo_s, hi_s) = s.split_at_mut(4);
+        let (r0, r1) = self.split();
+        let (i0, i1) = i.split();
+        r0.store_aos_slice::<IS_FORWARD>(i0, lo_s);
+        r1.store_aos_slice::<IS_FORWARD>(i1, hi_s);
+    }
+
+    #[inline(always)]
+    fn load_interleaved_slice<const IS_FORWARD: bool>(simd: S, s: &[f32]) -> (Self, Self) {
+        let (lo_s, hi_s) = s.split_at(8);
+        let (r0, i0) = f32x4::load_interleaved_slice::<IS_FORWARD>(simd, lo_s);
+        let (r1, i1) = f32x4::load_interleaved_slice::<IS_FORWARD>(simd, hi_s);
+        (r0.combine(r1), i0.combine(i1))
+    }
+
+    #[inline(always)]
+    fn store_interleaved_slice<const IS_FORWARD: bool>(self, i: Self, s: &mut [f32]) {
+        let (lo_s, hi_s) = s.split_at_mut(8);
+        let (r0, r1) = self.split();
+        let (i0, i1) = i.split();
+        r0.store_interleaved_slice::<IS_FORWARD>(i0, lo_s);
+        r1.store_interleaved_slice::<IS_FORWARD>(i1, hi_s);
+    }
+
+    #[inline(always)]
+    fn store_complex<const IS_FORWARD: bool>(
+        _simd: S,
+        output: &mut ComplexOut<'_, f32>,
+        idx: usize,
+        r: Self,
+        i: Self,
+    ) {
+        match output {
+            ComplexOut::SoA(re, im) => {
+                let (a, b) = if IS_FORWARD { (r, i) } else { (i, r) };
+                a.store(re, idx);
+                b.store(im, idx);
+            }
+            ComplexOut::AoS(s) => r.store_aos_slice::<IS_FORWARD>(i, &mut s[idx..idx + 8]),
+            ComplexOut::Interleaved(s) => {
+                let base = idx * 2;
+                r.store_interleaved_slice::<IS_FORWARD>(i, &mut s[base..base + 16]);
+            }
+        }
+    }
+}
+
+impl<S: Simd> SimdVec<S, f64> for f64x4<S> {
+    const LANES: usize = 4;
+
+    #[inline(always)]
+    fn splat(simd: S, value: f64) -> Self {
+        <f64x4<S> as SimdBase<S>>::splat(simd, value)
+    }
+
+    #[inline(always)]
+    fn load(simd: S, slice: &[f64], offset: usize) -> Self {
+        f64x4::from_slice(simd, &slice[offset..offset + 4])
+    }
+
+    #[inline(always)]
+    fn load_slice(simd: S, slice: &[f64]) -> Self {
+        f64x4::from_slice(simd, slice)
+    }
+
+    #[inline(always)]
+    fn store(self, slice: &mut [f64], offset: usize) {
+        self.store_slice(&mut slice[offset..offset + 4]);
+    }
+
+    #[inline(always)]
+    fn store_slice_at(self, slice: &mut [f64]) {
+        self.store_slice(slice);
+    }
+
+    #[inline(always)]
+    fn madd(self, a: Self, b: Self) -> Self {
+        self.mul_add(a, b)
+    }
+
+    #[inline(always)]
+    fn nmadd(self, a: Self, b: Self) -> Self {
+        (-self).mul_add(a, b)
+    }
+
+    #[inline(always)]
+    fn interleave_low(self, rhs: Self) -> Self {
+        self.zip_low(rhs)
+    }
+
+    #[inline(always)]
+    fn interleave_high(self, rhs: Self) -> Self {
+        self.zip_high(rhs)
+    }
+
+    #[inline(always)]
+    fn reverse(self, simd: S) -> Self {
+        let (lo, hi) = self.split();
+        SimdVec::reverse(hi, simd).combine(SimdVec::reverse(lo, simd))
+    }
+
+    #[inline(always)]
+    fn transpose_4x4(_simd: S, v0: Self, v1: Self, v2: Self, v3: Self) -> (Self, Self, Self, Self) {
+        let (l0, h0) = v0.split();
+        let (l1, h1) = v1.split();
+        let (l2, h2) = v2.split();
+        let (l3, h3) = v3.split();
+        (
+            l0.zip_low(l1).combine(l2.zip_low(l3)),
+            l0.zip_high(l1).combine(l2.zip_high(l3)),
+            h0.zip_low(h1).combine(h2.zip_low(h3)),
+            h0.zip_high(h1).combine(h2.zip_high(h3)),
+        )
+    }
+
+    #[inline(always)]
+    fn transpose_square(simd: S, rows: &mut [Self]) {
+        let (r0, r1, r2, r3) = Self::transpose_4x4(simd, rows[0], rows[1], rows[2], rows[3]);
+        rows[0] = r0;
+        rows[1] = r1;
+        rows[2] = r2;
+        rows[3] = r3;
+    }
+
+    #[inline(always)]
+    fn store_interleaved4(
+        simd: S,
+        v0: Self,
+        v1: Self,
+        v2: Self,
+        v3: Self,
+        dst: &mut [f64],
+        offset: usize,
+    ) {
+        let (l0, h0) = v0.split();
+        let (l1, h1) = v1.split();
+        let (l2, h2) = v2.split();
+        let (l3, h3) = v3.split();
+        f64x2::store_interleaved4(simd, l0, l1, l2, l3, dst, offset);
+        f64x2::store_interleaved4(simd, h0, h1, h2, h3, dst, offset + 8);
+    }
+
+    #[inline(always)]
+    fn load_complex<const IS_FORWARD: bool>(
+        simd: S,
+        input: &ComplexIn<'_, f64>,
+        idx: usize,
+    ) -> (Self, Self) {
+        match input {
+            ComplexIn::SoA(re, im) => {
+                let a = Self::load(simd, re, idx);
+                let b = Self::load(simd, im, idx);
+                if IS_FORWARD { (a, b) } else { (b, a) }
+            }
+            ComplexIn::AoS(s) => Self::load_aos_slice::<IS_FORWARD>(simd, &s[idx..idx + 4]),
+            ComplexIn::Interleaved(s) => {
+                let base = idx * 2;
+                Self::load_interleaved_slice::<IS_FORWARD>(simd, &s[base..base + 8])
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn load_complex_out<const IS_FORWARD: bool>(
+        simd: S,
+        output: &ComplexOut<'_, f64>,
+        idx: usize,
+    ) -> (Self, Self) {
+        match output {
+            ComplexOut::SoA(re, im) => {
+                let a = Self::load(simd, re, idx);
+                let b = Self::load(simd, im, idx);
+                if IS_FORWARD { (a, b) } else { (b, a) }
+            }
+            ComplexOut::AoS(s) => Self::load_aos_slice::<IS_FORWARD>(simd, &s[idx..idx + 4]),
+            ComplexOut::Interleaved(s) => {
+                let base = idx * 2;
+                Self::load_interleaved_slice::<IS_FORWARD>(simd, &s[base..base + 8])
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn load_aos_slice<const IS_FORWARD: bool>(simd: S, s: &[Complex<f64>]) -> (Self, Self) {
+        let (lo_s, hi_s) = s.split_at(2);
+        let (r0, i0) = f64x2::load_aos_slice::<IS_FORWARD>(simd, lo_s);
+        let (r1, i1) = f64x2::load_aos_slice::<IS_FORWARD>(simd, hi_s);
+        (r0.combine(r1), i0.combine(i1))
+    }
+
+    #[inline(always)]
+    fn store_aos_slice<const IS_FORWARD: bool>(self, i: Self, s: &mut [Complex<f64>]) {
+        let (lo_s, hi_s) = s.split_at_mut(2);
+        let (r0, r1) = self.split();
+        let (i0, i1) = i.split();
+        r0.store_aos_slice::<IS_FORWARD>(i0, lo_s);
+        r1.store_aos_slice::<IS_FORWARD>(i1, hi_s);
+    }
+
+    #[inline(always)]
+    fn load_interleaved_slice<const IS_FORWARD: bool>(simd: S, s: &[f64]) -> (Self, Self) {
+        let (lo_s, hi_s) = s.split_at(4);
+        let (r0, i0) = f64x2::load_interleaved_slice::<IS_FORWARD>(simd, lo_s);
+        let (r1, i1) = f64x2::load_interleaved_slice::<IS_FORWARD>(simd, hi_s);
+        (r0.combine(r1), i0.combine(i1))
+    }
+
+    #[inline(always)]
+    fn store_interleaved_slice<const IS_FORWARD: bool>(self, i: Self, s: &mut [f64]) {
+        let (lo_s, hi_s) = s.split_at_mut(4);
+        let (r0, r1) = self.split();
+        let (i0, i1) = i.split();
+        r0.store_interleaved_slice::<IS_FORWARD>(i0, lo_s);
+        r1.store_interleaved_slice::<IS_FORWARD>(i1, hi_s);
+    }
+
+    #[inline(always)]
+    fn store_complex<const IS_FORWARD: bool>(
+        _simd: S,
+        output: &mut ComplexOut<'_, f64>,
+        idx: usize,
+        r: Self,
+        i: Self,
+    ) {
+        match output {
+            ComplexOut::SoA(re, im) => {
+                let (a, b) = if IS_FORWARD { (r, i) } else { (i, r) };
+                a.store(re, idx);
+                b.store(im, idx);
+            }
+            ComplexOut::AoS(s) => r.store_aos_slice::<IS_FORWARD>(i, &mut s[idx..idx + 4]),
+            ComplexOut::Interleaved(s) => {
+                let base = idx * 2;
+                r.store_interleaved_slice::<IS_FORWARD>(i, &mut s[base..base + 8]);
             }
         }
     }

@@ -19,6 +19,7 @@ use alloc::vec::Vec;
 pub use fearless_simd::Level;
 use fearless_simd::{Simd, dispatch};
 
+mod bailey;
 pub(crate) mod codelets {
     include!(concat!(env!("OUT_DIR"), "/codelets.rs"));
 }
@@ -26,6 +27,7 @@ mod execute;
 mod kernel;
 mod plan;
 mod radix;
+mod radix256;
 mod simd_ops;
 mod twiddle;
 mod twiddle_constants;
@@ -71,7 +73,7 @@ where
     /// Create a new `Cfft` plan of size `1 << order` with an explicit SIMD [`Level`].
     pub fn with_level(order: usize, level: Level) -> Self {
         Self {
-            state: CfftState::new(order),
+            state: CfftState::new(order, level),
             level,
         }
     }
@@ -212,7 +214,7 @@ where
         assert!(order >= 1, "Rfft requires order >= 1 (size >= 2)");
         let rfft_size = 1usize << order;
         let cfft_order = order - 1;
-        let state = CfftState::new(cfft_order);
+        let state = CfftState::new(cfft_order, level);
         let pad = get_cache_color_padding::<F>();
         let buf_len = state.cfft_size + pad;
         let rfft_w = generate_rfft_pre_post_w::<F>(cfft_order);

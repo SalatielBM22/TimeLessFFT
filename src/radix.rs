@@ -718,7 +718,10 @@ fn radix8_twiddle_butterfly<S: Simd, F: FloatSimd<S>>(
     let x5 = cmul_load::<S, F>(simd, c5, w5_r, w5_i);
     let x7 = cmul_load::<S, F>(simd, c7, w7_r, w7_i);
 
-    crate::codelets::radix8_butterfly_fwd_symbolic::<S, F>(simd, [x0, x1, x2, x3, x4, x5, x6, x7])
+    crate::codelets::radix8_butterfly_fwd_symbolic::<S, F, F::Vec>(
+        simd,
+        [x0, x1, x2, x3, x4, x5, x6, x7],
+    )
 }
 
 /// Stockham DIT radix-8 pass for `width >= 8` (AoSoA -> AoSoA).
@@ -1725,7 +1728,7 @@ fn radix16_butterfly_store_aosoa<S: Simd, F: FloatSimd<S>>(
     out_blk: &mut [F],
 ) {
     let lanes = F::LANES;
-    let y = crate::codelets::radix16_butterfly_fwd_symbolic::<S, F>(simd, x);
+    let y = crate::codelets::radix16_butterfly_fwd_symbolic::<S, F, F::Vec>(simd, x);
 
     if lanes == 4 {
         // 4 DFT blocks of 32 scalars (4 AoSoA pairs of 8 scalars each).
