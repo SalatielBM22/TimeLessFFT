@@ -8,7 +8,11 @@ use crate::simd_ops::{FloatSimd, SimdVec};
 use crate::types::{ComplexIn, ComplexOut};
 
 /// Stockham DIT radix-4 pass for `width >= 8` (AoSoA -> AoSoA).
-#[inline]
+#[cfg_attr(target_arch = "aarch64", inline)]
+#[cfg_attr(
+    all(not(target_arch = "aarch64"), not(debug_assertions)),
+    inline(always)
+)]
 pub(crate) fn radix4_aosoa<S: Simd, F: FloatSimd<S>>(
     simd: S,
     in_aosoa: &[F],
@@ -253,7 +257,11 @@ pub(crate) fn radix4_first_pass_fused_aosoa<const IS_FORWARD: bool, S: Simd, F: 
 }
 
 /// Stockham DIT radix-4 first pass (AoSoA -> AoSoA, forward only, for hybrid micro-FFTs).
-#[inline]
+#[cfg_attr(target_arch = "aarch64", inline)]
+#[cfg_attr(
+    all(not(target_arch = "aarch64"), not(debug_assertions)),
+    inline(always)
+)]
 pub(crate) fn radix4_first_pass_aosoa<S: Simd, F: FloatSimd<S>>(
     simd: S,
     in_aosoa: &[F],
@@ -718,7 +726,10 @@ fn radix8_twiddle_butterfly<S: Simd, F: FloatSimd<S>>(
     let x5 = cmul_load::<S, F>(simd, c5, w5_r, w5_i);
     let x7 = cmul_load::<S, F>(simd, c7, w7_r, w7_i);
 
-    crate::codelets::radix8_butterfly_fwd_symbolic::<S, F>(simd, [x0, x1, x2, x3, x4, x5, x6, x7])
+    crate::codelets::radix8_butterfly_fwd_symbolic::<S, F, F::Vec>(
+        simd,
+        [x0, x1, x2, x3, x4, x5, x6, x7],
+    )
 }
 
 /// Stockham DIT radix-8 pass for `width >= 8` (AoSoA -> AoSoA).
@@ -731,91 +742,109 @@ pub(crate) fn radix8_aosoa<S: Simd, F: FloatSimd<S>>(
     width: usize,
     w: &[F],
 ) {
-    let lanes = F::LANES;
-    let oct_n = n >> 2; // n/8 complex samples = n/4 scalars
-    let double_width = width << 1;
-    let out_blk_len = width << 4; // 8 * width complex samples = 16 * width scalars
-    let pair = lanes << 1;
-    let w_step = lanes * 14;
+    simd.vectorize(
+        #[inline(always)]
+        || {
+            let lanes = F::LANES;
+            let oct_n = n >> 2; // n/8 complex samples = n/4 scalars
+            let double_width = width << 1;
+            let out_blk_len = width << 4; // 8 * width complex samples = 16 * width scalars
+            let pair = lanes << 1;
+            let w_step = lanes * 14;
 
-    let (q0, rest) = in_aosoa[..n << 1].split_at(oct_n);
-    let (q1, rest) = rest.split_at(oct_n);
-    let (q2, rest) = rest.split_at(oct_n);
-    let (q3, rest) = rest.split_at(oct_n);
-    let (q4, rest) = rest.split_at(oct_n);
-    let (q5, rest) = rest.split_at(oct_n);
-    let (q6, q7) = rest.split_at(oct_n);
-    let out_slice = &mut out_aosoa[..n << 1];
-    let w_slice = &w[..(width / lanes) * w_step];
+            let (q0, rest) = in_aosoa[..n << 1].split_at(oct_n);
+            let (q1, rest) = rest.split_at(oct_n);
+            let (q2, rest) = rest.split_at(oct_n);
+            let (q3, rest) = rest.split_at(oct_n);
+            let (q4, rest) = rest.split_at(oct_n);
+            let (q5, rest) = rest.split_at(oct_n);
+            let (q6, q7) = rest.split_at(oct_n);
+            let out_slice = &mut out_aosoa[..n << 1];
+            let w_slice = &w[..(width / lanes) * w_step];
 
-    #[inline(always)]
-    fn store_pair<S: Simd, F: FloatSimd<S>>(y: (F::Vec, F::Vec), d: &mut [F]) {
-        let (dr, di) = d.split_at_mut(F::LANES);
-        y.0.store_slice_at(dr);
-        y.1.store_slice_at(di);
-    }
+            #[inline(always)]
+            fn store_pair<S: Simd, F: FloatSimd<S>>(y: (F::Vec, F::Vec), d: &mut [F]) {
+                let (dr, di) = d.split_at_mut(F::LANES);
+                y.0.store_slice_at(dr);
+                y.1.store_slice_at(di);
+            }
 
-    for ((((((((b0, b1), b2), b3), b4), b5), b6), b7), out_blk) in q0
-        .chunks_exact(double_width)
-        .zip(q1.chunks_exact(double_width))
-        .zip(q2.chunks_exact(double_width))
-        .zip(q3.chunks_exact(double_width))
-        .zip(q4.chunks_exact(double_width))
-        .zip(q5.chunks_exact(double_width))
-        .zip(q6.chunks_exact(double_width))
-        .zip(q7.chunks_exact(double_width))
-        .zip(out_slice.chunks_exact_mut(out_blk_len))
-    {
-        let (o0, rest) = out_blk.split_at_mut(double_width);
-        let (o1, rest) = rest.split_at_mut(double_width);
-        let (o2, rest) = rest.split_at_mut(double_width);
-        let (o3, rest) = rest.split_at_mut(double_width);
-        let (o4, rest) = rest.split_at_mut(double_width);
-        let (o5, rest) = rest.split_at_mut(double_width);
-        let (o6, o7) = rest.split_at_mut(double_width);
+            for ((((((((b0, b1), b2), b3), b4), b5), b6), b7), out_blk) in q0
+                .chunks_exact(double_width)
+                .zip(q1.chunks_exact(double_width))
+                .zip(q2.chunks_exact(double_width))
+                .zip(q3.chunks_exact(double_width))
+                .zip(q4.chunks_exact(double_width))
+                .zip(q5.chunks_exact(double_width))
+                .zip(q6.chunks_exact(double_width))
+                .zip(q7.chunks_exact(double_width))
+                .zip(out_slice.chunks_exact_mut(out_blk_len))
+            {
+                let (o0, rest) = out_blk.split_at_mut(double_width);
+                let (o1, rest) = rest.split_at_mut(double_width);
+                let (o2, rest) = rest.split_at_mut(double_width);
+                let (o3, rest) = rest.split_at_mut(double_width);
+                let (o4, rest) = rest.split_at_mut(double_width);
+                let (o5, rest) = rest.split_at_mut(double_width);
+                let (o6, o7) = rest.split_at_mut(double_width);
 
-        for (
-            (
-                (
+                for (
                     (
-                        ((((((((((((c0, c1), c2), c3), c4), c5), c6), c7), d0), d1), d2), d3), d4),
-                        d5,
+                        (
+                            (
+                                (
+                                    (
+                                        (
+                                            (
+                                                ((((((((c0, c1), c2), c3), c4), c5), c6), c7), d0),
+                                                d1,
+                                            ),
+                                            d2,
+                                        ),
+                                        d3,
+                                    ),
+                                    d4,
+                                ),
+                                d5,
+                            ),
+                            d6,
+                        ),
+                        d7,
                     ),
-                    d6,
-                ),
-                d7,
-            ),
-            wb,
-        ) in b0
-            .chunks_exact(pair)
-            .zip(b1.chunks_exact(pair))
-            .zip(b2.chunks_exact(pair))
-            .zip(b3.chunks_exact(pair))
-            .zip(b4.chunks_exact(pair))
-            .zip(b5.chunks_exact(pair))
-            .zip(b6.chunks_exact(pair))
-            .zip(b7.chunks_exact(pair))
-            .zip(o0.chunks_exact_mut(pair))
-            .zip(o1.chunks_exact_mut(pair))
-            .zip(o2.chunks_exact_mut(pair))
-            .zip(o3.chunks_exact_mut(pair))
-            .zip(o4.chunks_exact_mut(pair))
-            .zip(o5.chunks_exact_mut(pair))
-            .zip(o6.chunks_exact_mut(pair))
-            .zip(o7.chunks_exact_mut(pair))
-            .zip(w_slice.chunks_exact(w_step))
-        {
-            let y = radix8_twiddle_butterfly::<S, F>(simd, c0, c1, c2, c3, c4, c5, c6, c7, wb);
-            store_pair::<S, F>(y[0], d0);
-            store_pair::<S, F>(y[1], d1);
-            store_pair::<S, F>(y[2], d2);
-            store_pair::<S, F>(y[3], d3);
-            store_pair::<S, F>(y[4], d4);
-            store_pair::<S, F>(y[5], d5);
-            store_pair::<S, F>(y[6], d6);
-            store_pair::<S, F>(y[7], d7);
-        }
-    }
+                    wb,
+                ) in b0
+                    .chunks_exact(pair)
+                    .zip(b1.chunks_exact(pair))
+                    .zip(b2.chunks_exact(pair))
+                    .zip(b3.chunks_exact(pair))
+                    .zip(b4.chunks_exact(pair))
+                    .zip(b5.chunks_exact(pair))
+                    .zip(b6.chunks_exact(pair))
+                    .zip(b7.chunks_exact(pair))
+                    .zip(o0.chunks_exact_mut(pair))
+                    .zip(o1.chunks_exact_mut(pair))
+                    .zip(o2.chunks_exact_mut(pair))
+                    .zip(o3.chunks_exact_mut(pair))
+                    .zip(o4.chunks_exact_mut(pair))
+                    .zip(o5.chunks_exact_mut(pair))
+                    .zip(o6.chunks_exact_mut(pair))
+                    .zip(o7.chunks_exact_mut(pair))
+                    .zip(w_slice.chunks_exact(w_step))
+                {
+                    let y =
+                        radix8_twiddle_butterfly::<S, F>(simd, c0, c1, c2, c3, c4, c5, c6, c7, wb);
+                    store_pair::<S, F>(y[0], d0);
+                    store_pair::<S, F>(y[1], d1);
+                    store_pair::<S, F>(y[2], d2);
+                    store_pair::<S, F>(y[3], d3);
+                    store_pair::<S, F>(y[4], d4);
+                    store_pair::<S, F>(y[5], d5);
+                    store_pair::<S, F>(y[6], d6);
+                    store_pair::<S, F>(y[7], d7);
+                }
+            }
+        },
+    )
 }
 
 #[inline(never)]
@@ -826,64 +855,81 @@ fn radix8_last_aos<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
     n: usize,
     w: &[F],
 ) {
-    let lanes = F::LANES;
-    let oct_n_complex = n >> 3;
-    let oct_n = n >> 2;
-    let pair = lanes << 1;
-    let w_step = lanes * 14;
+    simd.vectorize(
+        #[inline(always)]
+        || {
+            let lanes = F::LANES;
+            let oct_n_complex = n >> 3;
+            let oct_n = n >> 2;
+            let pair = lanes << 1;
+            let w_step = lanes * 14;
 
-    let (q0, rest) = in_aosoa[..n << 1].split_at(oct_n);
-    let (q1, rest) = rest.split_at(oct_n);
-    let (q2, rest) = rest.split_at(oct_n);
-    let (q3, rest) = rest.split_at(oct_n);
-    let (q4, rest) = rest.split_at(oct_n);
-    let (q5, rest) = rest.split_at(oct_n);
-    let (q6, q7) = rest.split_at(oct_n);
-    let w_slice = &w[..(oct_n_complex / lanes) * w_step];
+            let (q0, rest) = in_aosoa[..n << 1].split_at(oct_n);
+            let (q1, rest) = rest.split_at(oct_n);
+            let (q2, rest) = rest.split_at(oct_n);
+            let (q3, rest) = rest.split_at(oct_n);
+            let (q4, rest) = rest.split_at(oct_n);
+            let (q5, rest) = rest.split_at(oct_n);
+            let (q6, q7) = rest.split_at(oct_n);
+            let w_slice = &w[..(oct_n_complex / lanes) * w_step];
 
-    let (o0, rest) = out_aos[..n].split_at_mut(oct_n_complex);
-    let (o1, rest) = rest.split_at_mut(oct_n_complex);
-    let (o2, rest) = rest.split_at_mut(oct_n_complex);
-    let (o3, rest) = rest.split_at_mut(oct_n_complex);
-    let (o4, rest) = rest.split_at_mut(oct_n_complex);
-    let (o5, rest) = rest.split_at_mut(oct_n_complex);
-    let (o6, o7) = rest.split_at_mut(oct_n_complex);
+            let (o0, rest) = out_aos[..n].split_at_mut(oct_n_complex);
+            let (o1, rest) = rest.split_at_mut(oct_n_complex);
+            let (o2, rest) = rest.split_at_mut(oct_n_complex);
+            let (o3, rest) = rest.split_at_mut(oct_n_complex);
+            let (o4, rest) = rest.split_at_mut(oct_n_complex);
+            let (o5, rest) = rest.split_at_mut(oct_n_complex);
+            let (o6, o7) = rest.split_at_mut(oct_n_complex);
 
-    for (
-        (
-            ((((((((((((((c0, c1), c2), c3), c4), c5), c6), c7), wb), d0), d1), d2), d3), d4), d5),
-            d6,
-        ),
-        d7,
-    ) in q0
-        .chunks_exact(pair)
-        .zip(q1.chunks_exact(pair))
-        .zip(q2.chunks_exact(pair))
-        .zip(q3.chunks_exact(pair))
-        .zip(q4.chunks_exact(pair))
-        .zip(q5.chunks_exact(pair))
-        .zip(q6.chunks_exact(pair))
-        .zip(q7.chunks_exact(pair))
-        .zip(w_slice.chunks_exact(w_step))
-        .zip(o0.chunks_exact_mut(lanes))
-        .zip(o1.chunks_exact_mut(lanes))
-        .zip(o2.chunks_exact_mut(lanes))
-        .zip(o3.chunks_exact_mut(lanes))
-        .zip(o4.chunks_exact_mut(lanes))
-        .zip(o5.chunks_exact_mut(lanes))
-        .zip(o6.chunks_exact_mut(lanes))
-        .zip(o7.chunks_exact_mut(lanes))
-    {
-        let y = radix8_twiddle_butterfly::<S, F>(simd, c0, c1, c2, c3, c4, c5, c6, c7, wb);
-        y[0].0.store_aos_slice::<IS_FORWARD>(y[0].1, d0);
-        y[1].0.store_aos_slice::<IS_FORWARD>(y[1].1, d1);
-        y[2].0.store_aos_slice::<IS_FORWARD>(y[2].1, d2);
-        y[3].0.store_aos_slice::<IS_FORWARD>(y[3].1, d3);
-        y[4].0.store_aos_slice::<IS_FORWARD>(y[4].1, d4);
-        y[5].0.store_aos_slice::<IS_FORWARD>(y[5].1, d5);
-        y[6].0.store_aos_slice::<IS_FORWARD>(y[6].1, d6);
-        y[7].0.store_aos_slice::<IS_FORWARD>(y[7].1, d7);
-    }
+            for (
+                (
+                    (
+                        (
+                            (
+                                (
+                                    ((((((((((c0, c1), c2), c3), c4), c5), c6), c7), wb), d0), d1),
+                                    d2,
+                                ),
+                                d3,
+                            ),
+                            d4,
+                        ),
+                        d5,
+                    ),
+                    d6,
+                ),
+                d7,
+            ) in q0
+                .chunks_exact(pair)
+                .zip(q1.chunks_exact(pair))
+                .zip(q2.chunks_exact(pair))
+                .zip(q3.chunks_exact(pair))
+                .zip(q4.chunks_exact(pair))
+                .zip(q5.chunks_exact(pair))
+                .zip(q6.chunks_exact(pair))
+                .zip(q7.chunks_exact(pair))
+                .zip(w_slice.chunks_exact(w_step))
+                .zip(o0.chunks_exact_mut(lanes))
+                .zip(o1.chunks_exact_mut(lanes))
+                .zip(o2.chunks_exact_mut(lanes))
+                .zip(o3.chunks_exact_mut(lanes))
+                .zip(o4.chunks_exact_mut(lanes))
+                .zip(o5.chunks_exact_mut(lanes))
+                .zip(o6.chunks_exact_mut(lanes))
+                .zip(o7.chunks_exact_mut(lanes))
+            {
+                let y = radix8_twiddle_butterfly::<S, F>(simd, c0, c1, c2, c3, c4, c5, c6, c7, wb);
+                y[0].0.store_aos_slice::<IS_FORWARD>(y[0].1, d0);
+                y[1].0.store_aos_slice::<IS_FORWARD>(y[1].1, d1);
+                y[2].0.store_aos_slice::<IS_FORWARD>(y[2].1, d2);
+                y[3].0.store_aos_slice::<IS_FORWARD>(y[3].1, d3);
+                y[4].0.store_aos_slice::<IS_FORWARD>(y[4].1, d4);
+                y[5].0.store_aos_slice::<IS_FORWARD>(y[5].1, d5);
+                y[6].0.store_aos_slice::<IS_FORWARD>(y[6].1, d6);
+                y[7].0.store_aos_slice::<IS_FORWARD>(y[7].1, d7);
+            }
+        },
+    )
 }
 
 #[inline(never)]
@@ -894,64 +940,81 @@ fn radix8_last_interleaved<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
     n: usize,
     w: &[F],
 ) {
-    let lanes = F::LANES;
-    let oct_n_complex = n >> 3;
-    let oct_n = n >> 2;
-    let pair = lanes << 1;
-    let w_step = lanes * 14;
+    simd.vectorize(
+        #[inline(always)]
+        || {
+            let lanes = F::LANES;
+            let oct_n_complex = n >> 3;
+            let oct_n = n >> 2;
+            let pair = lanes << 1;
+            let w_step = lanes * 14;
 
-    let (q0, rest) = in_aosoa[..n << 1].split_at(oct_n);
-    let (q1, rest) = rest.split_at(oct_n);
-    let (q2, rest) = rest.split_at(oct_n);
-    let (q3, rest) = rest.split_at(oct_n);
-    let (q4, rest) = rest.split_at(oct_n);
-    let (q5, rest) = rest.split_at(oct_n);
-    let (q6, q7) = rest.split_at(oct_n);
-    let w_slice = &w[..(oct_n_complex / lanes) * w_step];
+            let (q0, rest) = in_aosoa[..n << 1].split_at(oct_n);
+            let (q1, rest) = rest.split_at(oct_n);
+            let (q2, rest) = rest.split_at(oct_n);
+            let (q3, rest) = rest.split_at(oct_n);
+            let (q4, rest) = rest.split_at(oct_n);
+            let (q5, rest) = rest.split_at(oct_n);
+            let (q6, q7) = rest.split_at(oct_n);
+            let w_slice = &w[..(oct_n_complex / lanes) * w_step];
 
-    let (o0, rest) = out_interleaved[..n << 1].split_at_mut(oct_n);
-    let (o1, rest) = rest.split_at_mut(oct_n);
-    let (o2, rest) = rest.split_at_mut(oct_n);
-    let (o3, rest) = rest.split_at_mut(oct_n);
-    let (o4, rest) = rest.split_at_mut(oct_n);
-    let (o5, rest) = rest.split_at_mut(oct_n);
-    let (o6, o7) = rest.split_at_mut(oct_n);
+            let (o0, rest) = out_interleaved[..n << 1].split_at_mut(oct_n);
+            let (o1, rest) = rest.split_at_mut(oct_n);
+            let (o2, rest) = rest.split_at_mut(oct_n);
+            let (o3, rest) = rest.split_at_mut(oct_n);
+            let (o4, rest) = rest.split_at_mut(oct_n);
+            let (o5, rest) = rest.split_at_mut(oct_n);
+            let (o6, o7) = rest.split_at_mut(oct_n);
 
-    for (
-        (
-            ((((((((((((((c0, c1), c2), c3), c4), c5), c6), c7), wb), d0), d1), d2), d3), d4), d5),
-            d6,
-        ),
-        d7,
-    ) in q0
-        .chunks_exact(pair)
-        .zip(q1.chunks_exact(pair))
-        .zip(q2.chunks_exact(pair))
-        .zip(q3.chunks_exact(pair))
-        .zip(q4.chunks_exact(pair))
-        .zip(q5.chunks_exact(pair))
-        .zip(q6.chunks_exact(pair))
-        .zip(q7.chunks_exact(pair))
-        .zip(w_slice.chunks_exact(w_step))
-        .zip(o0.chunks_exact_mut(pair))
-        .zip(o1.chunks_exact_mut(pair))
-        .zip(o2.chunks_exact_mut(pair))
-        .zip(o3.chunks_exact_mut(pair))
-        .zip(o4.chunks_exact_mut(pair))
-        .zip(o5.chunks_exact_mut(pair))
-        .zip(o6.chunks_exact_mut(pair))
-        .zip(o7.chunks_exact_mut(pair))
-    {
-        let y = radix8_twiddle_butterfly::<S, F>(simd, c0, c1, c2, c3, c4, c5, c6, c7, wb);
-        y[0].0.store_interleaved_slice::<IS_FORWARD>(y[0].1, d0);
-        y[1].0.store_interleaved_slice::<IS_FORWARD>(y[1].1, d1);
-        y[2].0.store_interleaved_slice::<IS_FORWARD>(y[2].1, d2);
-        y[3].0.store_interleaved_slice::<IS_FORWARD>(y[3].1, d3);
-        y[4].0.store_interleaved_slice::<IS_FORWARD>(y[4].1, d4);
-        y[5].0.store_interleaved_slice::<IS_FORWARD>(y[5].1, d5);
-        y[6].0.store_interleaved_slice::<IS_FORWARD>(y[6].1, d6);
-        y[7].0.store_interleaved_slice::<IS_FORWARD>(y[7].1, d7);
-    }
+            for (
+                (
+                    (
+                        (
+                            (
+                                (
+                                    ((((((((((c0, c1), c2), c3), c4), c5), c6), c7), wb), d0), d1),
+                                    d2,
+                                ),
+                                d3,
+                            ),
+                            d4,
+                        ),
+                        d5,
+                    ),
+                    d6,
+                ),
+                d7,
+            ) in q0
+                .chunks_exact(pair)
+                .zip(q1.chunks_exact(pair))
+                .zip(q2.chunks_exact(pair))
+                .zip(q3.chunks_exact(pair))
+                .zip(q4.chunks_exact(pair))
+                .zip(q5.chunks_exact(pair))
+                .zip(q6.chunks_exact(pair))
+                .zip(q7.chunks_exact(pair))
+                .zip(w_slice.chunks_exact(w_step))
+                .zip(o0.chunks_exact_mut(pair))
+                .zip(o1.chunks_exact_mut(pair))
+                .zip(o2.chunks_exact_mut(pair))
+                .zip(o3.chunks_exact_mut(pair))
+                .zip(o4.chunks_exact_mut(pair))
+                .zip(o5.chunks_exact_mut(pair))
+                .zip(o6.chunks_exact_mut(pair))
+                .zip(o7.chunks_exact_mut(pair))
+            {
+                let y = radix8_twiddle_butterfly::<S, F>(simd, c0, c1, c2, c3, c4, c5, c6, c7, wb);
+                y[0].0.store_interleaved_slice::<IS_FORWARD>(y[0].1, d0);
+                y[1].0.store_interleaved_slice::<IS_FORWARD>(y[1].1, d1);
+                y[2].0.store_interleaved_slice::<IS_FORWARD>(y[2].1, d2);
+                y[3].0.store_interleaved_slice::<IS_FORWARD>(y[3].1, d3);
+                y[4].0.store_interleaved_slice::<IS_FORWARD>(y[4].1, d4);
+                y[5].0.store_interleaved_slice::<IS_FORWARD>(y[5].1, d5);
+                y[6].0.store_interleaved_slice::<IS_FORWARD>(y[6].1, d6);
+                y[7].0.store_interleaved_slice::<IS_FORWARD>(y[7].1, d7);
+            }
+        },
+    )
 }
 
 #[inline(never)]
@@ -963,81 +1026,86 @@ fn radix8_last_soa<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
     n: usize,
     w: &[F],
 ) {
-    let lanes = F::LANES;
-    let oct_n_complex = n >> 3;
-    let oct_n = n >> 2;
-    let pair = lanes << 1;
-    let w_step = lanes * 14;
-    let blocks = oct_n_complex / lanes;
+    simd.vectorize(
+        #[inline(always)]
+        || {
+            let lanes = F::LANES;
+            let oct_n_complex = n >> 3;
+            let oct_n = n >> 2;
+            let pair = lanes << 1;
+            let w_step = lanes * 14;
+            let blocks = oct_n_complex / lanes;
 
-    let (q0, rest) = in_aosoa[..n << 1].split_at(oct_n);
-    let (q1, rest) = rest.split_at(oct_n);
-    let (q2, rest) = rest.split_at(oct_n);
-    let (q3, rest) = rest.split_at(oct_n);
-    let (q4, rest) = rest.split_at(oct_n);
-    let (q5, rest) = rest.split_at(oct_n);
-    let (q6, q7) = rest.split_at(oct_n);
-    let w_slice = &w[..blocks * w_step];
+            let (q0, rest) = in_aosoa[..n << 1].split_at(oct_n);
+            let (q1, rest) = rest.split_at(oct_n);
+            let (q2, rest) = rest.split_at(oct_n);
+            let (q3, rest) = rest.split_at(oct_n);
+            let (q4, rest) = rest.split_at(oct_n);
+            let (q5, rest) = rest.split_at(oct_n);
+            let (q6, q7) = rest.split_at(oct_n);
+            let w_slice = &w[..blocks * w_step];
 
-    let (r0s, rest) = re[..n].split_at_mut(oct_n_complex);
-    let (r1s, rest) = rest.split_at_mut(oct_n_complex);
-    let (r2s, rest) = rest.split_at_mut(oct_n_complex);
-    let (r3s, rest) = rest.split_at_mut(oct_n_complex);
-    let (r4s, rest) = rest.split_at_mut(oct_n_complex);
-    let (r5s, rest) = rest.split_at_mut(oct_n_complex);
-    let (r6s, r7s) = rest.split_at_mut(oct_n_complex);
-    let (i0s, rest) = im[..n].split_at_mut(oct_n_complex);
-    let (i1s, rest) = rest.split_at_mut(oct_n_complex);
-    let (i2s, rest) = rest.split_at_mut(oct_n_complex);
-    let (i3s, rest) = rest.split_at_mut(oct_n_complex);
-    let (i4s, rest) = rest.split_at_mut(oct_n_complex);
-    let (i5s, rest) = rest.split_at_mut(oct_n_complex);
-    let (i6s, i7s) = rest.split_at_mut(oct_n_complex);
+            let (r0s, rest) = re[..n].split_at_mut(oct_n_complex);
+            let (r1s, rest) = rest.split_at_mut(oct_n_complex);
+            let (r2s, rest) = rest.split_at_mut(oct_n_complex);
+            let (r3s, rest) = rest.split_at_mut(oct_n_complex);
+            let (r4s, rest) = rest.split_at_mut(oct_n_complex);
+            let (r5s, rest) = rest.split_at_mut(oct_n_complex);
+            let (r6s, r7s) = rest.split_at_mut(oct_n_complex);
+            let (i0s, rest) = im[..n].split_at_mut(oct_n_complex);
+            let (i1s, rest) = rest.split_at_mut(oct_n_complex);
+            let (i2s, rest) = rest.split_at_mut(oct_n_complex);
+            let (i3s, rest) = rest.split_at_mut(oct_n_complex);
+            let (i4s, rest) = rest.split_at_mut(oct_n_complex);
+            let (i5s, rest) = rest.split_at_mut(oct_n_complex);
+            let (i6s, i7s) = rest.split_at_mut(oct_n_complex);
 
-    // Tile in small L1-resident blocks of 8 lane-groups so all 8 outputs stay in
-    // registers without exceeding GPR count for 25 simultaneous stream pointers.
-    #[inline(always)]
-    fn store_soa<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
-        y: (F::Vec, F::Vec),
-        rs: &mut [F],
-        is: &mut [F],
-    ) {
-        let (a, b) = if IS_FORWARD { y } else { (y.1, y.0) };
-        a.store_slice_at(rs);
-        b.store_slice_at(is);
-    }
+            // Tile in small L1-resident blocks of 8 lane-groups so all 8 outputs stay in
+            // registers without exceeding GPR count for 25 simultaneous stream pointers.
+            #[inline(always)]
+            fn store_soa<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
+                y: (F::Vec, F::Vec),
+                rs: &mut [F],
+                is: &mut [F],
+            ) {
+                let (a, b) = if IS_FORWARD { y } else { (y.1, y.0) };
+                a.store_slice_at(rs);
+                b.store_slice_at(is);
+            }
 
-    let r_octs = [r0s, r1s, r2s, r3s, r4s, r5s, r6s, r7s];
-    let i_octs = [i0s, i1s, i2s, i3s, i4s, i5s, i6s, i7s];
-    let [r0, r1, r2, r3, r4, r5, r6, r7] = r_octs;
-    let [i0, i1, i2, i3, i4, i5, i6, i7] = i_octs;
+            let r_octs = [r0s, r1s, r2s, r3s, r4s, r5s, r6s, r7s];
+            let i_octs = [i0s, i1s, i2s, i3s, i4s, i5s, i6s, i7s];
+            let [r0, r1, r2, r3, r4, r5, r6, r7] = r_octs;
+            let [i0, i1, i2, i3, i4, i5, i6, i7] = i_octs;
 
-    let mut off = 0usize;
-    for ((((((((c0, c1), c2), c3), c4), c5), c6), c7), wb) in q0
-        .chunks_exact(pair)
-        .zip(q1.chunks_exact(pair))
-        .zip(q2.chunks_exact(pair))
-        .zip(q3.chunks_exact(pair))
-        .zip(q4.chunks_exact(pair))
-        .zip(q5.chunks_exact(pair))
-        .zip(q6.chunks_exact(pair))
-        .zip(q7.chunks_exact(pair))
-        .zip(w_slice.chunks_exact(w_step))
-    {
-        let y = radix8_twiddle_butterfly::<S, F>(simd, c0, c1, c2, c3, c4, c5, c6, c7, wb);
-        let end = off + lanes;
-        if end <= oct_n_complex {
-            store_soa::<IS_FORWARD, S, F>(y[0], &mut r0[off..end], &mut i0[off..end]);
-            store_soa::<IS_FORWARD, S, F>(y[1], &mut r1[off..end], &mut i1[off..end]);
-            store_soa::<IS_FORWARD, S, F>(y[2], &mut r2[off..end], &mut i2[off..end]);
-            store_soa::<IS_FORWARD, S, F>(y[3], &mut r3[off..end], &mut i3[off..end]);
-            store_soa::<IS_FORWARD, S, F>(y[4], &mut r4[off..end], &mut i4[off..end]);
-            store_soa::<IS_FORWARD, S, F>(y[5], &mut r5[off..end], &mut i5[off..end]);
-            store_soa::<IS_FORWARD, S, F>(y[6], &mut r6[off..end], &mut i6[off..end]);
-            store_soa::<IS_FORWARD, S, F>(y[7], &mut r7[off..end], &mut i7[off..end]);
-        }
-        off = end;
-    }
+            let mut off = 0usize;
+            for ((((((((c0, c1), c2), c3), c4), c5), c6), c7), wb) in q0
+                .chunks_exact(pair)
+                .zip(q1.chunks_exact(pair))
+                .zip(q2.chunks_exact(pair))
+                .zip(q3.chunks_exact(pair))
+                .zip(q4.chunks_exact(pair))
+                .zip(q5.chunks_exact(pair))
+                .zip(q6.chunks_exact(pair))
+                .zip(q7.chunks_exact(pair))
+                .zip(w_slice.chunks_exact(w_step))
+            {
+                let y = radix8_twiddle_butterfly::<S, F>(simd, c0, c1, c2, c3, c4, c5, c6, c7, wb);
+                let end = off + lanes;
+                if end <= oct_n_complex {
+                    store_soa::<IS_FORWARD, S, F>(y[0], &mut r0[off..end], &mut i0[off..end]);
+                    store_soa::<IS_FORWARD, S, F>(y[1], &mut r1[off..end], &mut i1[off..end]);
+                    store_soa::<IS_FORWARD, S, F>(y[2], &mut r2[off..end], &mut i2[off..end]);
+                    store_soa::<IS_FORWARD, S, F>(y[3], &mut r3[off..end], &mut i3[off..end]);
+                    store_soa::<IS_FORWARD, S, F>(y[4], &mut r4[off..end], &mut i4[off..end]);
+                    store_soa::<IS_FORWARD, S, F>(y[5], &mut r5[off..end], &mut i5[off..end]);
+                    store_soa::<IS_FORWARD, S, F>(y[6], &mut r6[off..end], &mut i6[off..end]);
+                    store_soa::<IS_FORWARD, S, F>(y[7], &mut r7[off..end], &mut i7[off..end]);
+                }
+                off = end;
+            }
+        },
+    )
 }
 
 /// Stockham DIT radix-8 final pass for `n >= 64` (AoSoA -> AoS/Interleaved/SoA).
@@ -1214,7 +1282,11 @@ fn radix8_butterfly_store_aosoa<S: Simd, F: FloatSimd<S>>(
 }
 
 /// Stockham DIT radix-8 first pass (AoS/SoA -> AoSoA).
-#[inline]
+#[cfg_attr(target_arch = "aarch64", inline)]
+#[cfg_attr(
+    all(not(target_arch = "aarch64"), not(debug_assertions)),
+    inline(always)
+)]
 pub(crate) fn radix8_first_pass_fused_aosoa<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
     simd: S,
     input: &ComplexIn<'_, F>,
@@ -1365,7 +1437,11 @@ pub(crate) fn radix8_first_pass_fused_aosoa<const IS_FORWARD: bool, S: Simd, F: 
 }
 
 /// Stockham DIT radix-8 first pass (AoSoA -> AoSoA, forward only, for hybrid micro-FFTs).
-#[inline]
+#[cfg_attr(target_arch = "aarch64", inline)]
+#[cfg_attr(
+    all(not(target_arch = "aarch64"), not(debug_assertions)),
+    inline(always)
+)]
 pub(crate) fn radix8_first_pass_aosoa<S: Simd, F: FloatSimd<S>>(
     simd: S,
     in_aosoa: &[F],
@@ -1418,7 +1494,11 @@ pub(crate) fn radix8_first_pass_aosoa<S: Simd, F: FloatSimd<S>>(
 }
 
 /// Cooley-Tukey DIF radix-4 first pass (AoS/SoA -> AoSoA).
-#[inline]
+#[cfg_attr(target_arch = "aarch64", inline)]
+#[cfg_attr(
+    all(not(target_arch = "aarch64"), not(debug_assertions)),
+    inline(always)
+)]
 pub(crate) fn radix4_first_pass_dif_fused_aosoa<
     const IS_FORWARD: bool,
     S: Simd,
@@ -1608,7 +1688,11 @@ pub(crate) fn radix4_first_pass_dif_fused_aosoa<
 }
 
 /// One in-place Cooley-Tukey DIF radix-4 block on AoSoA data.
-#[inline]
+#[cfg_attr(target_arch = "aarch64", inline)]
+#[cfg_attr(
+    all(not(target_arch = "aarch64"), not(debug_assertions)),
+    inline(always)
+)]
 fn radix4_dif_aosoa_block<S: Simd, F: FloatSimd<S>>(
     simd: S,
     workspace: &mut [F],
@@ -1725,7 +1809,7 @@ fn radix16_butterfly_store_aosoa<S: Simd, F: FloatSimd<S>>(
     out_blk: &mut [F],
 ) {
     let lanes = F::LANES;
-    let y = crate::codelets::radix16_butterfly_fwd_symbolic::<S, F>(simd, x);
+    let y = crate::codelets::radix16_butterfly_fwd_symbolic::<S, F, F::Vec>(simd, x);
 
     if lanes == 4 {
         // 4 DFT blocks of 32 scalars (4 AoSoA pairs of 8 scalars each).
@@ -1779,42 +1863,47 @@ pub(crate) fn radix16_first_pass_aosoa<S: Simd, F: FloatSimd<S>>(
     out_aosoa: &mut [F],
     n: usize,
 ) {
-    let lanes = F::LANES;
-    let step = n >> 3; // n/16 complex = n/8 scalars
-    let pair = lanes << 1;
-    let out_step = lanes << 5; // 32 * lanes scalars
+    simd.vectorize(
+        #[inline(always)]
+        || {
+            let lanes = F::LANES;
+            let step = n >> 3; // n/16 complex = n/8 scalars
+            let pair = lanes << 1;
+            let out_step = lanes << 5; // 32 * lanes scalars
 
-    let (s0, rest) = in_aosoa[..n << 1].split_at(step);
-    let (s1, rest) = rest.split_at(step);
-    let (s2, rest) = rest.split_at(step);
-    let (s3, rest) = rest.split_at(step);
-    let (s4, rest) = rest.split_at(step);
-    let (s5, rest) = rest.split_at(step);
-    let (s6, rest) = rest.split_at(step);
-    let (s7, rest) = rest.split_at(step);
-    let (s8, rest) = rest.split_at(step);
-    let (s9, rest) = rest.split_at(step);
-    let (s10, rest) = rest.split_at(step);
-    let (s11, rest) = rest.split_at(step);
-    let (s12, rest) = rest.split_at(step);
-    let (s13, rest) = rest.split_at(step);
-    let (s14, s15) = rest.split_at(step);
-    let srcs = [
-        s0, s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13, s14, s15,
-    ];
+            let (s0, rest) = in_aosoa[..n << 1].split_at(step);
+            let (s1, rest) = rest.split_at(step);
+            let (s2, rest) = rest.split_at(step);
+            let (s3, rest) = rest.split_at(step);
+            let (s4, rest) = rest.split_at(step);
+            let (s5, rest) = rest.split_at(step);
+            let (s6, rest) = rest.split_at(step);
+            let (s7, rest) = rest.split_at(step);
+            let (s8, rest) = rest.split_at(step);
+            let (s9, rest) = rest.split_at(step);
+            let (s10, rest) = rest.split_at(step);
+            let (s11, rest) = rest.split_at(step);
+            let (s12, rest) = rest.split_at(step);
+            let (s13, rest) = rest.split_at(step);
+            let (s14, s15) = rest.split_at(step);
+            let srcs = [
+                s0, s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13, s14, s15,
+            ];
 
-    let mut off = 0usize;
-    for out_blk in out_aosoa[..n << 1].chunks_exact_mut(out_step) {
-        let end = off + pair;
-        if end <= step {
-            let x: [(F::Vec, F::Vec); 16] = core::array::from_fn(|m| {
-                let (rs, is) = srcs[m][off..end].split_at(lanes);
-                (F::Vec::load_slice(simd, rs), F::Vec::load_slice(simd, is))
-            });
-            radix16_butterfly_store_aosoa::<S, F>(simd, x, out_blk);
-        }
-        off = end;
-    }
+            let mut off = 0usize;
+            for out_blk in out_aosoa[..n << 1].chunks_exact_mut(out_step) {
+                let end = off + pair;
+                if end <= step {
+                    let x: [(F::Vec, F::Vec); 16] = core::array::from_fn(|m| {
+                        let (rs, is) = srcs[m][off..end].split_at(lanes);
+                        (F::Vec::load_slice(simd, rs), F::Vec::load_slice(simd, is))
+                    });
+                    radix16_butterfly_store_aosoa::<S, F>(simd, x, out_blk);
+                }
+                off = end;
+            }
+        },
+    )
 }
 
 #[inline(never)]
@@ -1824,40 +1913,45 @@ fn radix16_first_aos<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
     out_aosoa: &mut [F],
     n: usize,
 ) {
-    let lanes = F::LANES;
-    let step = n >> 4; // n/16 complex samples
-    let out_step = lanes << 5;
+    simd.vectorize(
+        #[inline(always)]
+        || {
+            let lanes = F::LANES;
+            let step = n >> 4; // n/16 complex samples
+            let out_step = lanes << 5;
 
-    let (s0, rest) = in_aos[..n].split_at(step);
-    let (s1, rest) = rest.split_at(step);
-    let (s2, rest) = rest.split_at(step);
-    let (s3, rest) = rest.split_at(step);
-    let (s4, rest) = rest.split_at(step);
-    let (s5, rest) = rest.split_at(step);
-    let (s6, rest) = rest.split_at(step);
-    let (s7, rest) = rest.split_at(step);
-    let (s8, rest) = rest.split_at(step);
-    let (s9, rest) = rest.split_at(step);
-    let (s10, rest) = rest.split_at(step);
-    let (s11, rest) = rest.split_at(step);
-    let (s12, rest) = rest.split_at(step);
-    let (s13, rest) = rest.split_at(step);
-    let (s14, s15) = rest.split_at(step);
-    let srcs = [
-        s0, s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13, s14, s15,
-    ];
+            let (s0, rest) = in_aos[..n].split_at(step);
+            let (s1, rest) = rest.split_at(step);
+            let (s2, rest) = rest.split_at(step);
+            let (s3, rest) = rest.split_at(step);
+            let (s4, rest) = rest.split_at(step);
+            let (s5, rest) = rest.split_at(step);
+            let (s6, rest) = rest.split_at(step);
+            let (s7, rest) = rest.split_at(step);
+            let (s8, rest) = rest.split_at(step);
+            let (s9, rest) = rest.split_at(step);
+            let (s10, rest) = rest.split_at(step);
+            let (s11, rest) = rest.split_at(step);
+            let (s12, rest) = rest.split_at(step);
+            let (s13, rest) = rest.split_at(step);
+            let (s14, s15) = rest.split_at(step);
+            let srcs = [
+                s0, s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13, s14, s15,
+            ];
 
-    let mut off = 0usize;
-    for out_blk in out_aosoa[..n << 1].chunks_exact_mut(out_step) {
-        let end = off + lanes;
-        if end <= step {
-            let x: [(F::Vec, F::Vec); 16] = core::array::from_fn(|m| {
-                F::Vec::load_aos_slice::<IS_FORWARD>(simd, &srcs[m][off..end])
-            });
-            radix16_butterfly_store_aosoa::<S, F>(simd, x, out_blk);
-        }
-        off = end;
-    }
+            let mut off = 0usize;
+            for out_blk in out_aosoa[..n << 1].chunks_exact_mut(out_step) {
+                let end = off + lanes;
+                if end <= step {
+                    let x: [(F::Vec, F::Vec); 16] = core::array::from_fn(|m| {
+                        F::Vec::load_aos_slice::<IS_FORWARD>(simd, &srcs[m][off..end])
+                    });
+                    radix16_butterfly_store_aosoa::<S, F>(simd, x, out_blk);
+                }
+                off = end;
+            }
+        },
+    )
 }
 
 #[inline(never)]
@@ -1867,41 +1961,46 @@ fn radix16_first_interleaved<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
     out_aosoa: &mut [F],
     n: usize,
 ) {
-    let lanes = F::LANES;
-    let step = n >> 3;
-    let pair = lanes << 1;
-    let out_step = lanes << 5;
+    simd.vectorize(
+        #[inline(always)]
+        || {
+            let lanes = F::LANES;
+            let step = n >> 3;
+            let pair = lanes << 1;
+            let out_step = lanes << 5;
 
-    let (s0, rest) = in_interleaved[..n << 1].split_at(step);
-    let (s1, rest) = rest.split_at(step);
-    let (s2, rest) = rest.split_at(step);
-    let (s3, rest) = rest.split_at(step);
-    let (s4, rest) = rest.split_at(step);
-    let (s5, rest) = rest.split_at(step);
-    let (s6, rest) = rest.split_at(step);
-    let (s7, rest) = rest.split_at(step);
-    let (s8, rest) = rest.split_at(step);
-    let (s9, rest) = rest.split_at(step);
-    let (s10, rest) = rest.split_at(step);
-    let (s11, rest) = rest.split_at(step);
-    let (s12, rest) = rest.split_at(step);
-    let (s13, rest) = rest.split_at(step);
-    let (s14, s15) = rest.split_at(step);
-    let srcs = [
-        s0, s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13, s14, s15,
-    ];
+            let (s0, rest) = in_interleaved[..n << 1].split_at(step);
+            let (s1, rest) = rest.split_at(step);
+            let (s2, rest) = rest.split_at(step);
+            let (s3, rest) = rest.split_at(step);
+            let (s4, rest) = rest.split_at(step);
+            let (s5, rest) = rest.split_at(step);
+            let (s6, rest) = rest.split_at(step);
+            let (s7, rest) = rest.split_at(step);
+            let (s8, rest) = rest.split_at(step);
+            let (s9, rest) = rest.split_at(step);
+            let (s10, rest) = rest.split_at(step);
+            let (s11, rest) = rest.split_at(step);
+            let (s12, rest) = rest.split_at(step);
+            let (s13, rest) = rest.split_at(step);
+            let (s14, s15) = rest.split_at(step);
+            let srcs = [
+                s0, s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13, s14, s15,
+            ];
 
-    let mut off = 0usize;
-    for out_blk in out_aosoa[..n << 1].chunks_exact_mut(out_step) {
-        let end = off + pair;
-        if end <= step {
-            let x: [(F::Vec, F::Vec); 16] = core::array::from_fn(|m| {
-                F::Vec::load_interleaved_slice::<IS_FORWARD>(simd, &srcs[m][off..end])
-            });
-            radix16_butterfly_store_aosoa::<S, F>(simd, x, out_blk);
-        }
-        off = end;
-    }
+            let mut off = 0usize;
+            for out_blk in out_aosoa[..n << 1].chunks_exact_mut(out_step) {
+                let end = off + pair;
+                if end <= step {
+                    let x: [(F::Vec, F::Vec); 16] = core::array::from_fn(|m| {
+                        F::Vec::load_interleaved_slice::<IS_FORWARD>(simd, &srcs[m][off..end])
+                    });
+                    radix16_butterfly_store_aosoa::<S, F>(simd, x, out_blk);
+                }
+                off = end;
+            }
+        },
+    )
 }
 
 #[inline(never)]
@@ -1912,61 +2011,66 @@ fn radix16_first_soa<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
     out_aosoa: &mut [F],
     n: usize,
 ) {
-    let lanes = F::LANES;
-    let step = n >> 4;
-    let out_step = lanes << 5;
+    simd.vectorize(
+        #[inline(always)]
+        || {
+            let lanes = F::LANES;
+            let step = n >> 4;
+            let out_step = lanes << 5;
 
-    let (r0, rest) = re[..n].split_at(step);
-    let (r1, rest) = rest.split_at(step);
-    let (r2, rest) = rest.split_at(step);
-    let (r3, rest) = rest.split_at(step);
-    let (r4, rest) = rest.split_at(step);
-    let (r5, rest) = rest.split_at(step);
-    let (r6, rest) = rest.split_at(step);
-    let (r7, rest) = rest.split_at(step);
-    let (r8, rest) = rest.split_at(step);
-    let (r9, rest) = rest.split_at(step);
-    let (r10, rest) = rest.split_at(step);
-    let (r11, rest) = rest.split_at(step);
-    let (r12, rest) = rest.split_at(step);
-    let (r13, rest) = rest.split_at(step);
-    let (r14, r15) = rest.split_at(step);
-    let rs = [
-        r0, r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12, r13, r14, r15,
-    ];
+            let (r0, rest) = re[..n].split_at(step);
+            let (r1, rest) = rest.split_at(step);
+            let (r2, rest) = rest.split_at(step);
+            let (r3, rest) = rest.split_at(step);
+            let (r4, rest) = rest.split_at(step);
+            let (r5, rest) = rest.split_at(step);
+            let (r6, rest) = rest.split_at(step);
+            let (r7, rest) = rest.split_at(step);
+            let (r8, rest) = rest.split_at(step);
+            let (r9, rest) = rest.split_at(step);
+            let (r10, rest) = rest.split_at(step);
+            let (r11, rest) = rest.split_at(step);
+            let (r12, rest) = rest.split_at(step);
+            let (r13, rest) = rest.split_at(step);
+            let (r14, r15) = rest.split_at(step);
+            let rs = [
+                r0, r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12, r13, r14, r15,
+            ];
 
-    let (i0, rest) = im[..n].split_at(step);
-    let (i1, rest) = rest.split_at(step);
-    let (i2, rest) = rest.split_at(step);
-    let (i3, rest) = rest.split_at(step);
-    let (i4, rest) = rest.split_at(step);
-    let (i5, rest) = rest.split_at(step);
-    let (i6, rest) = rest.split_at(step);
-    let (i7, rest) = rest.split_at(step);
-    let (i8, rest) = rest.split_at(step);
-    let (i9, rest) = rest.split_at(step);
-    let (i10, rest) = rest.split_at(step);
-    let (i11, rest) = rest.split_at(step);
-    let (i12, rest) = rest.split_at(step);
-    let (i13, rest) = rest.split_at(step);
-    let (i14, i15) = rest.split_at(step);
-    let is = [
-        i0, i1, i2, i3, i4, i5, i6, i7, i8, i9, i10, i11, i12, i13, i14, i15,
-    ];
+            let (i0, rest) = im[..n].split_at(step);
+            let (i1, rest) = rest.split_at(step);
+            let (i2, rest) = rest.split_at(step);
+            let (i3, rest) = rest.split_at(step);
+            let (i4, rest) = rest.split_at(step);
+            let (i5, rest) = rest.split_at(step);
+            let (i6, rest) = rest.split_at(step);
+            let (i7, rest) = rest.split_at(step);
+            let (i8, rest) = rest.split_at(step);
+            let (i9, rest) = rest.split_at(step);
+            let (i10, rest) = rest.split_at(step);
+            let (i11, rest) = rest.split_at(step);
+            let (i12, rest) = rest.split_at(step);
+            let (i13, rest) = rest.split_at(step);
+            let (i14, i15) = rest.split_at(step);
+            let is = [
+                i0, i1, i2, i3, i4, i5, i6, i7, i8, i9, i10, i11, i12, i13, i14, i15,
+            ];
 
-    let mut off = 0usize;
-    for out_blk in out_aosoa[..n << 1].chunks_exact_mut(out_step) {
-        let end = off + lanes;
-        if end <= step {
-            let x: [(F::Vec, F::Vec); 16] = core::array::from_fn(|m| {
-                let rv = F::Vec::load_slice(simd, &rs[m][off..end]);
-                let iv = F::Vec::load_slice(simd, &is[m][off..end]);
-                if IS_FORWARD { (rv, iv) } else { (iv, rv) }
-            });
-            radix16_butterfly_store_aosoa::<S, F>(simd, x, out_blk);
-        }
-        off = end;
-    }
+            let mut off = 0usize;
+            for out_blk in out_aosoa[..n << 1].chunks_exact_mut(out_step) {
+                let end = off + lanes;
+                if end <= step {
+                    let x: [(F::Vec, F::Vec); 16] = core::array::from_fn(|m| {
+                        let rv = F::Vec::load_slice(simd, &rs[m][off..end]);
+                        let iv = F::Vec::load_slice(simd, &is[m][off..end]);
+                        if IS_FORWARD { (rv, iv) } else { (iv, rv) }
+                    });
+                    radix16_butterfly_store_aosoa::<S, F>(simd, x, out_blk);
+                }
+                off = end;
+            }
+        },
+    )
 }
 
 /// Stockham DIT radix-16 first pass (AoS/Interleaved/SoA -> AoSoA, `n >= 64`).

@@ -24,8 +24,9 @@ BRANCH_TARGET_RE = re.compile(r"\b(?:b(?:\.[a-z]+)?|cbn?z|tbn?z|j[a-z]+)\b.*?\b0
 X86_JMP_TARGET_RE = re.compile(r"\b(?:j[a-z]+)\s+(?:0x)?([0-9a-fA-F]+)\b")
 
 HOT_KERNEL_RE = re.compile(
-    r"zldsp_fft::(?:execute::execute_stockham_cfft_fixed"
+    r"(?:zldsp_fft::(?:execute::execute_stockham_cfft_fixed"
     r"|radix::radix[48]_(?:aosoa|width4_aosoa|first_pass_|last_pass_|dif_aosoa_depth_first))"
+    r"|vectorize<zldsp_fft::(?:execute|lib)::.+>)"
 )
 
 PANIC_SYM_RE = re.compile(

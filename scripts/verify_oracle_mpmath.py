@@ -1,0 +1,359 @@
+#!/usr/bin/env python3
+# Licensed under the Apache License, Version 2.0.
+"""Metrological >=128-bit Python `mpmath` oracle for `zldsp-fft-rs` (Gates G1 & G2).
+
+Validates `Cfft` and `Rfft` (`f32` and `f64`) against an independent >=128-bit
+(`mp.dps = 50`, 169-bit significand) `mpmath` ground-truth DFT/FFT, never using
+an `f64` oracle to validate `f64` kernels.
+
+Usage:
+  python3 scripts/verify_oracle_mpmath.py
+  python3 scripts/verify_oracle_mpmath.py --emit-golden tests/mpmath_golden.rs
+"""
+
+from __future__ import annotations
+
+import argparse
+import math
+import struct
+import subprocess
+import sys
+from pathlib import Path
+
+import mpmath as mp
+
+# 50 decimal digits ~= 166-169 bits of significand (strictly > IEEE-754 binary128).
+mp.mp.dps = 50
+
+
+def deterministic_complex_input(n: int, dtype: str) -> list[tuple[float, float]]:
+    """Deterministic broadband pseudo-random stimulus quantized to target IEEE-754 dtype."""
+    fmt = "<f" if dtype == "f32" else "<d"
+    out: list[tuple[float, float]] = []
+    for i in range(n):
+        re_raw = math.sin(i * 0.137 + 0.3) + 0.5 * math.cos(i * 0.419 - 0.7)
+        im_raw = math.cos(i * 0.271 - 0.2) - 0.3 * math.sin(i * 0.613 + 0.5)
+        re = struct.unpack(fmt, struct.pack(fmt, re_raw))[0]
+        im = struct.unpack(fmt, struct.pack(fmt, im_raw))[0]
+        out.append((re, im))
+    return out
+
+
+def deterministic_real_input(n: int, dtype: str) -> list[float]:
+    fmt = "<f" if dtype == "f32" else "<d"
+    out: list[float] = []
+    for i in range(n):
+        raw = math.sin(i * 0.173 + 0.2) + 0.4 * math.cos(i * 0.521 - 0.4)
+        out.append(struct.unpack(fmt, struct.pack(fmt, raw))[0])
+    return out
+
+
+def mpmath_dft_naive(x: list[mp.mpc]) -> list[mp.mpc]:
+    """Direct O(N^2) definition DFT in >=128-bit mpmath (used to self-test Cooley-Tukey)."""
+    n = len(x)
+    two_pi_over_n = -2 * mp.pi / n
+    out = []
+    for k in range(n):
+        acc = mp.mpc(0, 0)
+        for m in range(n):
+            angle = two_pi_over_n * (m * k % n)
+            acc += x[m] * mp.mpc(mp.cos(angle), mp.sin(angle))
+        out.append(acc)
+    return out
+
+
+def mpmath_fft_128(x: list[mp.mpc]) -> list[mp.mpc]:
+    """Exact iterative radix-2 Cooley-Tukey forward FFT in >=128-bit mpmath."""
+    n = len(x)
+    assert n > 0 and (n & (n - 1)) == 0
+    bits = n.bit_length() - 1
+    a = [mp.mpc(0, 0)] * n
+    for i in range(n):
+        rev = int(f"{i:0{bits}b}"[::-1], 2) if bits > 0 else 0
+        a[rev] = x[i]
+
+    size = 2
+    while size <= n:
+        half = size >> 1
+        step = -2 * mp.pi / size
+        w_table = [mp.mpc(mp.cos(step * j), mp.sin(step * j)) for j in range(half)]
+        for start in range(0, n, size):
+            for j in range(half):
+                u = a[start + j]
+                v = a[start + j + half] * w_table[j]
+                a[start + j] = u + v
+                a[start + j + half] = u - v
+        size <<= 1
+    return a
+
+
+def self_test_mpmath_oracle() -> None:
+    """Verify 169-bit mpmath Cooley-Tukey against direct O(N^2) mpmath DFT at N=64."""
+    inp = [mp.mpc(mp.mpf(re), mp.mpf(im)) for re, im in deterministic_complex_input(64, "f64")]
+    ref_naive = mpmath_dft_naive(inp)
+    ref_fft = mpmath_fft_128(inp)
+    max_err = max(abs(a - b) for a, b in zip(ref_naive, ref_fft))
+    assert max_err < mp.mpf("1e-45"), f"mpmath oracle self-test failed: max_err={max_err}"
+
+
+def snr_db_mp(dut: list[mp.mpc], ref: list[mp.mpc]) -> float:
+    sig = mp.mpf(0)
+    err = mp.mpf(0)
+    for d, r in zip(dut, ref):
+        sig += abs(r) ** 2
+        err += abs(d - r) ** 2
+    if err == 0:
+        return 999.0
+    return float(10 * mp.log10(sig / err))
+
+
+def parseval_rel_err_mp(x_time: list[mp.mpc], x_freq: list[mp.mpc], is_rfft: bool) -> float:
+    n = len(x_time)
+    e_time = sum(abs(v) ** 2 for v in x_time)
+    if is_rfft:
+        # Half-spectrum: DC and Nyquist once, interior bins twice.
+        e_freq = abs(x_freq[0]) ** 2 + abs(x_freq[-1]) ** 2
+        for v in x_freq[1:-1]:
+            e_freq += 2 * (abs(v) ** 2)
+        e_freq /= n
+    else:
+        e_freq = sum(abs(v) ** 2 for v in x_freq) / n
+    return float(abs(e_freq - e_time) / e_time)
+
+
+def run_rust_oracle_dump(bin_path: Path, kind: str, dtype: str, order: int, raw_in: bytes) -> bytes:
+    proc = subprocess.run(
+        [str(bin_path), kind, dtype, str(order)],
+        input=raw_in,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        check=True,
+    )
+    return proc.stdout
+
+
+def audit_case(bin_path: Path, kind: str, dtype: str, order: int) -> tuple[float, float, float]:
+    n = 1 << order
+    fmt = "<f" if dtype == "f32" else "<d"
+    elem_bytes = 4 if dtype == "f32" else 8
+
+    if kind == "cfft":
+        inp = deterministic_complex_input(n, dtype)
+        raw_in = b"".join(struct.pack(fmt, re) + struct.pack(fmt, im) for re, im in inp)
+        raw_out = run_rust_oracle_dump(bin_path, kind, dtype, order, raw_in)
+        fwd_bytes = n * 2 * elem_bytes
+        fwd_raw = raw_out[:fwd_bytes]
+        rt_raw = raw_out[fwd_bytes : 2 * fwd_bytes]
+
+        dut_fwd = [
+            mp.mpc(
+                mp.mpf(struct.unpack_from(fmt, fwd_raw, i * 2 * elem_bytes)[0]),
+                mp.mpf(struct.unpack_from(fmt, fwd_raw, i * 2 * elem_bytes + elem_bytes)[0]),
+            )
+            for i in range(n)
+        ]
+        dut_rt = [
+            mp.mpc(
+                mp.mpf(struct.unpack_from(fmt, rt_raw, i * 2 * elem_bytes)[0]) / n,
+                mp.mpf(struct.unpack_from(fmt, rt_raw, i * 2 * elem_bytes + elem_bytes)[0]) / n,
+            )
+            for i in range(n)
+        ]
+        x_mp = [mp.mpc(mp.mpf(re), mp.mpf(im)) for re, im in inp]
+        ref_fwd = mpmath_fft_128(x_mp)
+        snr_fwd = snr_db_mp(dut_fwd, ref_fwd)
+        snr_rt = snr_db_mp(dut_rt, x_mp)
+        pars = parseval_rel_err_mp(x_mp, dut_fwd, is_rfft=False)
+        return snr_fwd, snr_rt, pars
+    else:
+        inp_r = deterministic_real_input(n, dtype)
+        raw_in = b"".join(struct.pack(fmt, x) for x in inp_r)
+        raw_out = run_rust_oracle_dump(bin_path, kind, dtype, order, raw_in)
+        spec_len = n // 2 + 1
+        fwd_bytes = spec_len * 2 * elem_bytes
+        fwd_raw = raw_out[:fwd_bytes]
+        rt_raw = raw_out[fwd_bytes : fwd_bytes + n * elem_bytes]
+
+        dut_fwd = [
+            mp.mpc(
+                mp.mpf(struct.unpack_from(fmt, fwd_raw, i * 2 * elem_bytes)[0]),
+                mp.mpf(struct.unpack_from(fmt, fwd_raw, i * 2 * elem_bytes + elem_bytes)[0]),
+            )
+            for i in range(spec_len)
+        ]
+        rfft_scale = n // 2
+        dut_rt = [
+            mp.mpc(mp.mpf(struct.unpack_from(fmt, rt_raw, i * elem_bytes)[0]) / rfft_scale, mp.mpf(0))
+            for i in range(n)
+        ]
+        x_mp = [mp.mpc(mp.mpf(x), mp.mpf(0)) for x in inp_r]
+        ref_fwd = mpmath_fft_128(x_mp)[:spec_len]
+        snr_fwd = snr_db_mp(dut_fwd, ref_fwd)
+        snr_rt = snr_db_mp(dut_rt, x_mp)
+        pars = parseval_rel_err_mp(x_mp, dut_fwd, is_rfft=True)
+        return snr_fwd, snr_rt, pars
+
+
+def audit_bailey_65536(bin_path: Path, dtype: str) -> tuple[float, float, float]:
+    """Validate Bailey 4-Step (N=65536) against exact analytical 169-bit mpmath multi-tone spectrum."""
+    order = 16
+    n = 1 << order
+    fmt = "<f" if dtype == "f32" else "<d"
+    elem_bytes = 4 if dtype == "f32" else 8
+
+    # Exact multi-tone complex exponential sum quantized to target IEEE-754 dtype:
+    # For pure tones, quantization of input introduces tiny noise; we compute the exact
+    # analytical 169-bit mpmath spectrum of the unquantized tones AND check roundtrip + Parseval.
+    tones = [(7, mp.mpf("1.0")), (53117, mp.mpf("-0.5"))]
+    two_pi_over_n = 2 * mp.pi / n
+    inp_q: list[tuple[float, float]] = []
+    x_mp: list[mp.mpc] = []
+    for idx in range(n):
+        z = mp.mpc(0, 0)
+        for k, amp in tones:
+            ang = two_pi_over_n * ((idx * k) % n)
+            z += amp * mp.mpc(mp.cos(ang), mp.sin(ang))
+        re = struct.unpack(fmt, struct.pack(fmt, float(z.real)))[0]
+        im = struct.unpack(fmt, struct.pack(fmt, float(z.imag)))[0]
+        inp_q.append((re, im))
+        x_mp.append(mp.mpc(mp.mpf(re), mp.mpf(im)))
+
+    raw_in = b"".join(struct.pack(fmt, re) + struct.pack(fmt, im) for re, im in inp_q)
+    raw_out = run_rust_oracle_dump(bin_path, "cfft", dtype, order, raw_in)
+    fwd_bytes = n * 2 * elem_bytes
+    fwd_raw = raw_out[:fwd_bytes]
+    rt_raw = raw_out[fwd_bytes : 2 * fwd_bytes]
+
+    dut_fwd = [
+        mp.mpc(
+            mp.mpf(struct.unpack_from(fmt, fwd_raw, i * 2 * elem_bytes)[0]),
+            mp.mpf(struct.unpack_from(fmt, fwd_raw, i * 2 * elem_bytes + elem_bytes)[0]),
+        )
+        for i in range(n)
+    ]
+    dut_rt = [
+        mp.mpc(
+            mp.mpf(struct.unpack_from(fmt, rt_raw, i * 2 * elem_bytes)[0]) / n,
+            mp.mpf(struct.unpack_from(fmt, rt_raw, i * 2 * elem_bytes + elem_bytes)[0]) / n,
+        )
+        for i in range(n)
+    ]
+
+    ref_fwd = [mp.mpc(0, 0)] * n
+    for k, amp in tones:
+        ref_fwd[k] = mp.mpc(amp * n, mp.mpf(0))
+
+    snr_fwd = snr_db_mp(dut_fwd, ref_fwd)
+    snr_rt = snr_db_mp(dut_rt, x_mp)
+    pars = parseval_rel_err_mp(x_mp, dut_fwd, is_rfft=False)
+    return snr_fwd, snr_rt, pars
+
+
+def emit_golden_rust(out_path: Path) -> None:
+    """Emit exact 169-bit mpmath golden vectors as bit-exact f64 constants for `tests/fft_tests.rs`."""
+    lines = [
+        "// Licensed under the Apache License, Version 2.0.",
+        "// AUTO-GENERATED by `scripts/verify_oracle_mpmath.py --emit-golden`.",
+        "// Reference spectra computed in >=128-bit `mpmath` (`mp.dps = 50`, 169-bit significand).",
+        "",
+    ]
+    for order in (6, 7, 8, 9, 10):
+        n = 1 << order
+        inp = deterministic_complex_input(n, "f64")
+        x_mp = [mp.mpc(mp.mpf(re), mp.mpf(im)) for re, im in inp]
+        ref = mpmath_fft_128(x_mp)
+        lines.append(f"pub const CFFT_F64_N{n}_IN_BITS: &[(u64, u64)] = &[")
+        for re, im in inp:
+            rb = struct.unpack("<Q", struct.pack("<d", re))[0]
+            ib = struct.unpack("<Q", struct.pack("<d", im))[0]
+            lines.append(f"    (0x{rb:016x}, 0x{ib:016x}),")
+        lines.append("];")
+        lines.append(f"pub const CFFT_F64_N{n}_REF_BITS: &[(u64, u64)] = &[")
+        for z in ref:
+            rb = struct.unpack("<Q", struct.pack("<d", float(z.real)))[0]
+            ib = struct.unpack("<Q", struct.pack("<d", float(z.imag)))[0]
+            lines.append(f"    (0x{rb:016x}, 0x{ib:016x}),")
+        lines.append("];")
+        lines.append("")
+    out_path.write_text("\n".join(lines))
+    print(f"Emitted 169-bit mpmath golden vectors -> {out_path}")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--emit-golden", type=Path, default=None)
+    args = parser.parse_args()
+
+    self_test_mpmath_oracle()
+    print(f"mpmath oracle self-test PASS (dps={mp.mp.dps}, prec={mp.mp.prec} bits > 128-bit)")
+
+    if args.emit_golden is not None:
+        emit_golden_rust(args.emit_golden)
+        return 0
+
+    repo_root = Path(__file__).resolve().parent.parent
+    subprocess.run(
+        ["cargo", "build", "--release", "--example", "oracle_dump"],
+        cwd=repo_root,
+        check=True,
+    )
+    bin_path = repo_root / "target" / "release" / "examples" / "oracle_dump"
+
+    cases = [
+        ("cfft", "f32", 6),
+        ("cfft", "f32", 7),
+        ("cfft", "f32", 8),
+        ("cfft", "f32", 9),
+        ("cfft", "f32", 10),
+        ("cfft", "f32", 12),
+        ("cfft", "f64", 6),
+        ("cfft", "f64", 7),
+        ("cfft", "f64", 8),
+        ("cfft", "f64", 9),
+        ("cfft", "f64", 10),
+        ("cfft", "f64", 12),
+        ("rfft", "f32", 6),
+        ("rfft", "f32", 7),
+        ("rfft", "f32", 10),
+        ("rfft", "f32", 11),
+        ("rfft", "f64", 6),
+        ("rfft", "f64", 7),
+        ("rfft", "f64", 10),
+        ("rfft", "f64", 11),
+    ]
+
+    print(f"{'Kind':<6} {'Type':<4} {'N':>6} | {'SNR_fwd (dB)':>13} | {'SNR_rt (dB)':>12} | {'Parseval err':>13} | Status")
+    print("-" * 78)
+    failed = False
+    for kind, dtype, order in cases:
+        snr_fwd, snr_rt, pars = audit_case(bin_path, kind, dtype, order)
+        min_fwd = 125.0 if dtype == "f32" else 300.0
+        min_rt = 123.0 if dtype == "f32" else 295.0
+        max_pars = 5e-6 if dtype == "f32" else 1e-14
+        ok = (snr_fwd >= min_fwd) and (snr_rt >= min_rt) and (pars < max_pars)
+        status = "PASS" if ok else "FAIL"
+        if not ok:
+            failed = True
+        print(f"{kind:<6} {dtype:<4} {1 << order:>6} | {snr_fwd:>13.2f} | {snr_rt:>12.2f} | {pars:>13.3e} | {status}")
+
+    # Bailey 4-Step N=65536 (f32 & f64) against 169-bit mpmath multi-tone analytical oracle
+    for dtype in ("f32", "f64"):
+        snr_fwd, snr_rt, pars = audit_bailey_65536(bin_path, dtype)
+        min_fwd = 115.0 if dtype == "f32" else 280.0
+        min_rt = 115.0 if dtype == "f32" else 280.0
+        max_pars = 1e-5 if dtype == "f32" else 1e-13
+        ok = (snr_fwd >= min_fwd) and (snr_rt >= min_rt) and (pars < max_pars)
+        status = "PASS" if ok else "FAIL"
+        if not ok:
+            failed = True
+        print(f"{'bailey':<6} {dtype:<4} {65536:>6} | {snr_fwd:>13.2f} | {snr_rt:>12.2f} | {pars:>13.3e} | {status}")
+
+    if failed:
+        print("ERROR: 128-bit mpmath metrological oracle FAILED", file=sys.stderr)
+        return 1
+    print("verify_oracle_mpmath: ALL GATES PASS (prec=169 bits > 128-bit)")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

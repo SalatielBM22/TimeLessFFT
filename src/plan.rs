@@ -3,7 +3,10 @@
 
 use alloc::vec;
 use alloc::vec::Vec;
+use fearless_simd::Level;
 
+use crate::bailey::BaileyState;
+use crate::simd_ops::level_uses_256;
 use crate::twiddle::{generate_dense_radix4_w, generate_dense_radix8_w, generate_order_4_5_w};
 use crate::types::Float;
 
@@ -78,10 +81,10 @@ pub(crate) struct CfftState<F: Float> {
     pub num_micro_ffts: usize,
     pub transpose_tile_stride: usize,
     pub radix4_digit_reversal: Vec<usize>,
+    pub bailey: Option<BaileyState<F>>,
 }
 
-fn generate_stockham_w<F: Float>(stages: &[StageType]) -> (Vec<F>, Vec<usize>) {
-    let lanes = F::LANES;
+fn generate_stockham_w<F: Float>(stages: &[StageType], lanes: usize) -> (Vec<F>, Vec<usize>) {
     let width4_size = 4usize.max(lanes);
     let mut w_strides = vec![0usize; stages.len()];
 
@@ -144,7 +147,10 @@ fn generate_stockham_w<F: Float>(stages: &[StageType]) -> (Vec<F>, Vec<usize>) {
     (w, w_strides)
 }
 
-fn init_stockham_cfft_state<F: Float>(order: usize) -> (Vec<StageType>, Vec<F>, Vec<usize>, usize) {
+fn init_stockham_cfft_state<F: Float>(
+    order: usize,
+    lanes: usize,
+) -> (Vec<StageType>, Vec<F>, Vec<usize>, usize) {
     if order < 4 {
         (Vec::new(), Vec::new(), Vec::new(), 0)
     } else if order < 6 {
@@ -153,7 +159,7 @@ fn init_stockham_cfft_state<F: Float>(order: usize) -> (Vec<StageType>, Vec<F>, 
     } else {
         // Optimal {R16, R8, R4} pass-minimizing Stockham schedule:
         // For f32 with order % 3 == 1 (7, 10, 13, ...), R16First + R8* eliminates two R4 passes.
-        // For f64 (lanes == 2), R8First avoids 16-stream interleave pressure and stays faster.
+        // For f64 (128-bit lanes == 2), R8First avoids 16-stream interleave pressure and stays faster.
         let mut stages = Vec::new();
         let mut rem = if F::IS_F32 && order >= 7 && (order % 3) == 1 {
             stages.push(StageType::Radix16FirstPass);
@@ -184,7 +190,7 @@ fn init_stockham_cfft_state<F: Float>(order: usize) -> (Vec<StageType>, Vec<F>, 
             }
         }
 
-        let (w, w_strides) = generate_stockham_w::<F>(&stages);
+        let (w, w_strides) = generate_stockham_w::<F>(&stages, lanes);
         let stride = get_cfft_stride::<F>(1usize << order);
         (stages, w, w_strides, stride)
     }
@@ -235,13 +241,18 @@ fn init_radix4_digit_reversal(num_micro_ffts: usize, num_macro_stages: usize) ->
 }
 
 impl<F: Float> CfftState<F> {
-    pub(crate) fn new(cfft_order: usize) -> Self {
+    pub(crate) fn new(cfft_order: usize, level: Level) -> Self {
         let cfft_size = 1usize << cfft_order;
         let (max_l1_order, hybrid_switch_order) = get_hybrid_order_thresholds::<F>();
+        let simd_lanes = if level_uses_256(level) {
+            F::LANES * 2
+        } else {
+            F::LANES
+        };
 
         if cfft_order < hybrid_switch_order {
             let (micro_stages, micro_w, micro_w_strides, micro_stride) =
-                init_stockham_cfft_state::<F>(cfft_order);
+                init_stockham_cfft_state::<F>(cfft_order, simd_lanes);
             let workspace = if micro_stride > 0 {
                 vec![F::ZERO; 4 * micro_stride]
             } else {
@@ -263,8 +274,11 @@ impl<F: Float> CfftState<F> {
                 num_micro_ffts: 0,
                 transpose_tile_stride: 0,
                 radix4_digit_reversal: Vec::new(),
+                bailey: None,
             }
-        } else {
+        } else if cfft_order < 16 {
+            // Hybrid Cooley-Tukey DIF + L1-resident micro-FFTs + 64-row tiled SIMD transpose:
+            // Empirically 1.14x–1.39x faster than 4-step Bailey at N = 8192..32768 on 4-way L1D.
             let micro_order = if !(cfft_order - max_l1_order).is_multiple_of(2) {
                 max_l1_order - 1
             } else {
@@ -273,7 +287,7 @@ impl<F: Float> CfftState<F> {
             let num_macro_stages = (cfft_order - micro_order) / 2;
 
             let (micro_stages, micro_w, micro_w_strides, micro_stride) =
-                init_stockham_cfft_state::<F>(micro_order);
+                init_stockham_cfft_state::<F>(micro_order, F::LANES);
             let (macro_w, macro_stages, macro_stride) =
                 init_cooley_tukey_cfft_state::<F>(cfft_order, num_macro_stages);
 
@@ -305,6 +319,28 @@ impl<F: Float> CfftState<F> {
                 num_micro_ffts,
                 transpose_tile_stride,
                 radix4_digit_reversal,
+                bailey: None,
+            }
+        } else {
+            // Out-of-L2 regime (N >= 65536): Bailey's 4-step batched AoSoA FFT (2 full passes).
+            let bailey = BaileyState::new(cfft_order, simd_lanes);
+            Self {
+                cfft_size,
+                cfft_order,
+                workspace: Vec::new(),
+                micro_order: 0,
+                micro_stages: Vec::new(),
+                micro_w: Vec::new(),
+                micro_w_strides: Vec::new(),
+                micro_stride: 0,
+                num_macro_stages: 1,
+                macro_w: Vec::new(),
+                macro_stages: Vec::new(),
+                macro_stride: 0,
+                num_micro_ffts: 0,
+                transpose_tile_stride: 0,
+                radix4_digit_reversal: Vec::new(),
+                bailey: Some(bailey),
             }
         }
     }

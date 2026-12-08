@@ -255,7 +255,8 @@ fn emit_all_codelets() -> String {
     )
     .unwrap();
     writeln!(s, "use fearless_simd::Simd;").unwrap();
-    writeln!(s, "use crate::simd_ops::{{FloatSimd, SimdVec}};\n").unwrap();
+    writeln!(s, "use crate::simd_ops::SimdVec;").unwrap();
+    writeln!(s, "use crate::types::Float;\n").unwrap();
 
     writeln!(
         s,
@@ -266,13 +267,13 @@ fn emit_all_codelets() -> String {
     writeln!(s, "#[inline(always)]").unwrap();
     writeln!(
         s,
-        "pub(crate) fn radix8_butterfly_fwd_symbolic<S: Simd, F: FloatSimd<S>>("
+        "pub(crate) fn radix8_butterfly_fwd_symbolic<S: Simd, F: Float, V: SimdVec<S, F>>("
     )
     .unwrap();
     writeln!(s, "    simd: S,").unwrap();
-    writeln!(s, "    x: [(F::Vec, F::Vec); 8],").unwrap();
-    writeln!(s, ") -> [(F::Vec, F::Vec); 8] {{").unwrap();
-    writeln!(s, "    let sqrt1_2 = F::Vec::splat(simd, F::INV_SQRT2);").unwrap();
+    writeln!(s, "    x: [(V, V); 8],").unwrap();
+    writeln!(s, ") -> [(V, V); 8] {{").unwrap();
+    writeln!(s, "    let sqrt1_2 = V::splat(simd, F::INV_SQRT2);").unwrap();
     emit_ops(&mut s, &b8.ops);
     writeln!(s, "    [").unwrap();
     for &o in &outs8 {
@@ -290,21 +291,21 @@ fn emit_all_codelets() -> String {
     writeln!(s, "#[inline(always)]").unwrap();
     writeln!(
         s,
-        "pub(crate) fn radix16_butterfly_fwd_symbolic<S: Simd, F: FloatSimd<S>>("
+        "pub(crate) fn radix16_butterfly_fwd_symbolic<S: Simd, F: Float, V: SimdVec<S, F>>("
     )
     .unwrap();
     writeln!(s, "    simd: S,").unwrap();
-    writeln!(s, "    x: [(F::Vec, F::Vec); 16],").unwrap();
-    writeln!(s, ") -> [(F::Vec, F::Vec); 16] {{").unwrap();
-    writeln!(s, "    let sqrt1_2 = F::Vec::splat(simd, F::INV_SQRT2);").unwrap();
+    writeln!(s, "    x: [(V, V); 16],").unwrap();
+    writeln!(s, ") -> [(V, V); 16] {{").unwrap();
+    writeln!(s, "    let sqrt1_2 = V::splat(simd, F::INV_SQRT2);").unwrap();
     writeln!(
         s,
-        "    let c8 = F::Vec::splat(simd, F::from_f64(0.923_879_532_511_286_7));"
+        "    let c8 = V::splat(simd, F::from_f64(0.923_879_532_511_286_7));"
     )
     .unwrap();
     writeln!(
         s,
-        "    let s8 = F::Vec::splat(simd, F::from_f64(0.382_683_432_365_089_8));"
+        "    let s8 = V::splat(simd, F::from_f64(0.382_683_432_365_089_8));"
     )
     .unwrap();
     emit_ops(&mut s, &b16.ops);
