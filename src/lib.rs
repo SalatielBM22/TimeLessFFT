@@ -19,30 +19,21 @@ use alloc::vec::Vec;
 pub use fearless_simd::Level;
 use fearless_simd::{Simd, dispatch};
 
-mod bailey;
-pub(crate) mod codelets {
-    include!(concat!(env!("OUT_DIR"), "/codelets.rs"));
-}
-mod execute;
-mod kernel;
+mod kernels;
 mod plan;
-mod radix;
-mod radix256;
-mod simd_ops;
-mod twiddle;
-mod twiddle_constants;
+mod simd;
 mod types;
 
 pub use types::{Complex, Float};
 
-use execute::{
+use kernels::execute::{
     SpectrumIn, execute_cfft, execute_rfft_backward_pre, execute_rfft_convolve,
     execute_rfft_forward_post, execute_rfft_forward_post_inplace,
     execute_rfft_forward_sqr_mag_post,
 };
+use plan::twiddle::generate_rfft_pre_post_w;
 use plan::{CfftState, get_cache_color_padding};
-use simd_ops::FloatSimd;
-use twiddle::generate_rfft_pre_post_w;
+use simd::FloatSimd;
 use types::{ComplexIn, ComplexOut};
 
 /// Detect the best available SIMD [`Level`] (`std` runtime detection, or compile-time baseline in `no_std`).

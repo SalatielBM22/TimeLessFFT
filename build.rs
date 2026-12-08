@@ -255,7 +255,7 @@ fn emit_all_codelets() -> String {
     )
     .unwrap();
     writeln!(s, "use fearless_simd::Simd;").unwrap();
-    writeln!(s, "use crate::simd_ops::SimdVec;").unwrap();
+    writeln!(s, "use crate::simd::SimdVec;").unwrap();
     writeln!(s, "use crate::types::Float;\n").unwrap();
 
     writeln!(

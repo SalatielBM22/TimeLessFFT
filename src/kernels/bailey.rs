@@ -25,8 +25,8 @@ use alloc::vec;
 use alloc::vec::Vec;
 use fearless_simd::Simd;
 
-use crate::simd_ops::SimdVec;
-use crate::twiddle::{SplitTable, octant_root_pub};
+use crate::plan::twiddle::{SplitTable, octant_root_pub};
+use crate::simd::SimdVec;
 use crate::types::{ComplexIn, ComplexOut, Float};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -239,7 +239,7 @@ fn vert_r8_first<S: Simd, F: Float, V: SimdVec<S, F>>(
             let (rs, is) = c.split_at(lanes);
             (V::load_slice(simd, rs), V::load_slice(simd, is))
         };
-        let y = crate::codelets::radix8_butterfly_fwd_symbolic::<S, F, V>(
+        let y = crate::kernels::codelets::radix8_butterfly_fwd_symbolic::<S, F, V>(
             simd,
             [
                 load(c0),
@@ -301,7 +301,7 @@ fn vert_r16_first<S: Simd, F: Float, V: SimdVec<S, F>>(
                 let (rs, is) = srcs[idx][off..end].split_at(lanes);
                 (V::load_slice(simd, rs), V::load_slice(simd, is))
             });
-            let y = crate::codelets::radix16_butterfly_fwd_symbolic::<S, F, V>(simd, x);
+            let y = crate::kernels::codelets::radix16_butterfly_fwd_symbolic::<S, F, V>(simd, x);
             for (yi, dst) in y.into_iter().zip(ob.chunks_exact_mut(pair)) {
                 let (dr, di) = dst.split_at_mut(lanes);
                 yi.0.store_slice_at(dr);
@@ -383,7 +383,7 @@ fn vert_r8_stage<S: Simd, F: Float, V: SimdVec<S, F>>(
                     cmul(b6, wb[10], wb[11]),
                     cmul(b7, wb[12], wb[13]),
                 ];
-                let y = crate::codelets::radix8_butterfly_fwd_symbolic::<S, F, V>(simd, x);
+                let y = crate::kernels::codelets::radix8_butterfly_fwd_symbolic::<S, F, V>(simd, x);
                 let store = |yi: (V, V), o: &mut [F]| {
                     let (dr, di) = o[off..end].split_at_mut(lanes);
                     yi.0.store_slice_at(dr);

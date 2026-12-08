@@ -8,7 +8,7 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-CSV_PATH = os.path.join(HERE, "cortex_a78_phase3_r16.csv")
+CSV_PATH = os.path.join(HERE, "cortex_a78_phase4_final.csv")
 
 with open(CSV_PATH, newline="") as f:
     rows = list(csv.DictReader(f))

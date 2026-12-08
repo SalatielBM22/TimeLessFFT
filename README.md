@@ -32,14 +32,19 @@ Paired 11-round median measurements pinned to a Cortex-A78 core (`taskset 80`) c
 
 ![Relative Speedup on ARM64 Cortex-A78](docs/benchmarks/cortex_a78_speedup.png)
 
-| Domain / Dtype | Peak Throughput | vs C++ `zldsp_fft` (Highway) | vs `realfft 3.5.1` (`rustfft` NEON) | vs `microfft 0.6.0` (`N <= 4096`) |
+| Domain / Dtype | Peak Throughput (Cortex-A78) | vs C++ `zldsp_fft` (Highway) | vs `realfft 3.5.1` (`rustfft` NEON) | vs `microfft 0.6.0` (`N <= 4096`) |
 |---|---:|---:|---:|---:|
-| **CFFT `f64`** | **11.17 GFLOPS** (`N=512`) | **1.08× faster** (`0.97×..1.56×`) | — | — |
-| **RFFT `f64`** | **9.52 GFLOPS** (`N=1024`) | **1.02× faster** (`0.94×..1.29×`) | **1.53× faster** (`1.24×..1.67×`) | — |
-| **RFFT `f32`** | **17.61 GFLOPS** (`N=8192`) | **0.96×** (`1.01×` at `N=16384`) | **1.75× faster** (`1.33×..1.92×`) | **2.96× faster** (`2.44×..3.59×`) |
-| **CFFT `f32`** | **19.68 GFLOPS** (`N=1024`) | **1.15×** (`N=128`), **1.04×** (`N=8192`) | — | **3.10× faster** (`2.64×..3.29×`) |
+| **CFFT `f64`** | **11.17 GFLOPS** (`N=512`) | **1.10× faster** (`0.94×..1.63×`) | — | — |
+| **RFFT `f64`** | **9.52 GFLOPS** (`N=1024`) | **0.99×–1.02×** (`1.13×` at `N=64`) | **1.53× faster** (`1.24×..1.67×`) | — |
+| **RFFT `f32`** | **17.61 GFLOPS** (`N=8192`) | **0.97×** (`1.26×` at `N=64`, `1.02×` at `N=32768`) | **1.75× faster** (`1.33×..1.92×`) | **2.96× faster** (`2.44×..3.59×`) |
+| **CFFT `f32`** | **19.84 GFLOPS** (`N=1024`) | **0.97×** (`1.19×` at `N=128`, `1.06×` at `N=8192`, `1.05×` at `N=16384`) | — | **3.10× faster** (`2.64×..3.29×`) |
 
-Full raw CSVs, tables, and plotting script are available in [`docs/benchmarks/`](docs/benchmarks/README.md).
+**Multi-ISA CI Peak Throughput ([`bench.yml`](.github/workflows/bench.yml)):**
+- **AMD EPYC 9V45 (`x86_64`, 256-bit `radix256`)**: `RFFT f32` **70.20 GFLOPS** (`N=8192`, `3.79 µs`), `CFFT f32` **69.41 GFLOPS** (`N=4096`, `3.54 µs`), `CFFT f64` **40.67 GFLOPS** (`N=4096`, `6.04 µs`).
+- **Intel Xeon 6975P-C (`x86_64` baseline + runtime dispatch)**: `CFFT f32` **44.94 GFLOPS** (`N=1024`, `1.14 µs`), `RFFT f32` **42.78 GFLOPS** (`N=2048`, `1.32 µs`).
+- **ARM64 Neoverse-N2 (`aarch64-neon-128bit`)**: `CFFT f32` **27.12 GFLOPS** (`N=1024`, `1.89 µs`), `CFFT f64` **15.35 GFLOPS** (`N=4096`, `16.02 µs`).
+
+Full raw CSVs (`phase2_r8`, `phase3_r16`, `phase4_final`), tables, and plotting script are available in [`docs/benchmarks/`](docs/benchmarks/README.md).
 
 ## Quick Start
 
@@ -59,17 +64,20 @@ let mut spectrum = vec![Complex::default(); rfft.spectrum_size()];
 rfft.forward_aos(&real_in, &mut spectrum);
 ```
 
-## Assembly & Safety Verification
+## Assembly, Metrology & Safety Verification
 
-Every push and pull request runs a multi-ISA disassembly audit (`scripts/check_asm.py`) across `aarch64-neon`, `x86_64-sse42`, and `x86_64-avx2-fma` verifying:
-- **Zero panic calls** inside hot backward-branching loops
-- **Zero heap allocations** inside execution kernels
-- **Zero NEON `fneg`** instructions in hot vector paths (`aarch64`)
-- **Bounded stack frames** (`<= 1024 B` on `aarch64`, measured `416 B`; `<= 2048 B` on `x86_64`)
+Every push and pull request runs:
+- **169-bit (`> 128-bit`) Python `mpmath` Metrological Oracle (`scripts/verify_oracle_mpmath.py`)**: Validates `Cfft` and `Rfft` (`f32` & `f64`, including Bailey `N = 65536`) over raw IEEE 754 binary I/O (`CFFT f64`: `312.5–316.6 dB`, `CFFT f32`: `138.6–141.1 dB`, `Bailey f64`: `314.8 dB`).
+- **Multi-ISA Disassembly Audit (`scripts/check_asm.py`)** across `aarch64-neon`, `x86_64-sse42`, and `x86_64-avx2-fma`:
+  - **Zero panic calls** inside hot backward-branching loops
+  - **Zero heap allocations** inside execution kernels
+  - **Zero NEON `fneg`** instructions in hot vector paths (`aarch64`)
+  - **Bounded stack frames** (`<= 1024 B` on `aarch64`, measured `416 B`; `<= 2048 B` on `x86_64`)
 
 ```bash
 cargo test --release --all-features
 cargo run --release --example bench
+python3 scripts/verify_oracle_mpmath.py
 python3 scripts/check_asm.py --self-test
 ```
 
