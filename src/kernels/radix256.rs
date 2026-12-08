@@ -15,7 +15,7 @@
 use fearless_simd::Simd;
 
 use crate::plan::{CfftState, StageType};
-use crate::simd_ops::SimdVec;
+use crate::simd::SimdVec;
 use crate::types::{ComplexIn, ComplexOut, Float};
 
 #[inline(always)]
@@ -73,7 +73,7 @@ fn radix8_first_256<const IS_FORWARD: bool, S: Simd, F: Float, V: SimdVec<S, F>>
     for out_blk in out_aosoa[..n << 1].chunks_exact_mut(out_step) {
         let x: [(V, V); 8] =
             core::array::from_fn(|m| V::load_complex::<IS_FORWARD>(simd, input, m * oct + idx));
-        let y = crate::codelets::radix8_butterfly_fwd_symbolic::<S, F, V>(simd, x);
+        let y = crate::kernels::codelets::radix8_butterfly_fwd_symbolic::<S, F, V>(simd, x);
         store_r8_block_256::<S, F, V>(simd, y, out_blk);
         idx += lanes;
     }
@@ -93,7 +93,7 @@ fn radix16_first_256<const IS_FORWARD: bool, S: Simd, F: Float, V: SimdVec<S, F>
     for out_blk in out_aosoa[..n << 1].chunks_exact_mut(out_step) {
         let x: [(V, V); 16] =
             core::array::from_fn(|m| V::load_complex::<IS_FORWARD>(simd, input, m * step + idx));
-        let y = crate::codelets::radix16_butterfly_fwd_symbolic::<S, F, V>(simd, x);
+        let y = crate::kernels::codelets::radix16_butterfly_fwd_symbolic::<S, F, V>(simd, x);
         if lanes == 8 {
             let mut yr0 = [
                 y[0].0, y[1].0, y[2].0, y[3].0, y[4].0, y[5].0, y[6].0, y[7].0,
@@ -201,7 +201,7 @@ fn r8_tw_bfly_256<S: Simd, F: Float, V: SimdVec<S, F>>(
         cmul_load_256::<S, F, V>(simd, c6, w6_r, w6_i),
         cmul_load_256::<S, F, V>(simd, c7, w7_r, w7_i),
     ];
-    crate::codelets::radix8_butterfly_fwd_symbolic::<S, F, V>(simd, x)
+    crate::kernels::codelets::radix8_butterfly_fwd_symbolic::<S, F, V>(simd, x)
 }
 
 #[cfg_attr(not(debug_assertions), inline(always))]
@@ -524,16 +524,21 @@ pub(crate) fn execute_stockham_cfft_256<
             }
 
             let last = *stages.last().unwrap();
-            if last == StageType::Radix8LastPass {
-                if in_is_buf0 {
-                    radix8_last_256::<IS_FORWARD, S, F, V>(simd, buf0, output, n, &w[w_off..]);
-                } else {
-                    radix8_last_256::<IS_FORWARD, S, F, V>(simd, buf1, output, n, &w[w_off..]);
+            match last {
+                StageType::Radix8LastPass => {
+                    if in_is_buf0 {
+                        radix8_last_256::<IS_FORWARD, S, F, V>(simd, buf0, output, n, &w[w_off..]);
+                    } else {
+                        radix8_last_256::<IS_FORWARD, S, F, V>(simd, buf1, output, n, &w[w_off..]);
+                    }
                 }
-            } else if in_is_buf0 {
-                radix4_last_256::<IS_FORWARD, S, F, V>(simd, buf0, output, n, &w[w_off..]);
-            } else {
-                radix4_last_256::<IS_FORWARD, S, F, V>(simd, buf1, output, n, &w[w_off..]);
+                _ => {
+                    if in_is_buf0 {
+                        radix4_last_256::<IS_FORWARD, S, F, V>(simd, buf0, output, n, &w[w_off..]);
+                    } else {
+                        radix4_last_256::<IS_FORWARD, S, F, V>(simd, buf1, output, n, &w[w_off..]);
+                    }
+                }
             }
         },
     )

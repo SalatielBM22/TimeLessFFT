@@ -4,7 +4,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::twiddle_constants::{
+use crate::plan::constants::{
     Anchor, DoubleDouble, K_ANCHORS, K_COS_RESIDUAL, K_SIN_RESIDUAL, K_TAU,
 };
 use crate::types::Float;

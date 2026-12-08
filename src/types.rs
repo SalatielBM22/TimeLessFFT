@@ -191,7 +191,7 @@ impl Float for f32 {
     const BYTE_SIZE: usize = 4;
     const ZERO: Self = 0.0;
     const HALF: Self = 0.5;
-    const INV_SQRT2: Self = crate::twiddle_constants::K_INV_SQRT2 as f32;
+    const INV_SQRT2: Self = crate::plan::constants::K_INV_SQRT2 as f32;
     const IS_F32: bool = true;
 
     #[inline(always)]
@@ -210,7 +210,7 @@ impl Float for f64 {
     const BYTE_SIZE: usize = 8;
     const ZERO: Self = 0.0;
     const HALF: Self = 0.5;
-    const INV_SQRT2: Self = crate::twiddle_constants::K_INV_SQRT2;
+    const INV_SQRT2: Self = crate::plan::constants::K_INV_SQRT2;
     const IS_F32: bool = false;
 
     #[inline(always)]

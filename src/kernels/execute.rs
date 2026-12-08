@@ -9,21 +9,21 @@
 
 use fearless_simd::Simd;
 
-use crate::bailey::execute_bailey_cfft;
-use crate::kernel::{
-    execute_cfft_order_0, execute_cfft_order_1, execute_cfft_order_2, execute_cfft_order_3,
-    execute_cfft_order_4, execute_cfft_order_5,
-};
-use crate::plan::{CfftState, K_HYBRID_TRANSPOSE_TILE_ROWS, StageType, get_transpose_padding};
-use crate::radix::{
+use crate::kernels::bailey::execute_bailey_cfft;
+use crate::kernels::radix128::{
     radix4_aosoa, radix4_dif_aosoa_depth_first, radix4_first_pass_aosoa,
     radix4_first_pass_dif_fused_aosoa, radix4_first_pass_fused_aosoa, radix4_last_pass_fused_aosoa,
     radix4_width4_aosoa, radix8_aosoa, radix8_first_pass_aosoa, radix8_first_pass_fused_aosoa,
     radix8_last_pass_fused_aosoa, radix16_first_pass_aosoa, radix16_first_pass_fused_aosoa,
 };
-use crate::radix256::execute_stockham_cfft_256;
-use crate::simd_ops::{FloatSimd, SimdPreferredWidth, SimdVec};
-use crate::twiddle::rfft_lanes_for_order;
+use crate::kernels::radix256::execute_stockham_cfft_256;
+use crate::kernels::small::{
+    execute_cfft_order_0, execute_cfft_order_1, execute_cfft_order_2, execute_cfft_order_3,
+    execute_cfft_order_4, execute_cfft_order_5,
+};
+use crate::plan::twiddle::rfft_lanes_for_order;
+use crate::plan::{CfftState, K_HYBRID_TRANSPOSE_TILE_ROWS, StageType, get_transpose_padding};
+use crate::simd::{FloatSimd, SimdPreferredWidth, SimdVec};
 use crate::types::{ComplexIn, ComplexOut};
 
 #[inline(always)]
@@ -42,7 +42,7 @@ const fn fixed_w8_stride<F: crate::types::Float>(width: usize) -> usize {
     14 * if width > lanes { width } else { lanes }
 }
 
-/// Compile-time specialized Stockham DIT CFFT for `ORDER >= 6` using the `{R8, R4}` schedule.
+/// Compile-time specialized Stockham DIT CFFT for `ORDER >= 6` using the `{R16, R8, R4}` schedule.
 #[inline(never)]
 fn execute_stockham_cfft_fixed<
     const ORDER: usize,
@@ -63,15 +63,86 @@ fn execute_stockham_cfft_fixed<
             let (buf0, buf1) = state.workspace.split_at_mut(two_stride);
             let w = &state.micro_w;
 
-            let (mut width, mut rem) = if F::IS_F32 && ORDER >= 7 && (ORDER % 3) == 1 {
-                radix16_first_pass_fused_aosoa::<IS_FORWARD, S, F>(simd, input, buf1, n);
-                (16usize, ORDER - 4)
-            } else {
-                radix8_first_pass_fused_aosoa::<IS_FORWARD, S, F>(simd, input, buf1, n);
-                (8usize, ORDER - 3)
-            };
             let mut w_off = 0usize;
             let mut in_is_buf0 = false;
+
+            if F::IS_F32 && ORDER >= 7 {
+                if ORDER % 3 == 1 {
+                    radix16_first_pass_fused_aosoa::<IS_FORWARD, S, F>(simd, input, buf1, n);
+                    let mut width = 16usize;
+                    let mut rem = ORDER - 4;
+                    while rem > 3 {
+                        if in_is_buf0 {
+                            radix8_aosoa::<S, F>(simd, buf0, buf1, n, width, &w[w_off..]);
+                        } else {
+                            radix8_aosoa::<S, F>(simd, buf1, buf0, n, width, &w[w_off..]);
+                        }
+                        w_off += fixed_w8_stride::<F>(width);
+                        width <<= 3;
+                        rem -= 3;
+                        in_is_buf0 = !in_is_buf0;
+                    }
+                    if in_is_buf0 {
+                        radix8_last_pass_fused_aosoa::<IS_FORWARD, S, F>(
+                            simd,
+                            buf0,
+                            output,
+                            n,
+                            &w[w_off..],
+                        );
+                    } else {
+                        radix8_last_pass_fused_aosoa::<IS_FORWARD, S, F>(
+                            simd,
+                            buf1,
+                            output,
+                            n,
+                            &w[w_off..],
+                        );
+                    }
+                    return;
+                } else {
+                    let (mut width, mut rem) = if ORDER.is_multiple_of(2) {
+                        radix16_first_pass_fused_aosoa::<IS_FORWARD, S, F>(simd, input, buf1, n);
+                        (16usize, ORDER - 4)
+                    } else {
+                        radix8_first_pass_fused_aosoa::<IS_FORWARD, S, F>(simd, input, buf1, n);
+                        (8usize, ORDER - 3)
+                    };
+                    while rem > 2 {
+                        if in_is_buf0 {
+                            radix4_aosoa::<S, F>(simd, buf0, buf1, n, width, &w[w_off..]);
+                        } else {
+                            radix4_aosoa::<S, F>(simd, buf1, buf0, n, width, &w[w_off..]);
+                        }
+                        w_off += fixed_w4_stride::<F>(width);
+                        width <<= 2;
+                        rem -= 2;
+                        in_is_buf0 = !in_is_buf0;
+                    }
+                    if in_is_buf0 {
+                        radix4_last_pass_fused_aosoa::<IS_FORWARD, S, F>(
+                            simd,
+                            buf0,
+                            output,
+                            n,
+                            &w[w_off..],
+                        );
+                    } else {
+                        radix4_last_pass_fused_aosoa::<IS_FORWARD, S, F>(
+                            simd,
+                            buf1,
+                            output,
+                            n,
+                            &w[w_off..],
+                        );
+                    }
+                    return;
+                }
+            }
+
+            radix8_first_pass_fused_aosoa::<IS_FORWARD, S, F>(simd, input, buf1, n);
+            let mut width = 8usize;
+            let mut rem = ORDER - 3;
 
             while rem > 4 {
                 if in_is_buf0 {
@@ -294,15 +365,88 @@ fn execute_stockham_micro_fixed<const ORDER: usize, S: Simd, F: FloatSimd<S>>(
     out_i: &mut [F],
 ) {
     let n = 1usize << ORDER;
-    let (mut width, mut rem) = if F::IS_F32 && ORDER >= 7 && (ORDER % 3) == 1 {
-        radix16_first_pass_aosoa::<S, F>(simd, macro_leaf, micro_workspace, n);
-        (16usize, ORDER - 4)
-    } else {
-        radix8_first_pass_aosoa::<S, F>(simd, macro_leaf, micro_workspace, n);
-        (8usize, ORDER - 3)
-    };
     let mut w_off = 0usize;
     let mut in_is_leaf = false;
+
+    if F::IS_F32 && ORDER >= 7 {
+        if ORDER % 3 == 1 {
+            radix16_first_pass_aosoa::<S, F>(simd, macro_leaf, micro_workspace, n);
+            let mut width = 16usize;
+            let mut rem = ORDER - 4;
+            while rem > 3 {
+                if in_is_leaf {
+                    radix8_aosoa::<S, F>(simd, macro_leaf, micro_workspace, n, width, &w[w_off..]);
+                } else {
+                    radix8_aosoa::<S, F>(simd, micro_workspace, macro_leaf, n, width, &w[w_off..]);
+                }
+                w_off += fixed_w8_stride::<F>(width);
+                width <<= 3;
+                rem -= 3;
+                in_is_leaf = !in_is_leaf;
+            }
+            let mut out = ComplexOut::SoA(out_r, out_i);
+            if in_is_leaf {
+                radix8_last_pass_fused_aosoa::<true, S, F>(
+                    simd,
+                    macro_leaf,
+                    &mut out,
+                    n,
+                    &w[w_off..],
+                );
+            } else {
+                radix8_last_pass_fused_aosoa::<true, S, F>(
+                    simd,
+                    micro_workspace,
+                    &mut out,
+                    n,
+                    &w[w_off..],
+                );
+            }
+            return;
+        } else {
+            let (mut width, mut rem) = if ORDER.is_multiple_of(2) {
+                radix16_first_pass_aosoa::<S, F>(simd, macro_leaf, micro_workspace, n);
+                (16usize, ORDER - 4)
+            } else {
+                radix8_first_pass_aosoa::<S, F>(simd, macro_leaf, micro_workspace, n);
+                (8usize, ORDER - 3)
+            };
+            while rem > 2 {
+                if in_is_leaf {
+                    radix4_aosoa::<S, F>(simd, macro_leaf, micro_workspace, n, width, &w[w_off..]);
+                } else {
+                    radix4_aosoa::<S, F>(simd, micro_workspace, macro_leaf, n, width, &w[w_off..]);
+                }
+                w_off += fixed_w4_stride::<F>(width);
+                width <<= 2;
+                rem -= 2;
+                in_is_leaf = !in_is_leaf;
+            }
+            let mut out = ComplexOut::SoA(out_r, out_i);
+            if in_is_leaf {
+                radix4_last_pass_fused_aosoa::<true, S, F>(
+                    simd,
+                    macro_leaf,
+                    &mut out,
+                    n,
+                    &w[w_off..],
+                );
+            } else {
+                radix4_last_pass_fused_aosoa::<true, S, F>(
+                    simd,
+                    micro_workspace,
+                    &mut out,
+                    n,
+                    &w[w_off..],
+                );
+            }
+            return;
+        }
+    }
+
+    radix8_first_pass_aosoa::<S, F>(simd, macro_leaf, micro_workspace, n);
+    let mut width = 8usize;
+    let mut rem = ORDER - 3;
 
     while rem > 4 {
         if in_is_leaf {

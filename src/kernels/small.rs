@@ -3,7 +3,7 @@
 
 use fearless_simd::Simd;
 
-use crate::simd_ops::{FloatSimd, SimdVec};
+use crate::simd::{FloatSimd, SimdVec};
 use crate::types::{ComplexIn, ComplexOut, Float};
 
 #[inline(always)]
