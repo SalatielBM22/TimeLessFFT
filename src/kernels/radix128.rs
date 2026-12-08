@@ -45,17 +45,21 @@ pub(crate) fn radix4_aosoa<S: Simd, F: FloatSimd<S>>(
         let (o1, rest) = rest.split_at_mut(double_width);
         let (o2, o3) = rest.split_at_mut(double_width);
 
-        for ((((((((c0, c1), c2), c3), d0), d1), d2), d3), wb) in b0
-            .chunks_exact(pair)
-            .zip(b1.chunks_exact(pair))
-            .zip(b2.chunks_exact(pair))
-            .zip(b3.chunks_exact(pair))
-            .zip(o0.chunks_exact_mut(pair))
-            .zip(o1.chunks_exact_mut(pair))
-            .zip(o2.chunks_exact_mut(pair))
-            .zip(o3.chunks_exact_mut(pair))
-            .zip(w_slice.chunks_exact(w_step))
-        {
+        #[allow(clippy::too_many_arguments)]
+        #[inline(always)]
+        fn r4_one<S: Simd, F: FloatSimd<S>>(
+            simd: S,
+            c0: &[F],
+            c1: &[F],
+            c2: &[F],
+            c3: &[F],
+            d0: &mut [F],
+            d1: &mut [F],
+            d2: &mut [F],
+            d3: &mut [F],
+            wb: &[F],
+        ) {
+            let lanes = F::LANES;
             let (w1_rs, w_rest) = wb.split_at(lanes);
             let (w1_is, w_rest) = w_rest.split_at(lanes);
             let (w2_rs, w_rest) = w_rest.split_at(lanes);
@@ -115,6 +119,52 @@ pub(crate) fn radix4_aosoa<S: Simd, F: FloatSimd<S>>(
             let (d3_r, d3_i) = d3.split_at_mut(lanes);
             (s1_r - s3_i).store_slice_at(d3_r);
             (s1_i + s3_r).store_slice_at(d3_i);
+        }
+
+        // KB = 2 unroll on 32-register AArch64 NEON to hide 4-cycle FMA latency with 0 spills.
+        // x86-64 (16 XMM/YMM regs) stays at KB = 1 to avoid register pressure.
+        #[cfg(target_arch = "aarch64")]
+        if width >= (lanes << 1) {
+            let pair2 = pair << 1;
+            let w_step2 = w_step << 1;
+            for ((((((((c0, c1), c2), c3), d0), d1), d2), d3), wb) in b0
+                .chunks_exact(pair2)
+                .zip(b1.chunks_exact(pair2))
+                .zip(b2.chunks_exact(pair2))
+                .zip(b3.chunks_exact(pair2))
+                .zip(o0.chunks_exact_mut(pair2))
+                .zip(o1.chunks_exact_mut(pair2))
+                .zip(o2.chunks_exact_mut(pair2))
+                .zip(o3.chunks_exact_mut(pair2))
+                .zip(w_slice.chunks_exact(w_step2))
+            {
+                let (c0a, c0b) = c0.split_at(pair);
+                let (c1a, c1b) = c1.split_at(pair);
+                let (c2a, c2b) = c2.split_at(pair);
+                let (c3a, c3b) = c3.split_at(pair);
+                let (d0a, d0b) = d0.split_at_mut(pair);
+                let (d1a, d1b) = d1.split_at_mut(pair);
+                let (d2a, d2b) = d2.split_at_mut(pair);
+                let (d3a, d3b) = d3.split_at_mut(pair);
+                let (wba, wbb) = wb.split_at(w_step);
+                r4_one::<S, F>(simd, c0a, c1a, c2a, c3a, d0a, d1a, d2a, d3a, wba);
+                r4_one::<S, F>(simd, c0b, c1b, c2b, c3b, d0b, d1b, d2b, d3b, wbb);
+            }
+            continue;
+        }
+
+        for ((((((((c0, c1), c2), c3), d0), d1), d2), d3), wb) in b0
+            .chunks_exact(pair)
+            .zip(b1.chunks_exact(pair))
+            .zip(b2.chunks_exact(pair))
+            .zip(b3.chunks_exact(pair))
+            .zip(o0.chunks_exact_mut(pair))
+            .zip(o1.chunks_exact_mut(pair))
+            .zip(o2.chunks_exact_mut(pair))
+            .zip(o3.chunks_exact_mut(pair))
+            .zip(w_slice.chunks_exact(w_step))
+        {
+            r4_one::<S, F>(simd, c0, c1, c2, c3, d0, d1, d2, d3, wb);
         }
     }
 }
