@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 # Licensed under the Apache License, Version 2.0.
-"""Merge multi-ISA CI benchmark CSVs and render throughput comparison PNG charts."""
+"""Render per-architecture comparative FFT benchmark charts (zldsp-fft-rs vs C++ zldsp_fft vs realfft vs microfft)."""
 
 from __future__ import annotations
 
 import argparse
 import csv
-from collections import defaultdict
+import math
 from pathlib import Path
 
 import matplotlib
@@ -14,44 +14,25 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 
-def load_csvs(input_paths: list[Path]) -> list[dict[str, str]]:
-    rows: list[dict[str, str]] = []
-    for p in input_paths:
-        with p.open(newline="") as f:
-            for r in csv.DictReader(f):
-                rows.append(r)
-    return rows
+def geomean(vals: list[float]) -> float:
+    return math.exp(sum(math.log(v) for v in vals) / len(vals))
 
 
-def write_merged_csv(rows: list[dict[str, str]], out_csv: Path) -> None:
-    fields = ["runner", "cpu", "simd_level", "domain", "dtype", "N", "median_us", "mflops"]
-    out_csv.parent.mkdir(parents=True, exist_ok=True)
-    with out_csv.open("w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=fields)
-        w.writeheader()
-        for r in rows:
-            w.writerow({k: r.get(k, "") for k in fields})
+def load_rows(csv_path: Path) -> dict[tuple[str, str, str, int], tuple[float, float]]:
+    data: dict[tuple[str, str, str, int], tuple[float, float]] = {}
+    with csv_path.open(newline="") as f:
+        for r in csv.DictReader(f):
+            data[(r["impl"], r["domain"], r["dtype"], int(r["N"]))] = (
+                float(r["median_us"]),
+                float(r["mflops"]),
+            )
+    return data
 
 
-def plot_multi_isa(rows: list[dict[str, str]], out_png: Path) -> None:
-    grouped: dict[tuple[str, str, str], list[tuple[int, float]]] = defaultdict(list)
-    cpu_by_runner: dict[str, str] = {}
-    for r in rows:
-        runner = r["runner"]
-        cpu_by_runner[runner] = f"{runner} ({r['cpu']})"
-        grouped[(runner, r["domain"], r["dtype"])].append((int(r["N"]), float(r["mflops"]) / 1000.0))
-
-    runners = sorted(cpu_by_runner.keys())
-    colors = {
-        "x86_64-avx2-fma-256bit": "#1f77b4",
-        "x86_64-sse42": "#ff7f0e",
-        "aarch64-neon-128bit": "#2ca02c",
-    }
-    markers = {
-        "x86_64-avx2-fma-256bit": "o",
-        "x86_64-sse42": "s",
-        "aarch64-neon-128bit": "^",
-    }
+def render_arch_charts(csv_path: Path, label: str, cpu: str, out_dir: Path) -> str:
+    data = load_rows(csv_path)
+    ns_all = sorted({k[3] for k in data})
+    out_dir.mkdir(parents=True, exist_ok=True)
 
     plt.rcParams.update({
         "font.size": 10,
@@ -61,56 +42,113 @@ def plot_multi_isa(rows: list[dict[str, str]], out_png: Path) -> None:
         "axes.spines.right": False,
     })
 
-    fig, axes = plt.subplots(2, 2, figsize=(13, 8.5), constrained_layout=True)
-    panels = [
-        (axes[0, 0], "CFFT", "f32", "CFFT f32 — Multi-ISA Throughput"),
-        (axes[0, 1], "CFFT", "f64", "CFFT f64 — Multi-ISA Throughput"),
-        (axes[1, 0], "RFFT", "f32", "RFFT f32 — Multi-ISA Throughput"),
-        (axes[1, 1], "RFFT", "f64", "RFFT f64 — Multi-ISA Throughput"),
-    ]
+    styles = {
+        "zldsp_rs": ("zldsp-fft-rs (Safe Rust)", "#1f77b4", "o", "-"),
+        "zldsp_cpp": ("zldsp_fft (C++ Highway)", "#d62728", "s", "--"),
+        "realfft": ("realfft 3.5 (rustfft)", "#2ca02c", "^", "-."),
+        "microfft_scalar": ("microfft 0.6 (scalar f32)", "#9467bd", "d", ":"),
+    }
 
+    # 1. Throughput chart (2x2: CFFT f32, CFFT f64, RFFT f32, RFFT f64)
+    fig, axes = plt.subplots(2, 2, figsize=(13.5, 8.8), constrained_layout=True)
+    panels = [
+        (axes[0, 0], "CFFT", "f32", "CFFT f32 Throughput"),
+        (axes[0, 1], "CFFT", "f64", "CFFT f64 Throughput"),
+        (axes[1, 0], "RFFT", "f32", "RFFT f32 Throughput"),
+        (axes[1, 1], "RFFT", "f64", "RFFT f64 Throughput"),
+    ]
     for ax, domain, dtype, title in panels:
-        for runner in runners:
-            pts = sorted(grouped.get((runner, domain, dtype), []))
-            if not pts:
-                continue
-            xs = [p[0] for p in pts]
-            ys = [p[1] for p in pts]
-            ax.plot(
-                xs,
-                ys,
-                marker=markers.get(runner, "o"),
-                linewidth=2.0,
-                markersize=5,
-                color=colors.get(runner, None),
-                label=cpu_by_runner[runner],
-            )
+        for impl_key, (disp, color, marker, ls) in styles.items():
+            xs, ys = [], []
+            for n in ns_all:
+                val = data.get((impl_key, domain, dtype, n))
+                if val is not None:
+                    xs.append(n)
+                    ys.append(val[1] / 1000.0)
+            if xs:
+                ax.plot(xs, ys, label=disp, color=color, marker=marker, linestyle=ls, linewidth=2.0, markersize=5)
         ax.set_xscale("log", base=2)
         ax.set_title(title, fontweight="bold")
         ax.set_xlabel("Transform Size N")
         ax.set_ylabel("Throughput (GFLOPS)")
-        ax.legend(fontsize=8, frameon=True, loc="best")
+        ax.legend(fontsize=8.5, frameon=True, loc="best")
 
-    fig.suptitle("zldsp-fft-rs — Automated Multi-ISA Benchmark CI (x86-64 & AArch64)", fontsize=13, fontweight="bold")
-    out_png.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(out_png, dpi=160)
+    fig.suptitle(f"FFT Throughput Comparison — {label} ({cpu})", fontsize=13, fontweight="bold")
+    fig.savefig(out_dir / f"throughput_{label}.png", dpi=160)
     plt.close(fig)
+
+    # 2. Speedup chart (zldsp-fft-rs vs C++ zldsp_fft, vs realfft, vs microfft)
+    fig, axes = plt.subplots(1, 2, figsize=(13.5, 5.2), constrained_layout=True)
+    for ax, domain, title in [
+        (axes[0], "CFFT", "CFFT Speedup (zldsp-fft-rs / Reference)"),
+        (axes[1], "RFFT", "RFFT Speedup (zldsp-fft-rs / Reference)"),
+    ]:
+        ax.axhline(1.0, color="#333333", linewidth=1.2, linestyle="--", alpha=0.7)
+        comparisons = [
+            ("zldsp_cpp", "f32", "vs C++ zldsp_fft (f32)", "#1f77b4", "o", "-"),
+            ("zldsp_cpp", "f64", "vs C++ zldsp_fft (f64)", "#ff7f0e", "s", "-"),
+            ("realfft", "f32", "vs realfft 3.5 (f32)", "#2ca02c", "^", "-."),
+            ("realfft", "f64", "vs realfft 3.5 (f64)", "#17becf", "v", "-."),
+            ("microfft_scalar", "f32", "vs microfft 0.6 (f32)", "#9467bd", "d", ":"),
+        ]
+        for ref_impl, dtype, lbl, color, marker, ls in comparisons:
+            xs, ys = [], []
+            for n in ns_all:
+                rs_v = data.get(("zldsp_rs", domain, dtype, n))
+                ref_v = data.get((ref_impl, domain, dtype, n))
+                if rs_v and ref_v and rs_v[0] > 0:
+                    xs.append(n)
+                    ys.append(ref_v[0] / rs_v[0])
+            if xs:
+                gm = geomean(ys)
+                ax.plot(xs, ys, label=f"{lbl} (geo {gm:.2f}x)", color=color, marker=marker, linestyle=ls, linewidth=2.0, markersize=5)
+        ax.set_xscale("log", base=2)
+        ax.set_title(title, fontweight="bold")
+        ax.set_xlabel("Transform Size N")
+        ax.set_ylabel("Speedup (>1.0 = zldsp-fft-rs faster)")
+        ax.legend(fontsize=8.2, frameon=True, loc="best")
+
+    fig.suptitle(f"Relative Speedup — {label} ({cpu})", fontsize=13, fontweight="bold")
+    fig.savefig(out_dir / f"speedup_{label}.png", dpi=160)
+    plt.close(fig)
+
+    # Build concise Markdown summary table for GITHUB_STEP_SUMMARY
+    md = [
+        f"### Architecture: `{label}` ({cpu})",
+        "",
+        "| Domain / Type | Peak `zldsp-fft-rs` | Geo Mean vs C++ `zldsp_fft` | Geo Mean vs `realfft 3.5` | Geo Mean vs `microfft 0.6` |",
+        "| :--- | ---: | ---: | ---: | ---: |",
+    ]
+    for domain in ("CFFT", "RFFT"):
+        for dtype in ("f32", "f64"):
+            rs_mfs = [data[("zldsp_rs", domain, dtype, n)][1] / 1000.0 for n in ns_all if ("zldsp_rs", domain, dtype, n) in data]
+            peak = f"{max(rs_mfs):.2f} GFLOPS" if rs_mfs else "—"
+
+            def gm_vs(ref: str) -> str:
+                ratios = [
+                    data[(ref, domain, dtype, n)][0] / data[("zldsp_rs", domain, dtype, n)][0]
+                    for n in ns_all
+                    if (ref, domain, dtype, n) in data and ("zldsp_rs", domain, dtype, n) in data
+                ]
+                return f"**{geomean(ratios):.3f}x**" if ratios else "—"
+
+            md.append(f"| `{domain} {dtype}` | {peak} | {gm_vs('zldsp_cpp')} | {gm_vs('realfft')} | {gm_vs('microfft_scalar')} |")
+    return "\n".join(md) + "\n"
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--input-dir", type=Path, required=True)
-    parser.add_argument("--out-csv", type=Path, required=True)
-    parser.add_argument("--out-png", type=Path, required=True)
+    parser.add_argument("--csv", type=Path, required=True)
+    parser.add_argument("--label", type=str, required=True)
+    parser.add_argument("--cpu", type=str, required=True)
+    parser.add_argument("--out-dir", type=Path, required=True)
+    parser.add_argument("--summary-md", type=Path, default=None)
     args = parser.parse_args()
 
-    csvs = sorted(args.input_dir.rglob("*.csv"))
-    if not csvs:
-        raise SystemExit(f"No CSV files found under {args.input_dir}")
-    rows = load_csvs(csvs)
-    write_merged_csv(rows, args.out_csv)
-    plot_multi_isa(rows, args.out_png)
-    print(f"Merged {len(rows)} rows from {len(csvs)} CSV(s) -> {args.out_csv} & {args.out_png}")
+    md = render_arch_charts(args.csv, args.label, args.cpu, args.out_dir)
+    if args.summary_md:
+        args.summary_md.write_text(md)
+    print(md)
     return 0
 
 

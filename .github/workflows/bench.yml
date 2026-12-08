@@ -1,4 +1,4 @@
-name: Benchmarks (Multi-ISA)
+name: Benchmarks (Multi-ISA Comparative)
 
 on:
   push:
@@ -12,7 +12,7 @@ env:
 
 jobs:
   benchmark:
-    name: Benchmark (${{ matrix.label }})
+    name: Compare Bench (${{ matrix.label }})
     strategy:
       fail-fast: false
       matrix:
@@ -20,68 +20,61 @@ jobs:
           - label: x86_64-sse42
             os: ubuntu-latest
             rustflags: "-C target-feature=+sse4.2"
+            cxxflags: "-msse4.2"
           - label: x86_64-avx2-fma-256bit
             os: ubuntu-latest
             rustflags: "-C target-cpu=x86-64-v3"
+            cxxflags: "-march=x86-64-v3"
           - label: aarch64-neon-128bit
             os: ubuntu-24.04-arm
             rustflags: ""
+            cxxflags: ""
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Run release benchmark (N = 64..65536, Table + CSV)
+
+      - name: Build upstream C++ zldsp_fft (Google Highway) reference
+        shell: bash
+        run: |
+          set -euo pipefail
+          git clone --depth 1 https://github.com/ZL-Audio/zldsp_fft.git /tmp/zldsp_fft
+          git clone --depth 1 https://github.com/google/highway.git /tmp/highway
+          g++ -O3 -std=c++20 ${{ matrix.cxxflags }} \
+            -I/tmp/zldsp_fft/src -I/tmp/highway \
+            benches/compare_cpp/cpp_bench.cpp /tmp/highway/hwy/targets.cc /tmp/highway/hwy/aligned_allocator.cc /tmp/highway/hwy/abort.cc \
+            -o /tmp/cpp_bench
+
+      - name: Build Rust comparative harness (zldsp-fft-rs, realfft 3.5, microfft 0.6)
         shell: bash
         env:
           RUSTFLAGS: ${{ matrix.rustflags }}
         run: |
+          cargo build --release --manifest-path benches/compare_rs/Cargo.toml
+
+      - name: Run head-to-head benchmark & render per-architecture CSV + PNGs
+        shell: bash
+        run: |
           set -euo pipefail
-          mkdir -p bench_artifacts
-          cargo build --release --example bench
-          CPU_NAME="$(lscpu | awk -F: '/Model name/{gsub(/^[ 	]+|,/, "", $2); print $2; exit}')"
-          {
-            echo "# ${{ matrix.label }}"
-            echo "rustc: $(rustc -V)"
-            echo "cpu: ${CPU_NAME}"
-            echo ""
-            ./target/release/examples/bench
-          } | tee "bench_artifacts/bench_${{ matrix.label }}.txt"
-          ./target/release/examples/bench --csv "${{ matrix.label }}" "${CPU_NAME}" > "bench_artifacts/bench_${{ matrix.label }}.csv"
-          {
-            echo "### Benchmark: \`${{ matrix.label }}\` (${CPU_NAME})"
-            echo '```text'
-            cat "bench_artifacts/bench_${{ matrix.label }}.txt"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          OUT_DIR="bench_artifacts/${{ matrix.label }}"
+          mkdir -p "$OUT_DIR"
+          CPU_NAME="$(lscpu | awk -F: '/Model name/{gsub(/^[ \t]+|,/, "", $2); print $2; exit}')"
+          CSV_PATH="$OUT_DIR/bench_${{ matrix.label }}.csv"
+          echo "impl,domain,dtype,N,median_us,p95_us,mflops,status" > "$CSV_PATH"
+          /tmp/cpp_bench >> "$CSV_PATH"
+          benches/compare_rs/target/release/compare_rs | grep -v '^impl,' >> "$CSV_PATH"
+
+          python3 -m pip install --quiet matplotlib
+          python3 scripts/plot_ci_benchmarks.py \
+            --csv "$CSV_PATH" \
+            --label "${{ matrix.label }}" \
+            --cpu "${CPU_NAME}" \
+            --out-dir "$OUT_DIR" \
+            --summary-md "$OUT_DIR/summary.md"
+
+          cat "$OUT_DIR/summary.md" >> "$GITHUB_STEP_SUMMARY"
+
       - uses: actions/upload-artifact@v4
         with:
           name: bench-${{ matrix.label }}
-          path: |
-            bench_artifacts/bench_${{ matrix.label }}.txt
-            bench_artifacts/bench_${{ matrix.label }}.csv
-
-  publish-charts:
-    name: Export Multi-ISA CSV & PNG Charts
-    needs: benchmark
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: bench-*
-          path: downloaded_bench
-      - name: Merge CSVs and render multi-ISA PNG charts
-        run: |
-          python3 -m pip install --quiet matplotlib
-          mkdir -p multi_isa_report
-          python3 scripts/plot_ci_benchmarks.py             --input-dir downloaded_bench             --out-csv multi_isa_report/ci_multi_isa.csv             --out-png multi_isa_report/ci_multi_isa_throughput.png
-          {
-            echo "## Multi-ISA Benchmark CSV & PNG Exported"
-            echo "Download the \`bench-multi-isa-csv-and-png\` artifact for \`ci_multi_isa.csv\` and \`ci_multi_isa_throughput.png\`."
-          } >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: bench-multi-isa-csv-and-png
-          path: |
-            multi_isa_report/ci_multi_isa.csv
-            multi_isa_report/ci_multi_isa_throughput.png
+          path: bench_artifacts/${{ matrix.label }}/
