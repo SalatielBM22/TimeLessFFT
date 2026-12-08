@@ -19,6 +19,9 @@ use alloc::vec::Vec;
 pub use fearless_simd::Level;
 use fearless_simd::{Simd, dispatch};
 
+pub(crate) mod codelets {
+    include!(concat!(env!("OUT_DIR"), "/codelets.rs"));
+}
 mod execute;
 mod kernel;
 mod plan;
