@@ -9,14 +9,11 @@
 //! Bailey's 4-Step Batched AoSoA FFT (`N = R * C`) for large power-of-two orders.
 //!
 //! Operates in **2 full-array memory passes** (zero global transpose pass):
-//! 1. **Pass 1 (Batched Column FFTs + Factored Twiddle + `W x W` Micro-Transpose)**:
+//! 1. **Pass 1 (Batched Column FFTs + Fused Twiddle + `W x W` Micro-Transpose)**:
 //!    Processes `W = V::LANES` adjacent columns (or `2 * W` = full 64 B cache line on
 //!    128-bit backends) simultaneously, runs an L1-resident vertical Stockham FFT of size `R`
 //!    using the build-time `FFTL.jl` symbolic `R8`/`R16` codelets, multiplies by
-//!    $W_N^{k_1 (n_2 + l)} = W_N^{16 k_{1h} (n_2 + l)} \cdot W_N^{k_{1l} (n_2 + l)}$
-//!    (8x smaller twiddle table, L1/L2 resident), and scatters register-clean `W x W`
-//!    micro-transposed tiles into `bailey_buf` (separating real/imag transpose passes
-//!    so AVX2 stays well below 16 YMM registers with zero spills).
+//!    $W_N^{k_1 (n_2 + l)}$, and scatters `W x W` micro-transposed tiles into `bailey_buf`.
 //! 2. **Pass 2 (Zero-Copy Batched Row FFTs -> Contiguous Output)**:
 //!    Feeds `&bailey_buf[..]` directly into the first vertical stage (zero `memcpy`),
 //!    uses stage-count parity to always land the result in the target L1 buffer, and
@@ -145,13 +142,8 @@ pub(crate) struct BaileyState<F: Float> {
     c_stages: Vec<VertStage>,
     c_w: Vec<F>,
     c_w_strides: Vec<usize>,
-    /// Factored Bailey twiddles: `k1 = lo_size * k1h + k1l` (`lo_size = min(R, 16)`).
-    /// `bailey_w_lo` stores `W_N^(k1l * (n2 + l))` packed as `[n2_blk][k1l][2 * lanes]`.
-    bailey_w_lo: Vec<F>,
-    /// `bailey_w_hi` stores `W_N^((lo_size * k1h) * (n2 + l))` packed as `[n2_blk][k1h][2 * lanes]`.
-    bailey_w_hi: Vec<F>,
-    /// Low-factor radix (`16` for all `R >= 16`).
-    tw_lo_size: usize,
+    /// Precomputed Bailey twiddles `W_N^(k1 * (n2 + l))` packed as `[n2_blk][k1][2 * lanes]`.
+    bailey_w: Vec<F>,
     /// Padded stride (in scalars) per `W`-row group in `bailey_buf` to prevent 4K/L1 set conflicts.
     row_group_stride: usize,
     /// Intermediate transposed buffer of size `(R / lanes) * row_group_stride`.
@@ -173,33 +165,19 @@ impl<F: Float> BaileyState<F> {
         let c_stages = plan_vert_stages(c_order);
         let (c_w, c_w_strides) = build_vert_twiddles::<F>(&c_stages);
 
-        let tw_lo_size = r.min(16);
-        let tw_hi_size = r / tw_lo_size;
         let table = SplitTable::new(n, n >> 3, F::IS_F32);
-        let c_blks = c / lanes;
         let pair = 2 * lanes;
-
-        let mut bailey_w_lo = vec![F::ZERO; c_blks * tw_lo_size * pair];
-        let mut bailey_w_hi = vec![F::ZERO; c_blks * tw_hi_size * pair];
+        let mut bailey_w = vec![F::ZERO; 2 * n];
+        let c_blks = c / lanes;
         for n2_blk in 0..c_blks {
             let n2_base = n2_blk * lanes;
-            let lo_blk_off = n2_blk * tw_lo_size * pair;
-            for k1l in 0..tw_lo_size {
-                let row_off = lo_blk_off + k1l * pair;
+            let blk_off = n2_blk * r * pair;
+            for k1 in 0..r {
+                let row_off = blk_off + k1 * pair;
                 for l in 0..lanes {
-                    let p = octant_root_pub::<F>(&table, n, k1l * (n2_base + l));
-                    bailey_w_lo[row_off + l] = p.c;
-                    bailey_w_lo[row_off + lanes + l] = p.s;
-                }
-            }
-            let hi_blk_off = n2_blk * tw_hi_size * pair;
-            for k1h in 0..tw_hi_size {
-                let row_off = hi_blk_off + k1h * pair;
-                let k1_hi_val = k1h * tw_lo_size;
-                for l in 0..lanes {
-                    let p = octant_root_pub::<F>(&table, n, k1_hi_val * (n2_base + l));
-                    bailey_w_hi[row_off + l] = p.c;
-                    bailey_w_hi[row_off + lanes + l] = p.s;
+                    let p = octant_root_pub::<F>(&table, n, k1 * (n2_base + l));
+                    bailey_w[row_off + l] = p.c;
+                    bailey_w[row_off + lanes + l] = p.s;
                 }
             }
         }
@@ -217,14 +195,33 @@ impl<F: Float> BaileyState<F> {
             c_stages,
             c_w,
             c_w_strides,
-            bailey_w_lo,
-            bailey_w_hi,
-            tw_lo_size,
+            bailey_w,
             row_group_stride,
             bailey_buf: vec![F::ZERO; r_blks * row_group_stride],
             l1_scratch: vec![F::ZERO; 3 * max_rc * pair],
         }
     }
+}
+
+#[inline(always)]
+fn load_pair<S: Simd, F: Float, V: SimdVec<S, F>>(simd: S, c: &[F]) -> (V, V) {
+    let (rs, is) = c.split_at(V::LANES);
+    (V::load_slice(simd, rs), V::load_slice(simd, is))
+}
+
+#[inline(always)]
+fn cmul_pair<S: Simd, F: Float, V: SimdVec<S, F>>(simd: S, c: &[F], wr: F, wi: F) -> (V, V) {
+    let (r, i) = load_pair::<S, F, V>(simd, c);
+    let wvr = V::splat(simd, wr);
+    let wvi = V::splat(simd, wi);
+    (i.nmadd(wvi, r * wvr), i.madd(wvr, r * wvi))
+}
+
+#[inline(always)]
+fn store_pair<S: Simd, F: Float, V: SimdVec<S, F>>(v: (V, V), dst: &mut [F]) {
+    let (dr, di) = dst.split_at_mut(V::LANES);
+    v.0.store_slice_at(dr);
+    v.1.store_slice_at(di);
 }
 
 #[cfg_attr(target_arch = "aarch64", inline(never))]
@@ -261,27 +258,21 @@ fn vert_r8_first<S: Simd, F: Float, V: SimdVec<S, F>>(
         .zip(q7.chunks_exact(pair))
         .zip(out_buf[..m * pair].chunks_exact_mut(out_step))
     {
-        let load = |c: &[F]| -> (V, V) {
-            let (rs, is) = c.split_at(lanes);
-            (V::load_slice(simd, rs), V::load_slice(simd, is))
-        };
         let y = crate::kernels::codelets::radix8_butterfly_fwd_symbolic::<S, F, V>(
             simd,
             [
-                load(c0),
-                load(c1),
-                load(c2),
-                load(c3),
-                load(c4),
-                load(c5),
-                load(c6),
-                load(c7),
+                load_pair(simd, c0),
+                load_pair(simd, c1),
+                load_pair(simd, c2),
+                load_pair(simd, c3),
+                load_pair(simd, c4),
+                load_pair(simd, c5),
+                load_pair(simd, c6),
+                load_pair(simd, c7),
             ],
         );
         for (yi, dst) in y.into_iter().zip(ob.chunks_exact_mut(pair)) {
-            let (dr, di) = dst.split_at_mut(lanes);
-            yi.0.store_slice_at(dr);
-            yi.1.store_slice_at(di);
+            store_pair::<S, F, V>(yi, dst);
         }
     }
 }
@@ -315,23 +306,32 @@ fn vert_r16_first<S: Simd, F: Float, V: SimdVec<S, F>>(
     let (s12, rest) = rest.split_at(step);
     let (s13, rest) = rest.split_at(step);
     let (s14, s15) = rest.split_at(step);
-    let srcs = [
-        s0, s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13, s14, s15,
-    ];
     let out_step = 16 * pair;
     let mut off = 0usize;
     for ob in out_buf[..m * pair].chunks_exact_mut(out_step) {
         let end = off + pair;
         if end <= step {
-            let x: [(V, V); 16] = core::array::from_fn(|idx| {
-                let (rs, is) = srcs[idx][off..end].split_at(lanes);
-                (V::load_slice(simd, rs), V::load_slice(simd, is))
-            });
+            let x = [
+                load_pair(simd, &s0[off..end]),
+                load_pair(simd, &s1[off..end]),
+                load_pair(simd, &s2[off..end]),
+                load_pair(simd, &s3[off..end]),
+                load_pair(simd, &s4[off..end]),
+                load_pair(simd, &s5[off..end]),
+                load_pair(simd, &s6[off..end]),
+                load_pair(simd, &s7[off..end]),
+                load_pair(simd, &s8[off..end]),
+                load_pair(simd, &s9[off..end]),
+                load_pair(simd, &s10[off..end]),
+                load_pair(simd, &s11[off..end]),
+                load_pair(simd, &s12[off..end]),
+                load_pair(simd, &s13[off..end]),
+                load_pair(simd, &s14[off..end]),
+                load_pair(simd, &s15[off..end]),
+            ];
             let y = crate::kernels::codelets::radix16_butterfly_fwd_symbolic::<S, F, V>(simd, x);
             for (yi, dst) in y.into_iter().zip(ob.chunks_exact_mut(pair)) {
-                let (dr, di) = dst.split_at_mut(lanes);
-                yi.0.store_slice_at(dr);
-                yi.1.store_slice_at(di);
+                store_pair::<S, F, V>(yi, dst);
             }
         }
         off = end;
@@ -389,40 +389,25 @@ fn vert_r8_stage<S: Simd, F: Float, V: SimdVec<S, F>>(
         for wb in w_slice.chunks_exact(14) {
             let end = off + pair;
             if end <= blk_in {
-                let load0 = |b: &[F]| -> (V, V) {
-                    let (rs, is) = b[off..end].split_at(lanes);
-                    (V::load_slice(simd, rs), V::load_slice(simd, is))
-                };
-                let cmul = |b: &[F], wr: F, wi: F| -> (V, V) {
-                    let (r, i) = load0(b);
-                    let wvr = V::splat(simd, wr);
-                    let wvi = V::splat(simd, wi);
-                    (i.nmadd(wvi, r * wvr), i.madd(wvr, r * wvi))
-                };
                 let x = [
-                    load0(b0),
-                    cmul(b1, wb[0], wb[1]),
-                    cmul(b2, wb[2], wb[3]),
-                    cmul(b3, wb[4], wb[5]),
-                    cmul(b4, wb[6], wb[7]),
-                    cmul(b5, wb[8], wb[9]),
-                    cmul(b6, wb[10], wb[11]),
-                    cmul(b7, wb[12], wb[13]),
+                    load_pair(simd, &b0[off..end]),
+                    cmul_pair(simd, &b1[off..end], wb[0], wb[1]),
+                    cmul_pair(simd, &b2[off..end], wb[2], wb[3]),
+                    cmul_pair(simd, &b3[off..end], wb[4], wb[5]),
+                    cmul_pair(simd, &b4[off..end], wb[6], wb[7]),
+                    cmul_pair(simd, &b5[off..end], wb[8], wb[9]),
+                    cmul_pair(simd, &b6[off..end], wb[10], wb[11]),
+                    cmul_pair(simd, &b7[off..end], wb[12], wb[13]),
                 ];
                 let y = crate::kernels::codelets::radix8_butterfly_fwd_symbolic::<S, F, V>(simd, x);
-                let store = |yi: (V, V), o: &mut [F]| {
-                    let (dr, di) = o[off..end].split_at_mut(lanes);
-                    yi.0.store_slice_at(dr);
-                    yi.1.store_slice_at(di);
-                };
-                store(y[0], o0);
-                store(y[1], o1);
-                store(y[2], o2);
-                store(y[3], o3);
-                store(y[4], o4);
-                store(y[5], o5);
-                store(y[6], o6);
-                store(y[7], o7);
+                store_pair::<S, F, V>(y[0], &mut o0[off..end]);
+                store_pair::<S, F, V>(y[1], &mut o1[off..end]);
+                store_pair::<S, F, V>(y[2], &mut o2[off..end]);
+                store_pair::<S, F, V>(y[3], &mut o3[off..end]);
+                store_pair::<S, F, V>(y[4], &mut o4[off..end]);
+                store_pair::<S, F, V>(y[5], &mut o5[off..end]);
+                store_pair::<S, F, V>(y[6], &mut o6[off..end]);
+                store_pair::<S, F, V>(y[7], &mut o7[off..end]);
             }
             off = end;
         }
@@ -475,20 +460,10 @@ fn vert_r4_stage<S: Simd, F: Float, V: SimdVec<S, F>>(
             .zip(o3.chunks_exact_mut(pair))
             .zip(w_slice.chunks_exact(6))
         {
-            let load0 = |c: &[F]| -> (V, V) {
-                let (rs, is) = c.split_at(lanes);
-                (V::load_slice(simd, rs), V::load_slice(simd, is))
-            };
-            let cmul = |c: &[F], wr: F, wi: F| -> (V, V) {
-                let (r, i) = load0(c);
-                let wvr = V::splat(simd, wr);
-                let wvi = V::splat(simd, wi);
-                (i.nmadd(wvi, r * wvr), i.madd(wvr, r * wvi))
-            };
-            let (r0, i0) = load0(c0);
-            let (t1_r, t1_i) = cmul(c1, wb[0], wb[1]);
-            let (t2_r, t2_i) = cmul(c2, wb[2], wb[3]);
-            let (t3_r, t3_i) = cmul(c3, wb[4], wb[5]);
+            let (r0, i0) = load_pair::<S, F, V>(simd, c0);
+            let (t1_r, t1_i) = cmul_pair::<S, F, V>(simd, c1, wb[0], wb[1]);
+            let (t2_r, t2_i) = cmul_pair::<S, F, V>(simd, c2, wb[2], wb[3]);
+            let (t3_r, t3_i) = cmul_pair::<S, F, V>(simd, c3, wb[4], wb[5]);
 
             let s0_r = r0 + t2_r;
             let s0_i = i0 + t2_i;
@@ -499,18 +474,10 @@ fn vert_r4_stage<S: Simd, F: Float, V: SimdVec<S, F>>(
             let s3_r = t1_r - t3_r;
             let s3_i = t1_i - t3_i;
 
-            let (d0_r, d0_i) = d0.split_at_mut(lanes);
-            (s0_r + s2_r).store_slice_at(d0_r);
-            (s0_i + s2_i).store_slice_at(d0_i);
-            let (d1_r, d1_i) = d1.split_at_mut(lanes);
-            (s1_r + s3_i).store_slice_at(d1_r);
-            (s1_i - s3_r).store_slice_at(d1_i);
-            let (d2_r, d2_i) = d2.split_at_mut(lanes);
-            (s0_r - s2_r).store_slice_at(d2_r);
-            (s0_i - s2_i).store_slice_at(d2_i);
-            let (d3_r, d3_i) = d3.split_at_mut(lanes);
-            (s1_r - s3_i).store_slice_at(d3_r);
-            (s1_i + s3_r).store_slice_at(d3_i);
+            store_pair::<S, F, V>((s0_r + s2_r, s0_i + s2_i), d0);
+            store_pair::<S, F, V>((s1_r + s3_i, s1_i - s3_r), d1);
+            store_pair::<S, F, V>((s0_r - s2_r, s0_i - s2_i), d2);
+            store_pair::<S, F, V>((s1_r - s3_i, s1_i + s3_r), d3);
         }
     }
 }
@@ -584,8 +551,6 @@ fn run_vert_fft_from_slice<S: Simd, F: Float, V: SimdVec<S, F>>(
     scratch: &mut [F],
     m: usize,
 ) {
-    // If stage count is odd, write stage 0 to `dst_final`; if even, write stage 0 to `scratch`.
-    // Each subsequent ping-pong flips the buffer, guaranteeing final output in `dst_final`.
     let mut in_final = (stages.len() & 1) == 1;
     let mut width = match stages[0] {
         VertStage::Radix16First => {
@@ -631,9 +596,8 @@ fn run_vert_fft_from_slice<S: Simd, F: Float, V: SimdVec<S, F>>(
     }
 }
 
-/// Apply factored Bailey twiddles `W_N^(k1 * (n2 + l)) = W_hi(k1h) * W_lo(k1l)`,
-/// perform register-clean `W x W` micro-transpose (separate real & imag passes so
-/// AVX2 uses <= 12 YMM registers with zero spills), and scatter to `bailey_buf`.
+/// Apply Bailey twiddles `W_N^(k1 * (n2 + l))`, micro-transpose `W x W` tiles,
+/// and scatter into `bailey_buf`.
 #[cfg_attr(
     all(not(target_arch = "aarch64"), not(debug_assertions)),
     inline(always)
@@ -641,10 +605,7 @@ fn run_vert_fft_from_slice<S: Simd, F: Float, V: SimdVec<S, F>>(
 fn twiddle_transpose_scatter<S: Simd, F: Float, V: SimdVec<S, F>>(
     simd: S,
     col_out: &[F],
-    tmp_im: &mut [F],
-    tw_lo_blk: &[F],
-    tw_hi_blk: &[F],
-    tw_lo_size: usize,
+    tw_blk: &[F],
     bailey_buf: &mut [F],
     row_group_stride: usize,
     r_blks: usize,
@@ -652,75 +613,32 @@ fn twiddle_transpose_scatter<S: Simd, F: Float, V: SimdVec<S, F>>(
 ) {
     let lanes = V::LANES;
     let pair = lanes << 1;
-    let tw_lo_mask = tw_lo_size - 1;
-    let tw_lo_shift = tw_lo_size.trailing_zeros() as usize;
-    let tmp_im_tile = &mut tmp_im[..lanes * lanes];
-    let mut t = [V::splat(simd, F::ZERO); 8];
+    let mut tr = [V::splat(simd, F::ZERO); 8];
+    let mut ti = [V::splat(simd, F::ZERO); 8];
 
     for k1_blk in 0..r_blks {
-        let k1_base = k1_blk * lanes;
-        let k1h = k1_base >> tw_lo_shift;
-        let k1l_base = k1_base & tw_lo_mask;
         let tile_off = k1_blk * lanes * pair;
         let tile_src = &col_out[tile_off..tile_off + lanes * pair];
-        let lo_tile = &tw_lo_blk[k1l_base * pair..(k1l_base + lanes) * pair];
-
-        if k1h == 0 {
-            for ((l, c_pair), (wl_pair, im_dst)) in tile_src.chunks_exact(pair).enumerate().zip(
-                lo_tile
-                    .chunks_exact(pair)
-                    .zip(tmp_im_tile.chunks_exact_mut(lanes)),
-            ) {
-                let (cr_s, ci_s) = c_pair.split_at(lanes);
-                let (wlr_s, wli_s) = wl_pair.split_at(lanes);
-                let cr = V::load_slice(simd, cr_s);
-                let ci = V::load_slice(simd, ci_s);
-                let wr = V::load_slice(simd, wlr_s);
-                let wi = V::load_slice(simd, wli_s);
-                t[l] = ci.nmadd(wi, cr * wr);
-                ci.madd(wr, cr * wi).store_slice_at(im_dst);
-            }
-        } else {
-            let hi_off = k1h * pair;
-            let (whr_s, whi_s) = tw_hi_blk[hi_off..hi_off + pair].split_at(lanes);
-            let whr = V::load_slice(simd, whr_s);
-            let whi = V::load_slice(simd, whi_s);
-
-            for ((l, c_pair), (wl_pair, im_dst)) in tile_src.chunks_exact(pair).enumerate().zip(
-                lo_tile
-                    .chunks_exact(pair)
-                    .zip(tmp_im_tile.chunks_exact_mut(lanes)),
-            ) {
-                let (cr_s, ci_s) = c_pair.split_at(lanes);
-                let (wlr_s, wli_s) = wl_pair.split_at(lanes);
-                let cr = V::load_slice(simd, cr_s);
-                let ci = V::load_slice(simd, ci_s);
-                let wlr = V::load_slice(simd, wlr_s);
-                let wli = V::load_slice(simd, wli_s);
-                let wr = whi.nmadd(wli, whr * wlr);
-                let wi = whi.madd(wlr, whr * wli);
-                t[l] = ci.nmadd(wi, cr * wr);
-                ci.madd(wr, cr * wi).store_slice_at(im_dst);
-            }
+        let tile_tw = &tw_blk[tile_off..tile_off + lanes * pair];
+        for (l, (c_pair, w_pair)) in tile_src
+            .chunks_exact(pair)
+            .zip(tile_tw.chunks_exact(pair))
+            .enumerate()
+        {
+            let (cr, ci) = load_pair::<S, F, V>(simd, c_pair);
+            let (wr, wi) = load_pair::<S, F, V>(simd, w_pair);
+            tr[l] = ci.nmadd(wi, cr * wr);
+            ti[l] = ci.madd(wr, cr * wi);
         }
+        V::transpose_square(simd, &mut tr[..lanes]);
+        V::transpose_square(simd, &mut ti[..lanes]);
 
-        // Transpose & store real component of W x W tile.
-        V::transpose_square(simd, &mut t[..lanes]);
         let dst_base = k1_blk * row_group_stride + n2 * pair;
-        let dst_tile = &mut bailey_buf[dst_base..dst_base + lanes * pair];
-        for (tv, dst) in t[..lanes].iter().zip(dst_tile.chunks_exact_mut(pair)) {
-            let (dr, _) = dst.split_at_mut(lanes);
-            tv.store_slice_at(dr);
-        }
-
-        // Reload imag component from L1D, transpose & store.
-        for (tv, im_src) in t[..lanes].iter_mut().zip(tmp_im_tile.chunks_exact(lanes)) {
-            *tv = V::load_slice(simd, im_src);
-        }
-        V::transpose_square(simd, &mut t[..lanes]);
-        for (tv, dst) in t[..lanes].iter().zip(dst_tile.chunks_exact_mut(pair)) {
-            let (_, di) = dst.split_at_mut(lanes);
-            tv.store_slice_at(di);
+        for (l, dst) in bailey_buf[dst_base..dst_base + lanes * pair]
+            .chunks_exact_mut(pair)
+            .enumerate()
+        {
+            store_pair::<S, F, V>((tr[l], ti[l]), dst);
         }
     }
 }
@@ -748,10 +666,7 @@ pub(crate) fn execute_bailey_cfft<const IS_FORWARD: bool, S: Simd, F: Float, V: 
             let c_blks = c / lanes;
             let r_blks = r / lanes;
             let row_group_stride = state.row_group_stride;
-            let tw_lo_size = state.tw_lo_size;
-            let tw_hi_size = r / tw_lo_size;
-            let tw_lo_blk_len = tw_lo_size * pair;
-            let tw_hi_blk_len = tw_hi_size * pair;
+            let tw_blk_len = r * pair;
 
             // On 128-bit backends (32 B complex vector = half a 64 B cache line), pair 2 adjacent
             // blocks per gather/scatter pass so every strided row touch uses the full 64 B line.
@@ -759,7 +674,7 @@ pub(crate) fn execute_bailey_cfft<const IS_FORWARD: bool, S: Simd, F: Float, V: 
             let pair_blocks = (lanes * 2 * F::BYTE_SIZE) < 64;
 
             // -------------------------------------------------------------------------
-            // Pass 1: Batched column FFTs + factored twiddle + WxW micro-transpose
+            // Pass 1: Batched column FFTs + Bailey twiddle + WxW micro-transpose
             // -------------------------------------------------------------------------
             if pair_blocks && (c_blks & 1) == 0 {
                 let mut n2_blk = 0usize;
@@ -767,24 +682,18 @@ pub(crate) fn execute_bailey_cfft<const IS_FORWARD: bool, S: Simd, F: Float, V: 
                     let n2_0 = n2_blk * lanes;
                     let n2_1 = n2_0 + lanes;
 
-                    // Full 64 B cache-line gather across R rows for 2 adjacent column blocks.
                     for (n1, (dst0, dst1)) in l1_a0[..r * pair]
                         .chunks_exact_mut(pair)
                         .zip(l1_a1[..r * pair].chunks_exact_mut(pair))
                         .enumerate()
                     {
                         let base = n1 * c;
-                        let (vr0, vi0) = V::load_complex::<IS_FORWARD>(simd, input, base + n2_0);
-                        let (vr1, vi1) = V::load_complex::<IS_FORWARD>(simd, input, base + n2_1);
-                        let (dr0, di0) = dst0.split_at_mut(lanes);
-                        vr0.store_slice_at(dr0);
-                        vi0.store_slice_at(di0);
-                        let (dr1, di1) = dst1.split_at_mut(lanes);
-                        vr1.store_slice_at(dr1);
-                        vi1.store_slice_at(di1);
+                        let v0 = V::load_complex::<IS_FORWARD>(simd, input, base + n2_0);
+                        let v1 = V::load_complex::<IS_FORWARD>(simd, input, base + n2_1);
+                        store_pair::<S, F, V>(v0, dst0);
+                        store_pair::<S, F, V>(v1, dst1);
                     }
 
-                    // Block 0
                     let res0_in_a = run_vert_fft::<S, F, V>(
                         simd,
                         &state.r_stages,
@@ -794,25 +703,21 @@ pub(crate) fn execute_bailey_cfft<const IS_FORWARD: bool, S: Simd, F: Float, V: 
                         l1_b,
                         r,
                     );
-                    let (col0, tmp0): (&[F], &mut [F]) = if res0_in_a {
-                        (&l1_a0[..r * pair], l1_b)
+                    let col0 = if res0_in_a {
+                        &l1_a0[..r * pair]
                     } else {
-                        (&l1_b[..r * pair], l1_a0)
+                        &l1_b[..r * pair]
                     };
                     twiddle_transpose_scatter::<S, F, V>(
                         simd,
                         col0,
-                        tmp0,
-                        &state.bailey_w_lo[n2_blk * tw_lo_blk_len..(n2_blk + 1) * tw_lo_blk_len],
-                        &state.bailey_w_hi[n2_blk * tw_hi_blk_len..(n2_blk + 1) * tw_hi_blk_len],
-                        tw_lo_size,
+                        &state.bailey_w[n2_blk * tw_blk_len..(n2_blk + 1) * tw_blk_len],
                         &mut state.bailey_buf,
                         row_group_stride,
                         r_blks,
                         n2_0,
                     );
 
-                    // Block 1
                     let blk1 = n2_blk + 1;
                     let res1_in_a = run_vert_fft::<S, F, V>(
                         simd,
@@ -823,18 +728,15 @@ pub(crate) fn execute_bailey_cfft<const IS_FORWARD: bool, S: Simd, F: Float, V: 
                         l1_b,
                         r,
                     );
-                    let (col1, tmp1): (&[F], &mut [F]) = if res1_in_a {
-                        (&l1_a1[..r * pair], l1_b)
+                    let col1 = if res1_in_a {
+                        &l1_a1[..r * pair]
                     } else {
-                        (&l1_b[..r * pair], l1_a1)
+                        &l1_b[..r * pair]
                     };
                     twiddle_transpose_scatter::<S, F, V>(
                         simd,
                         col1,
-                        tmp1,
-                        &state.bailey_w_lo[blk1 * tw_lo_blk_len..(blk1 + 1) * tw_lo_blk_len],
-                        &state.bailey_w_hi[blk1 * tw_hi_blk_len..(blk1 + 1) * tw_hi_blk_len],
-                        tw_lo_size,
+                        &state.bailey_w[blk1 * tw_blk_len..(blk1 + 1) * tw_blk_len],
                         &mut state.bailey_buf,
                         row_group_stride,
                         r_blks,
@@ -847,10 +749,8 @@ pub(crate) fn execute_bailey_cfft<const IS_FORWARD: bool, S: Simd, F: Float, V: 
                 for n2_blk in 0..c_blks {
                     let n2 = n2_blk * lanes;
                     for (n1, dst) in l1_a0[..r * pair].chunks_exact_mut(pair).enumerate() {
-                        let (vr, vi) = V::load_complex::<IS_FORWARD>(simd, input, n1 * c + n2);
-                        let (dr, di) = dst.split_at_mut(lanes);
-                        vr.store_slice_at(dr);
-                        vi.store_slice_at(di);
+                        let v = V::load_complex::<IS_FORWARD>(simd, input, n1 * c + n2);
+                        store_pair::<S, F, V>(v, dst);
                     }
 
                     let res_in_a = run_vert_fft::<S, F, V>(
@@ -862,19 +762,16 @@ pub(crate) fn execute_bailey_cfft<const IS_FORWARD: bool, S: Simd, F: Float, V: 
                         l1_b,
                         r,
                     );
-                    let (col_out, tmp_im): (&[F], &mut [F]) = if res_in_a {
-                        (&l1_a0[..r * pair], l1_b)
+                    let col_out = if res_in_a {
+                        &l1_a0[..r * pair]
                     } else {
-                        (&l1_b[..r * pair], l1_a0)
+                        &l1_b[..r * pair]
                     };
 
                     twiddle_transpose_scatter::<S, F, V>(
                         simd,
                         col_out,
-                        tmp_im,
-                        &state.bailey_w_lo[n2_blk * tw_lo_blk_len..(n2_blk + 1) * tw_lo_blk_len],
-                        &state.bailey_w_hi[n2_blk * tw_hi_blk_len..(n2_blk + 1) * tw_hi_blk_len],
-                        tw_lo_size,
+                        &state.bailey_w[n2_blk * tw_blk_len..(n2_blk + 1) * tw_blk_len],
                         &mut state.bailey_buf,
                         row_group_stride,
                         r_blks,
@@ -915,29 +812,16 @@ pub(crate) fn execute_bailey_cfft<const IS_FORWARD: bool, S: Simd, F: Float, V: 
                         c,
                     );
 
-                    // Full 64 B cache-line scatter across C rows for 2 adjacent output blocks.
                     for (k2, (src0, src1)) in l1_a0[..c * pair]
                         .chunks_exact(pair)
                         .zip(l1_a1[..c * pair].chunks_exact(pair))
                         .enumerate()
                     {
                         let base = k2 * r;
-                        let (sr0, si0) = src0.split_at(lanes);
-                        let (sr1, si1) = src1.split_at(lanes);
-                        V::store_complex::<IS_FORWARD>(
-                            simd,
-                            output,
-                            base + k1_0,
-                            V::load_slice(simd, sr0),
-                            V::load_slice(simd, si0),
-                        );
-                        V::store_complex::<IS_FORWARD>(
-                            simd,
-                            output,
-                            base + k1_1,
-                            V::load_slice(simd, sr1),
-                            V::load_slice(simd, si1),
-                        );
+                        let (vr0, vi0) = load_pair::<S, F, V>(simd, src0);
+                        let (vr1, vi1) = load_pair::<S, F, V>(simd, src1);
+                        V::store_complex::<IS_FORWARD>(simd, output, base + k1_0, vr0, vi0);
+                        V::store_complex::<IS_FORWARD>(simd, output, base + k1_1, vr1, vi1);
                     }
 
                     k1_blk += 2;
@@ -958,9 +842,7 @@ pub(crate) fn execute_bailey_cfft<const IS_FORWARD: bool, S: Simd, F: Float, V: 
                     );
 
                     for (k2, src) in l1_a0[..c * pair].chunks_exact(pair).enumerate() {
-                        let (sr, si) = src.split_at(lanes);
-                        let vr = V::load_slice(simd, sr);
-                        let vi = V::load_slice(simd, si);
+                        let (vr, vi) = load_pair::<S, F, V>(simd, src);
                         V::store_complex::<IS_FORWARD>(simd, output, k2 * r + k1, vr, vi);
                     }
                 }
