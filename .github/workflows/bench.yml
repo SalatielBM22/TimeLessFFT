@@ -42,7 +42,7 @@ jobs:
           git clone --depth 1 https://github.com/google/highway.git /tmp/highway
           g++ -O3 -std=c++20 ${{ matrix.cxxflags }} \
             -I/tmp/zldsp_fft/src -I/tmp/highway \
-            benches/compare_cpp/cpp_bench.cpp /tmp/highway/hwy/targets.cc /tmp/highway/hwy/aligned_allocator.cc \
+            benches/compare_cpp/cpp_bench.cpp /tmp/highway/hwy/targets.cc /tmp/highway/hwy/aligned_allocator.cc /tmp/highway/hwy/abort.cc \
             -o /tmp/cpp_bench
 
       - name: Build Rust comparative harness (zldsp-fft-rs, realfft 3.5, microfft 0.6)
