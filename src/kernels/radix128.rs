@@ -1102,6 +1102,7 @@ fn radix8_last_soa<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
             let (r4s, rest) = rest.split_at_mut(oct_n_complex);
             let (r5s, rest) = rest.split_at_mut(oct_n_complex);
             let (r6s, r7s) = rest.split_at_mut(oct_n_complex);
+            let r7s = &mut r7s[..oct_n_complex];
             let (i0s, rest) = im[..n].split_at_mut(oct_n_complex);
             let (i1s, rest) = rest.split_at_mut(oct_n_complex);
             let (i2s, rest) = rest.split_at_mut(oct_n_complex);
@@ -1109,6 +1110,7 @@ fn radix8_last_soa<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
             let (i4s, rest) = rest.split_at_mut(oct_n_complex);
             let (i5s, rest) = rest.split_at_mut(oct_n_complex);
             let (i6s, i7s) = rest.split_at_mut(oct_n_complex);
+            let i7s = &mut i7s[..oct_n_complex];
 
             // Tile in small L1-resident blocks of 8 lane-groups so all 8 outputs stay in
             // registers without exceeding GPR count for 25 simultaneous stream pointers.
