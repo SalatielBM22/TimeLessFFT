@@ -283,14 +283,21 @@ fn init_radix4_digit_reversal(num_micro_ffts: usize, num_macro_stages: usize) ->
 impl<F: Float> CfftState<F> {
     pub(crate) fn new(cfft_order: usize, level: Level) -> Self {
         let cfft_size = 1usize << cfft_order;
+        let use_256 = level_uses_256(level);
         let (max_l1_order, hybrid_switch_order) = get_hybrid_order_thresholds::<F>();
-        let simd_lanes = if level_uses_256(level) {
-            F::LANES * 2
-        } else {
-            F::LANES
-        };
+        let simd_lanes = if use_256 { F::LANES * 2 } else { F::LANES };
 
-        if cfft_order < hybrid_switch_order {
+        // On 256-bit x86-64 (AVX2/AVX-512 with 512 KiB–2 MiB L2), stay in 256-bit Stockham
+        // through N = 32768 (f32, 256 KiB) / N = 16384 (f64, 256 KiB), then transition directly
+        // to 256-bit Bailey 4-Step instead of dropping into the 128-bit-only Hybrid DIF path.
+        let stockham_limit = if use_256 {
+            if F::IS_F32 { 16 } else { 15 }
+        } else {
+            hybrid_switch_order
+        };
+        let bailey_start = if use_256 { stockham_limit } else { 16 };
+
+        if cfft_order < stockham_limit {
             let (micro_stages, micro_w, micro_w_strides, micro_stride) =
                 init_stockham_cfft_state::<F>(cfft_order, simd_lanes);
             let workspace = if micro_stride > 0 {
@@ -316,7 +323,7 @@ impl<F: Float> CfftState<F> {
                 radix4_digit_reversal: Vec::new(),
                 bailey: None,
             }
-        } else if cfft_order < 16 {
+        } else if cfft_order < bailey_start {
             // Hybrid Cooley-Tukey DIF + L1-resident micro-FFTs + 64-row tiled SIMD transpose:
             // Empirically 1.14x–1.39x faster than 4-step Bailey at N = 8192..32768 on 4-way L1D.
             let micro_order = if !(cfft_order - max_l1_order).is_multiple_of(2) {

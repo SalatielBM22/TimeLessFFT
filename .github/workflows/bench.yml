@@ -1,27 +1,17 @@
-name: Multi-ISA Benchmarks
+name: Benchmarks (Multi-ISA)
 
 on:
-  workflow_dispatch:
   push:
     branches: [main]
-    paths:
-      - "src/**"
-      - "build.rs"
-      - "examples/bench.rs"
-      - ".github/workflows/bench.yml"
   pull_request:
     branches: [main]
-    paths:
-      - "src/**"
-      - "build.rs"
-      - "examples/bench.rs"
-      - ".github/workflows/bench.yml"
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  bench:
+  benchmark:
     name: Benchmark (${{ matrix.label }})
     strategy:
       fail-fast: false
@@ -29,7 +19,7 @@ jobs:
         include:
           - label: x86_64-sse42
             os: ubuntu-latest
-            rustflags: ""
+            rustflags: "-C target-feature=+sse4.2"
           - label: x86_64-avx2-fma-256bit
             os: ubuntu-latest
             rustflags: "-C target-cpu=x86-64-v3"
@@ -40,7 +30,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Build and run release benchmark
+      - name: Run release benchmark (N = 64..65536, Table + CSV)
         shell: bash
         env:
           RUSTFLAGS: ${{ matrix.rustflags }}
@@ -48,24 +38,50 @@ jobs:
           set -euo pipefail
           mkdir -p bench_artifacts
           cargo build --release --example bench
+          CPU_NAME="$(lscpu | awk -F: '/Model name/{gsub(/^[ 	]+|,/, "", $2); print $2; exit}')"
           {
             echo "# ${{ matrix.label }}"
             echo "rustc: $(rustc -V)"
-            echo "cpu: $(lscpu 2>/dev/null | grep -m1 'Model name' || uname -m)"
+            echo "cpu: ${CPU_NAME}"
             echo ""
             ./target/release/examples/bench
           } | tee "bench_artifacts/bench_${{ matrix.label }}.txt"
-
+          ./target/release/examples/bench --csv "${{ matrix.label }}" "${CPU_NAME}" > "bench_artifacts/bench_${{ matrix.label }}.csv"
           {
-            echo "### Benchmark — \`${{ matrix.label }}\`"
+            echo "### Benchmark: \`${{ matrix.label }}\` (${CPU_NAME})"
             echo '```text'
             cat "bench_artifacts/bench_${{ matrix.label }}.txt"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload benchmark artifact
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
           name: bench-${{ matrix.label }}
-          path: bench_artifacts/bench_${{ matrix.label }}.txt
-          retention-days: 30
+          path: |
+            bench_artifacts/bench_${{ matrix.label }}.txt
+            bench_artifacts/bench_${{ matrix.label }}.csv
+
+  publish-charts:
+    name: Export Multi-ISA CSV & PNG Charts
+    needs: benchmark
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bench-*
+          path: downloaded_bench
+      - name: Merge CSVs and render multi-ISA PNG charts
+        run: |
+          python3 -m pip install --quiet matplotlib
+          mkdir -p multi_isa_report
+          python3 scripts/plot_ci_benchmarks.py             --input-dir downloaded_bench             --out-csv multi_isa_report/ci_multi_isa.csv             --out-png multi_isa_report/ci_multi_isa_throughput.png
+          {
+            echo "## Multi-ISA Benchmark CSV & PNG Exported"
+            echo "Download the \`bench-multi-isa-csv-and-png\` artifact for \`ci_multi_isa.csv\` and \`ci_multi_isa_throughput.png\`."
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bench-multi-isa-csv-and-png
+          path: |
+            multi_isa_report/ci_multi_isa.csv
+            multi_isa_report/ci_multi_isa_throughput.png

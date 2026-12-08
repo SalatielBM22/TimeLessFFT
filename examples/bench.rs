@@ -1,3 +1,4 @@
+use std::env;
 use std::hint::black_box;
 use std::time::Instant;
 use zldsp_fft::{Cfft, Complex, Rfft, detect_level};
@@ -102,22 +103,56 @@ fn bench_rfft_f64(order: usize, iters: usize) -> (f64, f64) {
 }
 
 fn main() {
-    println!("zldsp-fft benchmark (SIMD level: {:?})", detect_level());
+    let args: Vec<String> = env::args().collect();
+    let csv_mode = args.get(1).is_some_and(|a| a == "--csv");
+    let runner = args.get(2).map(String::as_str).unwrap_or("local");
+    let cpu = args.get(3).map(String::as_str).unwrap_or("unknown");
+    let level = format!("{:?}", detect_level());
+
+    let cases = [
+        (6, 50_000),
+        (7, 30_000),
+        (8, 15_000),
+        (9, 8_000),
+        (10, 4_000),
+        (11, 2_000),
+        (12, 1_000),
+        (13, 500),
+        (14, 250),
+        (15, 120),
+        (16, 40),
+    ];
+
+    if csv_mode {
+        println!("runner,cpu,simd_level,domain,dtype,N,median_us,mflops");
+        for &(order, iters) in &cases {
+            let n = 1usize << order;
+            let (c32_us, c32_mf) = bench_cfft_f32(order, iters);
+            let (c64_us, c64_mf) = bench_cfft_f64(order, iters);
+            let (r32_us, r32_mf) = bench_rfft_f32(order, iters);
+            let (r64_us, r64_mf) = bench_rfft_f64(order, iters);
+            println!("{runner},{cpu},{level},CFFT,f32,{n},{c32_us:.4},{c32_mf:.2}");
+            println!("{runner},{cpu},{level},CFFT,f64,{n},{c64_us:.4},{c64_mf:.2}");
+            println!("{runner},{cpu},{level},RFFT,f32,{n},{r32_us:.4},{r32_mf:.2}");
+            println!("{runner},{cpu},{level},RFFT,f64,{n},{r64_us:.4},{r64_mf:.2}");
+        }
+        return;
+    }
+
+    println!("zldsp-fft benchmark (SIMD level: {level})");
     println!(
         "{:>6} | {:>18} | {:>18} | {:>18} | {:>18}",
         "N", "CFFT f32", "CFFT f64", "RFFT f32", "RFFT f64"
     );
     println!("{}", "-".repeat(90));
-    for order in 6..=15 {
+    for &(order, iters) in &cases {
         let n = 1usize << order;
-        let iters = (400_000 / n).clamp(64, 20_000);
         let (c32_us, c32_mf) = bench_cfft_f32(order, iters);
         let (c64_us, c64_mf) = bench_cfft_f64(order, iters);
         let (r32_us, r32_mf) = bench_rfft_f32(order, iters);
         let (r64_us, r64_mf) = bench_rfft_f64(order, iters);
         println!(
-            "{:>6} | {:>7.2}us {:>6.0}MF | {:>7.2}us {:>6.0}MF | {:>7.2}us {:>6.0}MF | {:>7.2}us {:>6.0}MF",
-            n, c32_us, c32_mf, c64_us, c64_mf, r32_us, r32_mf, r64_us, r64_mf
+            "{n:>6} | {c32_us:>7.2}us {c32_mf:>6.0}MF | {c64_us:>7.2}us {c64_mf:>6.0}MF | {r32_us:>7.2}us {r32_mf:>6.0}MF | {r64_us:>7.2}us {r64_mf:>6.0}MF"
         );
     }
 }
