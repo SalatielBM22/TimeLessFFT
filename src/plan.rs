@@ -14,6 +14,7 @@ const CACHE_LINE_BYTES: usize = 64;
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[allow(dead_code)]
 pub(crate) enum StageType {
+    Radix16FirstPass,
     Radix8FirstPass,
     Radix4FirstPass,
     Radix4Width4,
@@ -84,11 +85,12 @@ fn generate_stockham_w<F: Float>(stages: &[StageType]) -> (Vec<F>, Vec<usize>) {
     let width4_size = 4usize.max(lanes);
     let mut w_strides = vec![0usize; stages.len()];
 
-    let mut width = if stages[0] == StageType::Radix4FirstPass {
-        4
-    } else {
-        8
+    let first_width = match stages[0] {
+        StageType::Radix4FirstPass => 4,
+        StageType::Radix16FirstPass => 16,
+        _ => 8,
     };
+    let mut width = first_width;
     for i in 1..stages.len() {
         match stages[i] {
             StageType::Radix4Width4 => {
@@ -113,11 +115,7 @@ fn generate_stockham_w<F: Float>(stages: &[StageType]) -> (Vec<F>, Vec<usize>) {
     let mut w = vec![F::ZERO; w_size];
 
     let mut offset = 0usize;
-    let mut width = if stages[0] == StageType::Radix4FirstPass {
-        4
-    } else {
-        8
-    };
+    let mut width = first_width;
     for i in 1..stages.len() {
         match stages[i] {
             StageType::Radix4Width4 => {
@@ -153,10 +151,17 @@ fn init_stockham_cfft_state<F: Float>(order: usize) -> (Vec<StageType>, Vec<F>, 
         let w = generate_order_4_5_w::<F>(order);
         (Vec::new(), w, Vec::new(), 0)
     } else {
-        // Optimal {R8, R4} pass-minimizing Stockham schedule (ceil(order / 3) passes).
+        // Optimal {R16, R8, R4} pass-minimizing Stockham schedule:
+        // For f32 with order % 3 == 1 (7, 10, 13, ...), R16First + R8* eliminates two R4 passes.
+        // For f64 (lanes == 2), R8First avoids 16-stream interleave pressure and stays faster.
         let mut stages = Vec::new();
-        stages.push(StageType::Radix8FirstPass);
-        let mut rem = order - 3;
+        let mut rem = if F::IS_F32 && order >= 7 && (order % 3) == 1 {
+            stages.push(StageType::Radix16FirstPass);
+            order - 4
+        } else {
+            stages.push(StageType::Radix8FirstPass);
+            order - 3
+        };
         while rem > 0 {
             match rem {
                 2 => {

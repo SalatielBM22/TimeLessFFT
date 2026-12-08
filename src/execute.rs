@@ -18,7 +18,7 @@ use crate::radix::{
     radix4_aosoa, radix4_dif_aosoa_depth_first, radix4_first_pass_aosoa,
     radix4_first_pass_dif_fused_aosoa, radix4_first_pass_fused_aosoa, radix4_last_pass_fused_aosoa,
     radix4_width4_aosoa, radix8_aosoa, radix8_first_pass_aosoa, radix8_first_pass_fused_aosoa,
-    radix8_last_pass_fused_aosoa,
+    radix8_last_pass_fused_aosoa, radix16_first_pass_aosoa, radix16_first_pass_fused_aosoa,
 };
 use crate::simd_ops::{FloatSimd, SimdVec};
 use crate::twiddle::rfft_lanes_for_order;
@@ -58,9 +58,13 @@ fn execute_stockham_cfft_fixed<
     let (buf0, buf1) = state.workspace.split_at_mut(two_stride);
     let w = &state.micro_w;
 
-    radix8_first_pass_fused_aosoa::<IS_FORWARD, S, F>(simd, input, buf1, n);
-    let mut width = 8usize;
-    let mut rem = ORDER - 3;
+    let (mut width, mut rem) = if F::IS_F32 && ORDER >= 7 && (ORDER % 3) == 1 {
+        radix16_first_pass_fused_aosoa::<IS_FORWARD, S, F>(simd, input, buf1, n);
+        (16usize, ORDER - 4)
+    } else {
+        radix8_first_pass_fused_aosoa::<IS_FORWARD, S, F>(simd, input, buf1, n);
+        (8usize, ORDER - 3)
+    };
     let mut w_off = 0usize;
     let mut in_is_buf0 = false;
 
@@ -182,16 +186,19 @@ fn execute_stockham_cfft<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
     let w = &state.micro_w;
     let w_strides = &state.micro_w_strides;
 
-    if stages[0] == StageType::Radix4FirstPass {
-        radix4_first_pass_fused_aosoa::<IS_FORWARD, S, F>(simd, input, buf1, n);
-    } else {
-        radix8_first_pass_fused_aosoa::<IS_FORWARD, S, F>(simd, input, buf1, n);
-    }
-
-    let mut width = if stages[0] == StageType::Radix4FirstPass {
-        4
-    } else {
-        8
+    let mut width = match stages[0] {
+        StageType::Radix4FirstPass => {
+            radix4_first_pass_fused_aosoa::<IS_FORWARD, S, F>(simd, input, buf1, n);
+            4
+        }
+        StageType::Radix16FirstPass => {
+            radix16_first_pass_fused_aosoa::<IS_FORWARD, S, F>(simd, input, buf1, n);
+            16
+        }
+        _ => {
+            radix8_first_pass_fused_aosoa::<IS_FORWARD, S, F>(simd, input, buf1, n);
+            8
+        }
     };
     let mut w_off = 0usize;
     let mut in_is_buf0 = false;
@@ -252,9 +259,13 @@ fn execute_stockham_micro_fixed<const ORDER: usize, S: Simd, F: FloatSimd<S>>(
     out_i: &mut [F],
 ) {
     let n = 1usize << ORDER;
-    radix8_first_pass_aosoa::<S, F>(simd, macro_leaf, micro_workspace, n);
-    let mut width = 8usize;
-    let mut rem = ORDER - 3;
+    let (mut width, mut rem) = if F::IS_F32 && ORDER >= 7 && (ORDER % 3) == 1 {
+        radix16_first_pass_aosoa::<S, F>(simd, macro_leaf, micro_workspace, n);
+        (16usize, ORDER - 4)
+    } else {
+        radix8_first_pass_aosoa::<S, F>(simd, macro_leaf, micro_workspace, n);
+        (8usize, ORDER - 3)
+    };
     let mut w_off = 0usize;
     let mut in_is_leaf = false;
 
@@ -363,16 +374,19 @@ fn execute_stockham_micro<S: Simd, F: FloatSimd<S>>(
     }
     let n = 1usize << micro_order;
 
-    if stages[0] == StageType::Radix4FirstPass {
-        radix4_first_pass_aosoa::<S, F>(simd, macro_leaf, micro_workspace, n);
-    } else {
-        radix8_first_pass_aosoa::<S, F>(simd, macro_leaf, micro_workspace, n);
-    }
-
-    let mut width = if stages[0] == StageType::Radix4FirstPass {
-        4
-    } else {
-        8
+    let mut width = match stages[0] {
+        StageType::Radix4FirstPass => {
+            radix4_first_pass_aosoa::<S, F>(simd, macro_leaf, micro_workspace, n);
+            4
+        }
+        StageType::Radix16FirstPass => {
+            radix16_first_pass_aosoa::<S, F>(simd, macro_leaf, micro_workspace, n);
+            16
+        }
+        _ => {
+            radix8_first_pass_aosoa::<S, F>(simd, macro_leaf, micro_workspace, n);
+            8
+        }
     };
     let mut w_off = 0usize;
     let mut in_is_leaf = false;
