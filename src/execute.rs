@@ -281,7 +281,10 @@ fn execute_stockham_cfft<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
 
 /// Compile-time specialized L1-resident Stockham micro-FFT for `ORDER >= 6` using `{R8, R4}`.
 #[cfg_attr(target_arch = "aarch64", inline)]
-#[cfg_attr(not(target_arch = "aarch64"), inline(always))]
+#[cfg_attr(
+    all(not(target_arch = "aarch64"), not(debug_assertions)),
+    inline(always)
+)]
 fn execute_stockham_micro_fixed<const ORDER: usize, S: Simd, F: FloatSimd<S>>(
     simd: S,
     w: &[F],

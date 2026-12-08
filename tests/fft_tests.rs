@@ -1,6 +1,9 @@
 use std::f64::consts::TAU;
 use zldsp_fft::{Cfft, Complex, Level, Rfft};
 
+#[path = "golden/mpmath_golden.rs"]
+mod mpmath_golden;
+
 fn lcg(seed: &mut u64) -> f64 {
     *seed = seed
         .wrapping_mul(6364136223846793005)
@@ -386,25 +389,53 @@ fn test_rfft_large_hybrid_roundtrip() {
 
 #[test]
 fn test_bailey_order16_roundtrip_parseval_and_metrology() {
-    // 1. Metrological SNR (> 120 dB f32, > 290 dB f64) and Parseval checks on N = 64..1024
-    let mut seed = 0xCAFE_BABE_1234_5678u64;
-    for order in [6usize, 7, 8, 9, 10] {
+    // 1. Metrological SNR against >=128-bit (169-bit) `mpmath` golden reference vectors
+    //    (never validating `f64` against an `f64` oracle).
+    type GoldenCase = (usize, &'static [(u64, u64)], &'static [(u64, u64)]);
+    let golden_cases: &[GoldenCase] = &[
+        (
+            6,
+            mpmath_golden::CFFT_F64_N64_IN_BITS,
+            mpmath_golden::CFFT_F64_N64_REF_BITS,
+        ),
+        (
+            7,
+            mpmath_golden::CFFT_F64_N128_IN_BITS,
+            mpmath_golden::CFFT_F64_N128_REF_BITS,
+        ),
+        (
+            8,
+            mpmath_golden::CFFT_F64_N256_IN_BITS,
+            mpmath_golden::CFFT_F64_N256_REF_BITS,
+        ),
+        (
+            9,
+            mpmath_golden::CFFT_F64_N512_IN_BITS,
+            mpmath_golden::CFFT_F64_N512_REF_BITS,
+        ),
+        (
+            10,
+            mpmath_golden::CFFT_F64_N1024_IN_BITS,
+            mpmath_golden::CFFT_F64_N1024_REF_BITS,
+        ),
+    ];
+
+    for &(order, in_bits, ref_bits) in golden_cases {
         let n = 1usize << order;
-        let x64: Vec<Complex<f64>> = (0..n)
-            .map(|_| Complex::new(lcg(&mut seed), lcg(&mut seed)))
+        let x64: Vec<Complex<f64>> = in_bits
+            .iter()
+            .map(|&(r, i)| Complex::new(f64::from_bits(r), f64::from_bits(i)))
             .collect();
+        let ref64: Vec<Complex<f64>> = ref_bits
+            .iter()
+            .map(|&(r, i)| Complex::new(f64::from_bits(r), f64::from_bits(i)))
+            .collect();
+
+        // f32 against 169-bit mpmath reference (quantized to f64)
         let x32: Vec<Complex<f32>> = x64
             .iter()
             .map(|c| Complex::new(c.re as f32, c.im as f32))
             .collect();
-        let x32_as_64: Vec<Complex<f64>> = x32
-            .iter()
-            .map(|c| Complex::new(c.re as f64, c.im as f64))
-            .collect();
-
-        let ref32 = dft_ref(&x32_as_64, true);
-        let ref64 = dft_ref(&x64, true);
-
         let mut c32 = Cfft::<f32>::new(order);
         let mut out32 = vec![Complex::default(); n];
         c32.forward_aos(&x32, &mut out32);
@@ -414,18 +445,19 @@ fn test_bailey_order16_roundtrip_parseval_and_metrology() {
         let mut in_e32 = 0.0f64;
         let mut out_e32 = 0.0f64;
         for i in 0..n {
-            let dr = out32[i].re as f64 - ref32[i].re;
-            let di = out32[i].im as f64 - ref32[i].im;
+            let dr = out32[i].re as f64 - ref64[i].re;
+            let di = out32[i].im as f64 - ref64[i].im;
             err32 += dr * dr + di * di;
-            sig32 += ref32[i].re * ref32[i].re + ref32[i].im * ref32[i].im;
+            sig32 += ref64[i].re * ref64[i].re + ref64[i].im * ref64[i].im;
             in_e32 += (x32[i].re as f64).powi(2) + (x32[i].im as f64).powi(2);
             out_e32 += (out32[i].re as f64).powi(2) + (out32[i].im as f64).powi(2);
         }
         let snr32 = 10.0 * (sig32 / err32.max(1e-300)).log10();
         let pars32 = ((out_e32 / n as f64) - in_e32).abs() / in_e32;
-        assert!(snr32 > 120.0, "f32 SNR too low at N={n}: {snr32:.2} dB");
-        assert!(pars32 < 1e-5, "f32 Parseval error at N={n}: {pars32:.2e}");
+        assert!(snr32 > 130.0, "f32 SNR too low at N={n}: {snr32:.2} dB");
+        assert!(pars32 < 1e-6, "f32 Parseval error at N={n}: {pars32:.2e}");
 
+        // f64 against 169-bit mpmath golden reference (> 305 dB)
         let mut c64 = Cfft::<f64>::new(order);
         let mut out64 = vec![Complex::default(); n];
         c64.forward_aos(&x64, &mut out64);
@@ -444,8 +476,8 @@ fn test_bailey_order16_roundtrip_parseval_and_metrology() {
         }
         let snr64 = 10.0 * (sig64 / err64.max(1e-320)).log10();
         let pars64 = ((out_e64 / n as f64) - in_e64).abs() / in_e64;
-        assert!(snr64 > 255.0, "f64 SNR too low at N={n}: {snr64:.2} dB");
-        assert!(pars64 < 1e-13, "f64 Parseval error at N={n}: {pars64:.2e}");
+        assert!(snr64 > 305.0, "f64 SNR too low at N={n}: {snr64:.2} dB");
+        assert!(pars64 < 1e-14, "f64 Parseval error at N={n}: {pars64:.2e}");
     }
 
     // 2. Bailey 4-Step Batched AoSoA verification at order = 16 (N = 65536) for f32 & f64

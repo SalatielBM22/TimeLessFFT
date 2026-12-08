@@ -59,7 +59,7 @@ fn store_r8_block_256<S: Simd, F: Float, V: SimdVec<S, F>>(
     }
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn radix8_first_256<const IS_FORWARD: bool, S: Simd, F: Float, V: SimdVec<S, F>>(
     simd: S,
     input: &ComplexIn<'_, F>,
@@ -79,7 +79,7 @@ fn radix8_first_256<const IS_FORWARD: bool, S: Simd, F: Float, V: SimdVec<S, F>>
     }
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn radix16_first_256<const IS_FORWARD: bool, S: Simd, F: Float, V: SimdVec<S, F>>(
     simd: S,
     input: &ComplexIn<'_, F>,
@@ -204,7 +204,7 @@ fn r8_tw_bfly_256<S: Simd, F: Float, V: SimdVec<S, F>>(
     crate::codelets::radix8_butterfly_fwd_symbolic::<S, F, V>(simd, x)
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn radix8_stage_256<S: Simd, F: Float, V: SimdVec<S, F>>(
     simd: S,
     in_aosoa: &[F],
@@ -283,7 +283,7 @@ fn radix8_stage_256<S: Simd, F: Float, V: SimdVec<S, F>>(
     }
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn radix4_stage_256<S: Simd, F: Float, V: SimdVec<S, F>>(
     simd: S,
     in_aosoa: &[F],
@@ -364,7 +364,7 @@ fn radix4_stage_256<S: Simd, F: Float, V: SimdVec<S, F>>(
     }
 }
 
-#[inline(always)]
+#[cfg_attr(not(debug_assertions), inline(always))]
 fn radix8_last_256<const IS_FORWARD: bool, S: Simd, F: Float, V: SimdVec<S, F>>(
     simd: S,
     in_aosoa: &[F],

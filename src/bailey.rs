@@ -202,7 +202,10 @@ impl<F: Float> BaileyState<F> {
 }
 
 #[cfg_attr(target_arch = "aarch64", inline(never))]
-#[cfg_attr(not(target_arch = "aarch64"), inline(always))]
+#[cfg_attr(
+    all(not(target_arch = "aarch64"), not(debug_assertions)),
+    inline(always)
+)]
 fn vert_r8_first<S: Simd, F: Float, V: SimdVec<S, F>>(
     simd: S,
     in_buf: &[F],
@@ -258,7 +261,10 @@ fn vert_r8_first<S: Simd, F: Float, V: SimdVec<S, F>>(
 }
 
 #[cfg_attr(target_arch = "aarch64", inline(never))]
-#[cfg_attr(not(target_arch = "aarch64"), inline(always))]
+#[cfg_attr(
+    all(not(target_arch = "aarch64"), not(debug_assertions)),
+    inline(always)
+)]
 fn vert_r16_first<S: Simd, F: Float, V: SimdVec<S, F>>(
     simd: S,
     in_buf: &[F],
@@ -307,7 +313,10 @@ fn vert_r16_first<S: Simd, F: Float, V: SimdVec<S, F>>(
 }
 
 #[cfg_attr(target_arch = "aarch64", inline(never))]
-#[cfg_attr(not(target_arch = "aarch64"), inline(always))]
+#[cfg_attr(
+    all(not(target_arch = "aarch64"), not(debug_assertions)),
+    inline(always)
+)]
 fn vert_r8_stage<S: Simd, F: Float, V: SimdVec<S, F>>(
     simd: S,
     in_buf: &[F],
@@ -395,7 +404,10 @@ fn vert_r8_stage<S: Simd, F: Float, V: SimdVec<S, F>>(
 }
 
 #[cfg_attr(target_arch = "aarch64", inline(never))]
-#[cfg_attr(not(target_arch = "aarch64"), inline(always))]
+#[cfg_attr(
+    all(not(target_arch = "aarch64"), not(debug_assertions)),
+    inline(always)
+)]
 fn vert_r4_stage<S: Simd, F: Float, V: SimdVec<S, F>>(
     simd: S,
     in_buf: &[F],
