@@ -1102,6 +1102,7 @@ fn radix8_last_soa<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
             let (r4s, rest) = rest.split_at_mut(oct_n_complex);
             let (r5s, rest) = rest.split_at_mut(oct_n_complex);
             let (r6s, r7s) = rest.split_at_mut(oct_n_complex);
+            let r7s = &mut r7s[..oct_n_complex];
             let (i0s, rest) = im[..n].split_at_mut(oct_n_complex);
             let (i1s, rest) = rest.split_at_mut(oct_n_complex);
             let (i2s, rest) = rest.split_at_mut(oct_n_complex);
@@ -1109,6 +1110,7 @@ fn radix8_last_soa<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
             let (i4s, rest) = rest.split_at_mut(oct_n_complex);
             let (i5s, rest) = rest.split_at_mut(oct_n_complex);
             let (i6s, i7s) = rest.split_at_mut(oct_n_complex);
+            let i7s = &mut i7s[..oct_n_complex];
 
             // Tile in small L1-resident blocks of 8 lane-groups so all 8 outputs stay in
             // registers without exceeding GPR count for 25 simultaneous stream pointers.
@@ -1936,18 +1938,36 @@ pub(crate) fn radix16_first_pass_aosoa<S: Simd, F: FloatSimd<S>>(
             let (s12, rest) = rest.split_at(step);
             let (s13, rest) = rest.split_at(step);
             let (s14, s15) = rest.split_at(step);
-            let srcs = [
-                s0, s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13, s14, s15,
-            ];
+            let s15 = &s15[..step];
+
+            #[inline(always)]
+            fn load_aosoa<S: Simd, F: FloatSimd<S>>(simd: S, s: &[F]) -> (F::Vec, F::Vec) {
+                let (rs, is) = s.split_at(F::LANES);
+                (F::Vec::load_slice(simd, rs), F::Vec::load_slice(simd, is))
+            }
 
             let mut off = 0usize;
             for out_blk in out_aosoa[..n << 1].chunks_exact_mut(out_step) {
                 let end = off + pair;
                 if end <= step {
-                    let x: [(F::Vec, F::Vec); 16] = core::array::from_fn(|m| {
-                        let (rs, is) = srcs[m][off..end].split_at(lanes);
-                        (F::Vec::load_slice(simd, rs), F::Vec::load_slice(simd, is))
-                    });
+                    let x = [
+                        load_aosoa::<S, F>(simd, &s0[off..end]),
+                        load_aosoa::<S, F>(simd, &s1[off..end]),
+                        load_aosoa::<S, F>(simd, &s2[off..end]),
+                        load_aosoa::<S, F>(simd, &s3[off..end]),
+                        load_aosoa::<S, F>(simd, &s4[off..end]),
+                        load_aosoa::<S, F>(simd, &s5[off..end]),
+                        load_aosoa::<S, F>(simd, &s6[off..end]),
+                        load_aosoa::<S, F>(simd, &s7[off..end]),
+                        load_aosoa::<S, F>(simd, &s8[off..end]),
+                        load_aosoa::<S, F>(simd, &s9[off..end]),
+                        load_aosoa::<S, F>(simd, &s10[off..end]),
+                        load_aosoa::<S, F>(simd, &s11[off..end]),
+                        load_aosoa::<S, F>(simd, &s12[off..end]),
+                        load_aosoa::<S, F>(simd, &s13[off..end]),
+                        load_aosoa::<S, F>(simd, &s14[off..end]),
+                        load_aosoa::<S, F>(simd, &s15[off..end]),
+                    ];
                     radix16_butterfly_store_aosoa::<S, F>(simd, x, out_blk);
                 }
                 off = end;
@@ -1985,17 +2005,30 @@ fn radix16_first_aos<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
             let (s12, rest) = rest.split_at(step);
             let (s13, rest) = rest.split_at(step);
             let (s14, s15) = rest.split_at(step);
-            let srcs = [
-                s0, s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13, s14, s15,
-            ];
+            let s15 = &s15[..step];
 
             let mut off = 0usize;
             for out_blk in out_aosoa[..n << 1].chunks_exact_mut(out_step) {
                 let end = off + lanes;
                 if end <= step {
-                    let x: [(F::Vec, F::Vec); 16] = core::array::from_fn(|m| {
-                        F::Vec::load_aos_slice::<IS_FORWARD>(simd, &srcs[m][off..end])
-                    });
+                    let x = [
+                        F::Vec::load_aos_slice::<IS_FORWARD>(simd, &s0[off..end]),
+                        F::Vec::load_aos_slice::<IS_FORWARD>(simd, &s1[off..end]),
+                        F::Vec::load_aos_slice::<IS_FORWARD>(simd, &s2[off..end]),
+                        F::Vec::load_aos_slice::<IS_FORWARD>(simd, &s3[off..end]),
+                        F::Vec::load_aos_slice::<IS_FORWARD>(simd, &s4[off..end]),
+                        F::Vec::load_aos_slice::<IS_FORWARD>(simd, &s5[off..end]),
+                        F::Vec::load_aos_slice::<IS_FORWARD>(simd, &s6[off..end]),
+                        F::Vec::load_aos_slice::<IS_FORWARD>(simd, &s7[off..end]),
+                        F::Vec::load_aos_slice::<IS_FORWARD>(simd, &s8[off..end]),
+                        F::Vec::load_aos_slice::<IS_FORWARD>(simd, &s9[off..end]),
+                        F::Vec::load_aos_slice::<IS_FORWARD>(simd, &s10[off..end]),
+                        F::Vec::load_aos_slice::<IS_FORWARD>(simd, &s11[off..end]),
+                        F::Vec::load_aos_slice::<IS_FORWARD>(simd, &s12[off..end]),
+                        F::Vec::load_aos_slice::<IS_FORWARD>(simd, &s13[off..end]),
+                        F::Vec::load_aos_slice::<IS_FORWARD>(simd, &s14[off..end]),
+                        F::Vec::load_aos_slice::<IS_FORWARD>(simd, &s15[off..end]),
+                    ];
                     radix16_butterfly_store_aosoa::<S, F>(simd, x, out_blk);
                 }
                 off = end;
@@ -2034,17 +2067,30 @@ fn radix16_first_interleaved<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
             let (s12, rest) = rest.split_at(step);
             let (s13, rest) = rest.split_at(step);
             let (s14, s15) = rest.split_at(step);
-            let srcs = [
-                s0, s1, s2, s3, s4, s5, s6, s7, s8, s9, s10, s11, s12, s13, s14, s15,
-            ];
+            let s15 = &s15[..step];
 
             let mut off = 0usize;
             for out_blk in out_aosoa[..n << 1].chunks_exact_mut(out_step) {
                 let end = off + pair;
                 if end <= step {
-                    let x: [(F::Vec, F::Vec); 16] = core::array::from_fn(|m| {
-                        F::Vec::load_interleaved_slice::<IS_FORWARD>(simd, &srcs[m][off..end])
-                    });
+                    let x = [
+                        F::Vec::load_interleaved_slice::<IS_FORWARD>(simd, &s0[off..end]),
+                        F::Vec::load_interleaved_slice::<IS_FORWARD>(simd, &s1[off..end]),
+                        F::Vec::load_interleaved_slice::<IS_FORWARD>(simd, &s2[off..end]),
+                        F::Vec::load_interleaved_slice::<IS_FORWARD>(simd, &s3[off..end]),
+                        F::Vec::load_interleaved_slice::<IS_FORWARD>(simd, &s4[off..end]),
+                        F::Vec::load_interleaved_slice::<IS_FORWARD>(simd, &s5[off..end]),
+                        F::Vec::load_interleaved_slice::<IS_FORWARD>(simd, &s6[off..end]),
+                        F::Vec::load_interleaved_slice::<IS_FORWARD>(simd, &s7[off..end]),
+                        F::Vec::load_interleaved_slice::<IS_FORWARD>(simd, &s8[off..end]),
+                        F::Vec::load_interleaved_slice::<IS_FORWARD>(simd, &s9[off..end]),
+                        F::Vec::load_interleaved_slice::<IS_FORWARD>(simd, &s10[off..end]),
+                        F::Vec::load_interleaved_slice::<IS_FORWARD>(simd, &s11[off..end]),
+                        F::Vec::load_interleaved_slice::<IS_FORWARD>(simd, &s12[off..end]),
+                        F::Vec::load_interleaved_slice::<IS_FORWARD>(simd, &s13[off..end]),
+                        F::Vec::load_interleaved_slice::<IS_FORWARD>(simd, &s14[off..end]),
+                        F::Vec::load_interleaved_slice::<IS_FORWARD>(simd, &s15[off..end]),
+                    ];
                     radix16_butterfly_store_aosoa::<S, F>(simd, x, out_blk);
                 }
                 off = end;
@@ -2083,9 +2129,7 @@ fn radix16_first_soa<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
             let (r12, rest) = rest.split_at(step);
             let (r13, rest) = rest.split_at(step);
             let (r14, r15) = rest.split_at(step);
-            let rs = [
-                r0, r1, r2, r3, r4, r5, r6, r7, r8, r9, r10, r11, r12, r13, r14, r15,
-            ];
+            let r15 = &r15[..step];
 
             let (i0, rest) = im[..n].split_at(step);
             let (i1, rest) = rest.split_at(step);
@@ -2102,19 +2146,41 @@ fn radix16_first_soa<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
             let (i12, rest) = rest.split_at(step);
             let (i13, rest) = rest.split_at(step);
             let (i14, i15) = rest.split_at(step);
-            let is = [
-                i0, i1, i2, i3, i4, i5, i6, i7, i8, i9, i10, i11, i12, i13, i14, i15,
-            ];
+            let i15 = &i15[..step];
+
+            #[inline(always)]
+            fn load_soa<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
+                simd: S,
+                rs: &[F],
+                is: &[F],
+            ) -> (F::Vec, F::Vec) {
+                let rv = F::Vec::load_slice(simd, rs);
+                let iv = F::Vec::load_slice(simd, is);
+                if IS_FORWARD { (rv, iv) } else { (iv, rv) }
+            }
 
             let mut off = 0usize;
             for out_blk in out_aosoa[..n << 1].chunks_exact_mut(out_step) {
                 let end = off + lanes;
                 if end <= step {
-                    let x: [(F::Vec, F::Vec); 16] = core::array::from_fn(|m| {
-                        let rv = F::Vec::load_slice(simd, &rs[m][off..end]);
-                        let iv = F::Vec::load_slice(simd, &is[m][off..end]);
-                        if IS_FORWARD { (rv, iv) } else { (iv, rv) }
-                    });
+                    let x = [
+                        load_soa::<IS_FORWARD, S, F>(simd, &r0[off..end], &i0[off..end]),
+                        load_soa::<IS_FORWARD, S, F>(simd, &r1[off..end], &i1[off..end]),
+                        load_soa::<IS_FORWARD, S, F>(simd, &r2[off..end], &i2[off..end]),
+                        load_soa::<IS_FORWARD, S, F>(simd, &r3[off..end], &i3[off..end]),
+                        load_soa::<IS_FORWARD, S, F>(simd, &r4[off..end], &i4[off..end]),
+                        load_soa::<IS_FORWARD, S, F>(simd, &r5[off..end], &i5[off..end]),
+                        load_soa::<IS_FORWARD, S, F>(simd, &r6[off..end], &i6[off..end]),
+                        load_soa::<IS_FORWARD, S, F>(simd, &r7[off..end], &i7[off..end]),
+                        load_soa::<IS_FORWARD, S, F>(simd, &r8[off..end], &i8[off..end]),
+                        load_soa::<IS_FORWARD, S, F>(simd, &r9[off..end], &i9[off..end]),
+                        load_soa::<IS_FORWARD, S, F>(simd, &r10[off..end], &i10[off..end]),
+                        load_soa::<IS_FORWARD, S, F>(simd, &r11[off..end], &i11[off..end]),
+                        load_soa::<IS_FORWARD, S, F>(simd, &r12[off..end], &i12[off..end]),
+                        load_soa::<IS_FORWARD, S, F>(simd, &r13[off..end], &i13[off..end]),
+                        load_soa::<IS_FORWARD, S, F>(simd, &r14[off..end], &i14[off..end]),
+                        load_soa::<IS_FORWARD, S, F>(simd, &r15[off..end], &i15[off..end]),
+                    ];
                     radix16_butterfly_store_aosoa::<S, F>(simd, x, out_blk);
                 }
                 off = end;
