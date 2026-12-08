@@ -32,7 +32,8 @@ pub use types::{Complex, Float};
 
 use execute::{
     SpectrumIn, execute_cfft, execute_rfft_backward_pre, execute_rfft_convolve,
-    execute_rfft_forward_post, execute_rfft_forward_sqr_mag_post,
+    execute_rfft_forward_post, execute_rfft_forward_post_inplace,
+    execute_rfft_forward_sqr_mag_post,
 };
 use plan::{CfftState, get_cache_color_padding};
 use simd_ops::FloatSimd;
@@ -48,8 +49,8 @@ pub fn detect_level() -> Level {
 /// Complex-to-complex power-of-two FFT (`Cfft<f32>` or `Cfft<f64>`).
 ///
 /// Unnormalized convention matching `ZL-Audio/zldsp_fft`:
-/// - Forward: $X[k] = \sum_{n=0}^{N-1} x[n] e^{-i 2\pi k n / N}$
-/// - Backward: $x[n] = \sum_{k=0}^{N-1} X[k] e^{+i 2\pi k n / N}$ (`backward(forward(x)) == N * x`)
+/// - Forward: `X[k] = sum_{n=0}^{N-1} x[n] * exp(-i * 2*pi * k * n / N)`
+/// - Backward: `x[n] = sum_{k=0}^{N-1} X[k] * exp(+i * 2*pi * k * n / N)` (`backward(forward(x)) == N * x`)
 pub struct Cfft<F: Float> {
     state: CfftState<F>,
     level: Level,
@@ -57,7 +58,7 @@ pub struct Cfft<F: Float> {
 
 impl<F: Float> Cfft<F>
 where
-    F: for<'a> FloatSimdSealed,
+    F: FloatSimdSealed,
 {
     /// Create a new `Cfft` plan of size `1 << order` using the best detected SIMD level.
     pub fn new(order: usize) -> Self {
@@ -100,12 +101,7 @@ where
     }
 
     /// Forward CFFT: AoS -> SoA.
-    pub fn forward_aos_to_soa(
-        &mut self,
-        input: &[Complex<F>],
-        out_re: &mut [F],
-        out_im: &mut [F],
-    ) {
+    pub fn forward_aos_to_soa(&mut self, input: &[Complex<F>], out_re: &mut [F], out_im: &mut [F]) {
         assert!(
             input.len() >= self.size()
                 && out_re.len() >= self.size()
@@ -132,9 +128,7 @@ where
     /// Forward CFFT: SoA -> AoS.
     pub fn forward_soa_to_aos(&mut self, in_re: &[F], in_im: &[F], output: &mut [Complex<F>]) {
         assert!(
-            in_re.len() >= self.size()
-                && in_im.len() >= self.size()
-                && output.len() >= self.size()
+            in_re.len() >= self.size() && in_im.len() >= self.size() && output.len() >= self.size()
         );
         self.run::<true>(ComplexIn::SoA(in_re, in_im), ComplexOut::AoS(output));
     }
@@ -142,21 +136,13 @@ where
     /// Backward CFFT: SoA -> AoS.
     pub fn backward_soa_to_aos(&mut self, in_re: &[F], in_im: &[F], output: &mut [Complex<F>]) {
         assert!(
-            in_re.len() >= self.size()
-                && in_im.len() >= self.size()
-                && output.len() >= self.size()
+            in_re.len() >= self.size() && in_im.len() >= self.size() && output.len() >= self.size()
         );
         self.run::<false>(ComplexIn::SoA(in_re, in_im), ComplexOut::AoS(output));
     }
 
     /// Forward CFFT: SoA -> SoA.
-    pub fn forward_soa(
-        &mut self,
-        in_re: &[F],
-        in_im: &[F],
-        out_re: &mut [F],
-        out_im: &mut [F],
-    ) {
+    pub fn forward_soa(&mut self, in_re: &[F], in_im: &[F], out_re: &mut [F], out_im: &mut [F]) {
         assert!(
             in_re.len() >= self.size()
                 && in_im.len() >= self.size()
@@ -170,13 +156,7 @@ where
     }
 
     /// Backward CFFT: SoA -> SoA.
-    pub fn backward_soa(
-        &mut self,
-        in_re: &[F],
-        in_im: &[F],
-        out_re: &mut [F],
-        out_im: &mut [F],
-    ) {
+    pub fn backward_soa(&mut self, in_re: &[F], in_im: &[F], out_re: &mut [F], out_im: &mut [F]) {
         assert!(
             in_re.len() >= self.size()
                 && in_im.len() >= self.size()
@@ -217,7 +197,7 @@ pub struct Rfft<F: Float> {
 
 impl<F: Float> Rfft<F>
 where
-    F: for<'a> FloatSimdSealed,
+    F: FloatSimdSealed,
 {
     /// Create a new `Rfft` plan of size `1 << order` (`order >= 1`) using the best detected SIMD level.
     pub fn new(order: usize) -> Self {
@@ -372,13 +352,7 @@ where
     }
 
     /// Fused RFFT circular convolution with a SoA complex spectrum (`size / 2 + 1` each).
-    pub fn convolve_soa(
-        &mut self,
-        input: &[F],
-        spec_re: &[F],
-        spec_im: &[F],
-        output: &mut [F],
-    ) {
+    pub fn convolve_soa(&mut self, input: &[F], spec_re: &[F], spec_im: &[F], output: &mut [F]) {
         assert!(
             input.len() >= self.rfft_size
                 && spec_re.len() >= self.spectrum_size()
@@ -486,11 +460,16 @@ fn run_rfft_forward_simd<S: Simd, F: FloatSimd<S>>(
     rfft_w: &[F],
 ) {
     let inp = ComplexIn::Interleaved(input);
-    {
-        let mut mid = ComplexOut::SoA(buf_re, buf_im);
-        execute_cfft::<true, S, F>(simd, state, &inp, &mut mid);
+    if state.num_macro_stages != 0 {
+        execute_cfft::<true, S, F>(simd, state, &inp, output);
+        execute_rfft_forward_post_inplace::<S, F>(simd, output, state.cfft_order, rfft_w);
+    } else {
+        {
+            let mut mid = ComplexOut::SoA(buf_re, buf_im);
+            execute_cfft::<true, S, F>(simd, state, &inp, &mut mid);
+        }
+        execute_rfft_forward_post::<S, F>(simd, buf_re, buf_im, output, state.cfft_order, rfft_w);
     }
-    execute_rfft_forward_post::<S, F>(simd, buf_re, buf_im, output, state.cfft_order, rfft_w);
 }
 
 #[inline(always)]

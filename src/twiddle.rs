@@ -192,10 +192,7 @@ impl SplitTable {
 }
 
 /// Call `write(m, k, p)` for forward radix-4 root at `(m + 1) * k`, `m in 0..3`.
-pub(crate) fn generate_radix4<F: Float, W: FnMut(usize, usize, Pair<F>)>(
-    n: usize,
-    mut write: W,
-) {
+pub(crate) fn generate_radix4<F: Float, W: FnMut(usize, usize, Pair<F>)>(n: usize, mut write: W) {
     let quarter = n / 4;
     let half_n = n / 2;
     let last = n / 8;
@@ -208,7 +205,7 @@ pub(crate) fn generate_radix4<F: Float, W: FnMut(usize, usize, Pair<F>)>(
         if index < half_n && (index & 1) == 0 {
             write(1, index / 2, p);
         }
-        if index % 3 == 0 {
+        if index.is_multiple_of(3) {
             write(2, index / 3, p);
         }
     };

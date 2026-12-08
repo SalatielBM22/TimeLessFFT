@@ -122,7 +122,7 @@ pub(crate) fn execute_cfft_order_3<const IS_FORWARD: bool, F: Float>(
     output.store_scalar::<IS_FORWARD>(7, y03_r - v3_r, y03_i - v3_i);
 }
 
-#[inline(always)]
+#[inline(never)]
 pub(crate) fn execute_cfft_order_4<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
     simd: S,
     input: &ComplexIn<'_, F>,
@@ -207,7 +207,7 @@ pub(crate) fn execute_cfft_order_4<const IS_FORWARD: bool, S: Simd, F: FloatSimd
     }
 }
 
-#[inline(always)]
+#[inline(never)]
 pub(crate) fn execute_cfft_order_5<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
     simd: S,
     input: &ComplexIn<'_, F>,
@@ -314,7 +314,9 @@ pub(crate) fn execute_cfft_order_5<const IS_FORWARD: bool, S: Simd, F: FloatSimd
         let upper_i3 = z03_i.interleave_high(z13_i);
 
         let base = index * 8;
-        F::Vec::store_interleaved4(simd, lower_r0, lower_r1, lower_r2, lower_r3, &mut tmp_r, base);
+        F::Vec::store_interleaved4(
+            simd, lower_r0, lower_r1, lower_r2, lower_r3, &mut tmp_r, base,
+        );
         F::Vec::store_interleaved4(
             simd,
             upper_r0,
@@ -324,7 +326,9 @@ pub(crate) fn execute_cfft_order_5<const IS_FORWARD: bool, S: Simd, F: FloatSimd
             &mut tmp_r,
             base + lanes * 4,
         );
-        F::Vec::store_interleaved4(simd, lower_i0, lower_i1, lower_i2, lower_i3, &mut tmp_i, base);
+        F::Vec::store_interleaved4(
+            simd, lower_i0, lower_i1, lower_i2, lower_i3, &mut tmp_i, base,
+        );
         F::Vec::store_interleaved4(
             simd,
             upper_i0,
