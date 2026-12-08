@@ -3,10 +3,11 @@
 //!
 //! # Features
 //! - `#![forbid(unsafe_code)]` and `#![no_std]` (requires `alloc` for plan construction).
-//! - Runtime SIMD dispatch via `fearless_simd` (NEON, SSE2/SSE4/AVX2/AVX-512, WASM SIMD128, Fallback).
-//! - Complex FFT (`Cfft<f32>` / `Cfft<f64>`) supporting AoS and SoA layouts.
+//! - Runtime 128-bit & 256-bit SIMD dispatch via `fearless_simd` (ARM64 NEON with `KB=2` unroll, x86-64 SSE4.2/AVX2+FMA/AVX-512, WASM SIMD128, Fallback).
+//! - Build-time `FFTL.jl`-inspired pending-phase symbolic `R8`/`R16` codelets (0 NEON `fneg`), L1/L2 Stockham, Hybrid DIF, and 2-pass Bailey 4-Step Batched AoSoA for large sizes.
+//! - Complex FFT (`Cfft<f32>` / `Cfft<f64>`) supporting AoS, interleaved, and SoA layouts.
 //! - Real FFT (`Rfft<f32>` / `Rfft<f64>`) with forward/backward, squared magnitude, and fused convolution.
-//! - Sub-ULP twiddle factor generation using double-double arithmetic and first-octant anchors.
+//! - Sub-ULP twiddle factor generation using double-double arithmetic and first-octant anchors, verified against a 169-bit `mpmath` oracle.
 
 #![no_std]
 #![forbid(unsafe_code)]

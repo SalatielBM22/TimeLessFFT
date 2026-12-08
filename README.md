@@ -1,50 +1,72 @@
 # zldsp-fft
 
 [![CI](https://github.com/SalatielBM22/zldsp-fft-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/SalatielBM22/zldsp-fft-rs/actions/workflows/ci.yml)
-[![Safe Rust](https://img.shields.io/badge/unsafe-forbidden-brightgreen.svg)](#assembly--safety-verification)
+[![Benchmarks](https://github.com/SalatielBM22/zldsp-fft-rs/actions/workflows/bench.yml/badge.svg)](https://github.com/SalatielBM22/zldsp-fft-rs/actions/workflows/bench.yml)
+[![Safe Rust](https://img.shields.io/badge/unsafe-forbidden-brightgreen.svg)](#assembly-metrology--safety-verification)
 [![no_std](https://img.shields.io/badge/no__std-compatible-blue.svg)](#highlights)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-orange.svg)](LICENSE)
 
-High-performance, 100% safe (`#![forbid(unsafe_code)]`), `#![no_std]` Rust port of [ZL-Audio/zldsp_fft](https://github.com/ZL-Audio/zldsp_fft) powered by [`fearless_simd`](https://github.com/linebender/fearless_simd) and enhanced with build-time **`FFTL.jl`-inspired pending-phase symbolic `R8`/`R16` codelets**.
+High-performance, 100% safe (`#![forbid(unsafe_code)]`), `#![no_std]` Rust port of [ZL-Audio/zldsp_fft](https://github.com/ZL-Audio/zldsp_fft) powered by [`fearless_simd`](https://github.com/linebender/fearless_simd) and enhanced with build-time **`FFTL.jl`-inspired pending-phase symbolic `R8`/`R16` codelets**, **256-bit AVX2/AVX-512 Stockham**, **AArch64 NEON `KB = 2` radix-4 unrolling**, and **2-pass Bailey 4-Step Batched AoSoA**.
 
-Designed for real-time audio DSP and scientific computing, matching or beating the original C++ Highway implementation on ARM64 NEON (`Cortex-A78`) and outperforming `realfft` (`rustfft` NEON) by **1.5–1.9×** and scalar `microfft` by **~3.0×** — without a single line of `unsafe`.
-
----
+Designed for real-time audio DSP and scientific computing — beating or matching original C++ Highway `zldsp_fft` across ARM64 NEON (`Neoverse-V3` / `Cortex-A78`) and large-size x86-64 AVX2 (`N = 32768..65536`), while outperforming `realfft 3.5` (`rustfft` NEON) by **1.62–1.90×** on ARM64 and scalar `microfft 0.6` by **3.2–4.1×** without a single line of `unsafe`.
 
 ## Highlights
 
 - **100% Safe Rust (`#![forbid(unsafe_code)]`)**: Disjoint slice splitting (`split_at`/`split_at_mut`) + `chunks_exact`/`zip` eliminates inner-loop bounds checks and panic branches across all SIMD kernels, continuously enforced in CI via `llvm-objdump` disassembly auditing.
 - **Build-Time Symbolic Codelet Generator (`build.rs`)**: Zero-dependency pending-phase `(-i)^k` IR (inspired by [`JuliaMath/FFTL.jl`](https://github.com/JuliaMath/FFTL.jl), MIT) emitting `R8 = 4×2` (52 adds, 4 muls, **0 `fneg`**) and `R16 = 4×4` (136 adds, 16 muls, 8 FMAs, **0 `fneg`**) butterflies.
-- **Pass-Minimizing `{R16, R8, R4}` Stockham Schedule**: Cuts full-array ping-pong passes vs pure radix-4 (`N=64`: 3→2, `N=1024`: 5→3, `N=4096`: 6→4, `N=8192`: 6→4), paired with L1-resident hybrid Cooley-Tukey DIF + tiled SIMD transpose for large sizes.
-- **Portable 128-bit & 256-bit SIMD via `fearless_simd 1.3`**: Runs native 128-bit (`f32x4`/`f64x2`) on ARM64 NEON, x86-64 SSE4.2, and WASM128, and widens automatically to **256-bit YMM (`f32x8`/`f64x4`)** on x86-64 AVX2+FMA and AVX-512.
-- **Three-Tier Scaling (`Stockham` / `Hybrid DIF` / `Bailey 4-Step AoSoA`)**: Stockham `{R16, R8, R4}` for L1/L2 sizes, Hybrid DIF + tiled transpose for `N = 8192..32768`, and 2-pass **Bailey 4-Step Batched AoSoA** for `N >= 65536`. See [`docs/ARCHITECTURE_AND_LIMITATIONS.md`](docs/ARCHITECTURE_AND_LIMITATIONS.md) for the measured A/B crossover and full limitations audit.
+- **Portable 128-bit & 256-bit SIMD via `fearless_simd 1.3`**: Runs native 128-bit (`f32x4`/`f64x2`, with `KB = 2` NEON radix-4 unrolling on `aarch64`) on ARM64 NEON, x86-64 SSE4.2, and WASM128, and widens automatically to **256-bit YMM (`f32x8`/`f64x4`)** on x86-64 AVX2+FMA and AVX-512.
+- **Architecture-Aware Scaling (`Stockham` / `Hybrid DIF` / `Bailey 4-Step AoSoA`)**:
+  - **256-bit x86-64 (AVX2/AVX-512)**: Unified 256-bit Stockham `{R16, R8, R4}` through `N = 32768` (`f32`) / `N = 16384` (`f64`), transitioning directly to 2-pass 256-bit **Bailey 4-Step Batched AoSoA** (`N >= 65536` `f32`, `N >= 32768` `f64`).
+  - **128-bit ARM64 NEON / SSE4.2**: Stockham `{R16, R8, R4}` (`N <= 16384` `f32`, `N <= 4096` `f64`) -> Hybrid DIF + tiled transpose (`N = 32768` `f32`, `N = 8192..32768` `f64`) -> **Bailey 4-Step Batched AoSoA** (`N >= 65536`) with zero-copy Pass 2 and full 64 B cache-line gather/scatter.
+  - See [`docs/ARCHITECTURE_AND_LIMITATIONS.md`](docs/ARCHITECTURE_AND_LIMITATIONS.md) for the full design, A/B crossover data, and limitations audit.
 - **`#![no_std]` + `alloc`**: Cross-checked in CI on `aarch64-unknown-none`, `thumbv7em-none-eabihf`, and `riscv32imac-unknown-none-elf`.
 - **Sub-ULP Twiddles**: Double-double first-octant anchor + Taylor residual generation with 8-octant symmetry (zero runtime `sin`/`cos` calls).
 - **Complete CFFT & RFFT API (`f32` / `f64`)**:
   - `Cfft<F>`: forward/backward in AoS, interleaved, and SoA layouts.
   - `Rfft<F>`: `forward_aos`, `forward_soa`, `backward_aos`, `backward_soa`, `forward_sqr_mag`, `convolve_aos`, `convolve_soa`, and `convolve_real`.
 
-## Benchmarks (ARM64 Cortex-A78, NEON 128-bit)
+## Comparative Benchmarks (Separated by Architecture & ISA)
 
-Paired 11-round median measurements pinned to a Cortex-A78 core (`taskset 80`) comparing `zldsp-fft-rs` against original C++ `ZL-Audio/zldsp_fft` (Highway), [`realfft 3.5.1`](https://docs.rs/realfft/latest/realfft/) (`rustfft 6.4.1` NEON), and `microfft 0.6.0` (scalar `f32`, `N <= 4096`).
+Every push runs head-to-head benchmarks (`N = 64..65536`) against original C++ `ZL-Audio/zldsp_fft` (Google Highway), [`realfft 3.5`](https://docs.rs/realfft/latest/realfft/) (`rustfft` SIMD), and `microfft 0.6` (`f32`, `N <= 4096`), exporting separate CSVs and PNG charts per target in [`docs/benchmarks/`](docs/benchmarks/README.md).
 
-![Throughput Comparison on ARM64 Cortex-A78](docs/benchmarks/cortex_a78_throughput.png)
+### 1. ARM64 NEON 128-bit — Neoverse-V3 (`aarch64-neon-128bit`)
 
-![Relative Speedup on ARM64 Cortex-A78](docs/benchmarks/cortex_a78_speedup.png)
+![Throughput — ARM64 Neoverse-V3](docs/benchmarks/ci/aarch64-neon-128bit/throughput_aarch64-neon-128bit.png)
 
-| Domain / Dtype | Peak Throughput (Cortex-A78) | vs C++ `zldsp_fft` (Highway) | vs `realfft 3.5.1` (`rustfft` NEON) | vs `microfft 0.6.0` (`N <= 4096`) |
-|---|---:|---:|---:|---:|
-| **CFFT `f64`** | **11.17 GFLOPS** (`N=512`) | **1.10× faster** (`0.94×..1.63×`) | — | — |
-| **RFFT `f64`** | **9.52 GFLOPS** (`N=1024`) | **0.99×–1.02×** (`1.13×` at `N=64`) | **1.53× faster** (`1.24×..1.67×`) | — |
-| **RFFT `f32`** | **17.61 GFLOPS** (`N=8192`) | **0.97×** (`1.26×` at `N=64`, `1.02×` at `N=32768`) | **1.75× faster** (`1.33×..1.92×`) | **2.96× faster** (`2.44×..3.59×`) |
-| **CFFT `f32`** | **19.84 GFLOPS** (`N=1024`) | **0.97×** (`1.19×` at `N=128`, `1.06×` at `N=8192`, `1.05×` at `N=16384`) | — | **3.10× faster** (`2.64×..3.29×`) |
+| Domain / Type | Peak `zldsp-fft-rs` | Geo Mean vs C++ `zldsp_fft` | Geo Mean vs `realfft 3.5` | Geo Mean vs `microfft 0.6` |
+| :--- | ---: | ---: | ---: | ---: |
+| **CFFT `f32`** | **26.81 GFLOPS** | **0.966×** | — | **3.545×** |
+| **CFFT `f64`** | **14.69 GFLOPS** | **1.074×** (`1.041×` at `N=65536`) | — | — |
+| **RFFT `f32`** | **24.34 GFLOPS** | **1.059×** | **1.904×** | **3.484×** |
+| **RFFT `f64`** | **13.05 GFLOPS** | **1.106×** (`1.111×` at `N=65536`) | **1.617×** | — |
 
-**Multi-ISA CI Peak Throughput ([`bench.yml`](.github/workflows/bench.yml)):**
-- **AMD EPYC 9V45 (`x86_64`, 256-bit `radix256`)**: `RFFT f32` **70.20 GFLOPS** (`N=8192`, `3.79 µs`), `CFFT f32` **69.41 GFLOPS** (`N=4096`, `3.54 µs`), `CFFT f64` **40.67 GFLOPS** (`N=4096`, `6.04 µs`).
-- **Intel Xeon 6975P-C (`x86_64` baseline + runtime dispatch)**: `CFFT f32` **44.94 GFLOPS** (`N=1024`, `1.14 µs`), `RFFT f32` **42.78 GFLOPS** (`N=2048`, `1.32 µs`).
-- **ARM64 Neoverse-N2 (`aarch64-neon-128bit`)**: `CFFT f32` **27.12 GFLOPS** (`N=1024`, `1.89 µs`), `CFFT f64` **15.35 GFLOPS** (`N=4096`, `16.02 µs`).
+### 2. x86-64 AVX2 + FMA 256-bit — Intel Xeon 6975P-C (`x86_64-avx2-fma-256bit`)
 
-Full raw CSVs (`phase2_r8`, `phase3_r16`, `phase4_final`), tables, and plotting script are available in [`docs/benchmarks/`](docs/benchmarks/README.md).
+![Throughput — x86-64 AVX2+FMA 256-bit](docs/benchmarks/ci/x86_64-avx2-fma-256bit/throughput_x86_64-avx2-fma-256bit.png)
+
+| Domain / Type | Peak `zldsp-fft-rs` | Geo Mean vs C++ `zldsp_fft` | Geo Mean vs `realfft 3.5` | Geo Mean vs `microfft 0.6` |
+| :--- | ---: | ---: | ---: | ---: |
+| **CFFT `f32`** | **46.91 GFLOPS** | **0.788×** (`1.068×` at `N=65536`) | — | **4.142×** |
+| **CFFT `f64`** | **26.99 GFLOPS** | **0.918×** (`1.060×` at `N=32768`) | — | — |
+| **RFFT `f32`** | **43.19 GFLOPS** | **0.792×** | **1.022×** | **3.326×** |
+| **RFFT `f64`** | **26.43 GFLOPS** | **1.039×** (`1.025×` at `N=65536`) | **0.977×** | — |
+
+### 3. x86-64 SSE4.2 Binary + Runtime Dispatch — Intel Xeon 6973P-C (`x86_64-sse42`)
+
+![Throughput — x86-64 SSE4.2 Runtime Dispatch](docs/benchmarks/ci/x86_64-sse42/throughput_x86_64-sse42.png)
+
+| Domain / Type | Peak `zldsp-fft-rs` | Geo Mean vs C++ `zldsp_fft` | Geo Mean vs `realfft 3.5` | Geo Mean vs `microfft 0.6` |
+| :--- | ---: | ---: | ---: | ---: |
+| **CFFT `f32`** | **46.10 GFLOPS** | **0.760×** (`1.026×` at `N=65536`) | — | **3.551×** |
+| **CFFT `f64`** | **29.57 GFLOPS** | **0.923×** (`1.085×` at `N=32768`) | — | — |
+| **RFFT `f32`** | **43.08 GFLOPS** | **0.785×** | **1.031×** | **3.179×** |
+| **RFFT `f64`** | **26.32 GFLOPS** | **1.036×** (`1.118×` at `N=65536`) | **0.983×** | — |
+
+### 4. Mobile ARM64 Cortex-A78 (Pinned `taskset 80`, NEON 128-bit)
+
+Paired 11-round median measurements on Motorola Edge 40 Neo (MediaTek Dimensity 7030, Cortex-A78): **CFFT `f64` `1.10×`**, **RFFT `f64` `0.99–1.02×` (`1.53×` vs `realfft`)**, **RFFT `f32` `0.97×` (`1.75×` vs `realfft`, `2.96×` vs `microfft`)**, **CFFT `f32` `0.97×` (`3.10×` vs `microfft`)**.
+
+Full per-architecture CSVs, speedup charts, and Cortex-A78 historical data are available in [`docs/benchmarks/README.md`](docs/benchmarks/README.md).
 
 ## Quick Start
 
@@ -67,16 +89,16 @@ rfft.forward_aos(&real_in, &mut spectrum);
 ## Assembly, Metrology & Safety Verification
 
 Every push and pull request runs:
-- **169-bit (`> 128-bit`) Python `mpmath` Metrological Oracle (`scripts/verify_oracle_mpmath.py`)**: Validates `Cfft` and `Rfft` (`f32` & `f64`, including Bailey `N = 65536`) over raw IEEE 754 binary I/O (`CFFT f64`: `312.5–316.6 dB`, `CFFT f32`: `138.6–141.1 dB`, `Bailey f64`: `314.8 dB`).
+- **169-bit (`> 128-bit`) Python `mpmath` Metrological Oracle (`scripts/verify_oracle_mpmath.py`)**: Validates `Cfft` and `Rfft` (`f32` & `f64`, including Bailey `N = 65536`) over raw IEEE 754 binary I/O (`CFFT f64`: `312.5–316.6 dB`, `CFFT f32`: `138.2–141.1 dB`, `Bailey f32`: `140.5 dB`, `Bailey f64`: `314.7 dB`).
 - **Multi-ISA Disassembly Audit (`scripts/check_asm.py`)** across `aarch64-neon`, `x86_64-sse42`, and `x86_64-avx2-fma`:
   - **Zero panic calls** inside hot backward-branching loops
   - **Zero heap allocations** inside execution kernels
   - **Zero NEON `fneg`** instructions in hot vector paths (`aarch64`)
-  - **Bounded stack frames** (`<= 1024 B` on `aarch64`, measured `416 B`; `<= 2048 B` on `x86_64`)
+  - **Bounded stack frames** (`<= 1024 B` on `aarch64`, measured **`144 B`** across 36 hot kernels; `<= 2048 B` on `x86_64`)
 
 ```bash
 cargo test --release --all-features
-cargo run --release --example bench
+cargo run --release --example bench -- --csv
 python3 scripts/verify_oracle_mpmath.py
 python3 scripts/check_asm.py --self-test
 ```
