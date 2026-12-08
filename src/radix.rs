@@ -656,6 +656,412 @@ pub(crate) fn radix4_last_pass_fused_aosoa<const IS_FORWARD: bool, S: Simd, F: F
     }
 }
 
+/// Load 8 AoSoA lane-groups, apply dense radix-8 twiddles `W_1..W_7`, and run the
+/// build-time generated FFTL.jl pending-phase symbolic `R8 = 4x2` butterfly.
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+fn radix8_twiddle_butterfly<S: Simd, F: FloatSimd<S>>(
+    simd: S,
+    c0: &[F],
+    c1: &[F],
+    c2: &[F],
+    c3: &[F],
+    c4: &[F],
+    c5: &[F],
+    c6: &[F],
+    c7: &[F],
+    wb: &[F],
+) -> [(F::Vec, F::Vec); 8] {
+    let lanes = F::LANES;
+
+    #[inline(always)]
+    fn cmul_load<S: Simd, F: FloatSimd<S>>(
+        simd: S,
+        c: &[F],
+        wr_s: &[F],
+        wi_s: &[F],
+    ) -> (F::Vec, F::Vec) {
+        let lanes = F::LANES;
+        let (rs, is) = c.split_at(lanes);
+        let r = F::Vec::load_slice(simd, rs);
+        let i = F::Vec::load_slice(simd, is);
+        let wr = F::Vec::load_slice(simd, wr_s);
+        let wi = F::Vec::load_slice(simd, wi_s);
+        (i.nmadd(wi, r * wr), i.madd(wr, r * wi))
+    }
+
+    let (r0_s, i0_s) = c0.split_at(lanes);
+    let x0 = (
+        F::Vec::load_slice(simd, r0_s),
+        F::Vec::load_slice(simd, i0_s),
+    );
+    let (w1_r, rest) = wb.split_at(lanes);
+    let (w1_i, rest) = rest.split_at(lanes);
+    let (w2_r, rest) = rest.split_at(lanes);
+    let (w2_i, rest) = rest.split_at(lanes);
+    let (w3_r, rest) = rest.split_at(lanes);
+    let (w3_i, rest) = rest.split_at(lanes);
+    let (w4_r, rest) = rest.split_at(lanes);
+    let (w4_i, rest) = rest.split_at(lanes);
+    let (w5_r, rest) = rest.split_at(lanes);
+    let (w5_i, rest) = rest.split_at(lanes);
+    let (w6_r, rest) = rest.split_at(lanes);
+    let (w6_i, rest) = rest.split_at(lanes);
+    let (w7_r, w7_i) = rest.split_at(lanes);
+
+    let x2 = cmul_load::<S, F>(simd, c2, w2_r, w2_i);
+    let x4 = cmul_load::<S, F>(simd, c4, w4_r, w4_i);
+    let x6 = cmul_load::<S, F>(simd, c6, w6_r, w6_i);
+
+    let x1 = cmul_load::<S, F>(simd, c1, w1_r, w1_i);
+    let x3 = cmul_load::<S, F>(simd, c3, w3_r, w3_i);
+    let x5 = cmul_load::<S, F>(simd, c5, w5_r, w5_i);
+    let x7 = cmul_load::<S, F>(simd, c7, w7_r, w7_i);
+
+    crate::codelets::radix8_butterfly_fwd_symbolic::<S, F>(simd, [x0, x1, x2, x3, x4, x5, x6, x7])
+}
+
+/// Stockham DIT radix-8 pass for `width >= 8` (AoSoA -> AoSoA).
+#[inline(never)]
+pub(crate) fn radix8_aosoa<S: Simd, F: FloatSimd<S>>(
+    simd: S,
+    in_aosoa: &[F],
+    out_aosoa: &mut [F],
+    n: usize,
+    width: usize,
+    w: &[F],
+) {
+    let lanes = F::LANES;
+    let oct_n = n >> 2; // n/8 complex samples = n/4 scalars
+    let double_width = width << 1;
+    let out_blk_len = width << 4; // 8 * width complex samples = 16 * width scalars
+    let pair = lanes << 1;
+    let w_step = lanes * 14;
+
+    let (q0, rest) = in_aosoa[..n << 1].split_at(oct_n);
+    let (q1, rest) = rest.split_at(oct_n);
+    let (q2, rest) = rest.split_at(oct_n);
+    let (q3, rest) = rest.split_at(oct_n);
+    let (q4, rest) = rest.split_at(oct_n);
+    let (q5, rest) = rest.split_at(oct_n);
+    let (q6, q7) = rest.split_at(oct_n);
+    let out_slice = &mut out_aosoa[..n << 1];
+    let w_slice = &w[..(width / lanes) * w_step];
+
+    #[inline(always)]
+    fn store_pair<S: Simd, F: FloatSimd<S>>(y: (F::Vec, F::Vec), d: &mut [F]) {
+        let (dr, di) = d.split_at_mut(F::LANES);
+        y.0.store_slice_at(dr);
+        y.1.store_slice_at(di);
+    }
+
+    for ((((((((b0, b1), b2), b3), b4), b5), b6), b7), out_blk) in q0
+        .chunks_exact(double_width)
+        .zip(q1.chunks_exact(double_width))
+        .zip(q2.chunks_exact(double_width))
+        .zip(q3.chunks_exact(double_width))
+        .zip(q4.chunks_exact(double_width))
+        .zip(q5.chunks_exact(double_width))
+        .zip(q6.chunks_exact(double_width))
+        .zip(q7.chunks_exact(double_width))
+        .zip(out_slice.chunks_exact_mut(out_blk_len))
+    {
+        let (o0, rest) = out_blk.split_at_mut(double_width);
+        let (o1, rest) = rest.split_at_mut(double_width);
+        let (o2, rest) = rest.split_at_mut(double_width);
+        let (o3, rest) = rest.split_at_mut(double_width);
+        let (o4, rest) = rest.split_at_mut(double_width);
+        let (o5, rest) = rest.split_at_mut(double_width);
+        let (o6, o7) = rest.split_at_mut(double_width);
+
+        for (
+            (
+                (
+                    (
+                        ((((((((((((c0, c1), c2), c3), c4), c5), c6), c7), d0), d1), d2), d3), d4),
+                        d5,
+                    ),
+                    d6,
+                ),
+                d7,
+            ),
+            wb,
+        ) in b0
+            .chunks_exact(pair)
+            .zip(b1.chunks_exact(pair))
+            .zip(b2.chunks_exact(pair))
+            .zip(b3.chunks_exact(pair))
+            .zip(b4.chunks_exact(pair))
+            .zip(b5.chunks_exact(pair))
+            .zip(b6.chunks_exact(pair))
+            .zip(b7.chunks_exact(pair))
+            .zip(o0.chunks_exact_mut(pair))
+            .zip(o1.chunks_exact_mut(pair))
+            .zip(o2.chunks_exact_mut(pair))
+            .zip(o3.chunks_exact_mut(pair))
+            .zip(o4.chunks_exact_mut(pair))
+            .zip(o5.chunks_exact_mut(pair))
+            .zip(o6.chunks_exact_mut(pair))
+            .zip(o7.chunks_exact_mut(pair))
+            .zip(w_slice.chunks_exact(w_step))
+        {
+            let y = radix8_twiddle_butterfly::<S, F>(simd, c0, c1, c2, c3, c4, c5, c6, c7, wb);
+            store_pair::<S, F>(y[0], d0);
+            store_pair::<S, F>(y[1], d1);
+            store_pair::<S, F>(y[2], d2);
+            store_pair::<S, F>(y[3], d3);
+            store_pair::<S, F>(y[4], d4);
+            store_pair::<S, F>(y[5], d5);
+            store_pair::<S, F>(y[6], d6);
+            store_pair::<S, F>(y[7], d7);
+        }
+    }
+}
+
+#[inline(never)]
+fn radix8_last_aos<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
+    simd: S,
+    in_aosoa: &[F],
+    out_aos: &mut [crate::types::Complex<F>],
+    n: usize,
+    w: &[F],
+) {
+    let lanes = F::LANES;
+    let oct_n_complex = n >> 3;
+    let oct_n = n >> 2;
+    let pair = lanes << 1;
+    let w_step = lanes * 14;
+
+    let (q0, rest) = in_aosoa[..n << 1].split_at(oct_n);
+    let (q1, rest) = rest.split_at(oct_n);
+    let (q2, rest) = rest.split_at(oct_n);
+    let (q3, rest) = rest.split_at(oct_n);
+    let (q4, rest) = rest.split_at(oct_n);
+    let (q5, rest) = rest.split_at(oct_n);
+    let (q6, q7) = rest.split_at(oct_n);
+    let w_slice = &w[..(oct_n_complex / lanes) * w_step];
+
+    let (o0, rest) = out_aos[..n].split_at_mut(oct_n_complex);
+    let (o1, rest) = rest.split_at_mut(oct_n_complex);
+    let (o2, rest) = rest.split_at_mut(oct_n_complex);
+    let (o3, rest) = rest.split_at_mut(oct_n_complex);
+    let (o4, rest) = rest.split_at_mut(oct_n_complex);
+    let (o5, rest) = rest.split_at_mut(oct_n_complex);
+    let (o6, o7) = rest.split_at_mut(oct_n_complex);
+
+    for (
+        (
+            ((((((((((((((c0, c1), c2), c3), c4), c5), c6), c7), wb), d0), d1), d2), d3), d4), d5),
+            d6,
+        ),
+        d7,
+    ) in q0
+        .chunks_exact(pair)
+        .zip(q1.chunks_exact(pair))
+        .zip(q2.chunks_exact(pair))
+        .zip(q3.chunks_exact(pair))
+        .zip(q4.chunks_exact(pair))
+        .zip(q5.chunks_exact(pair))
+        .zip(q6.chunks_exact(pair))
+        .zip(q7.chunks_exact(pair))
+        .zip(w_slice.chunks_exact(w_step))
+        .zip(o0.chunks_exact_mut(lanes))
+        .zip(o1.chunks_exact_mut(lanes))
+        .zip(o2.chunks_exact_mut(lanes))
+        .zip(o3.chunks_exact_mut(lanes))
+        .zip(o4.chunks_exact_mut(lanes))
+        .zip(o5.chunks_exact_mut(lanes))
+        .zip(o6.chunks_exact_mut(lanes))
+        .zip(o7.chunks_exact_mut(lanes))
+    {
+        let y = radix8_twiddle_butterfly::<S, F>(simd, c0, c1, c2, c3, c4, c5, c6, c7, wb);
+        y[0].0.store_aos_slice::<IS_FORWARD>(y[0].1, d0);
+        y[1].0.store_aos_slice::<IS_FORWARD>(y[1].1, d1);
+        y[2].0.store_aos_slice::<IS_FORWARD>(y[2].1, d2);
+        y[3].0.store_aos_slice::<IS_FORWARD>(y[3].1, d3);
+        y[4].0.store_aos_slice::<IS_FORWARD>(y[4].1, d4);
+        y[5].0.store_aos_slice::<IS_FORWARD>(y[5].1, d5);
+        y[6].0.store_aos_slice::<IS_FORWARD>(y[6].1, d6);
+        y[7].0.store_aos_slice::<IS_FORWARD>(y[7].1, d7);
+    }
+}
+
+#[inline(never)]
+fn radix8_last_interleaved<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
+    simd: S,
+    in_aosoa: &[F],
+    out_interleaved: &mut [F],
+    n: usize,
+    w: &[F],
+) {
+    let lanes = F::LANES;
+    let oct_n_complex = n >> 3;
+    let oct_n = n >> 2;
+    let pair = lanes << 1;
+    let w_step = lanes * 14;
+
+    let (q0, rest) = in_aosoa[..n << 1].split_at(oct_n);
+    let (q1, rest) = rest.split_at(oct_n);
+    let (q2, rest) = rest.split_at(oct_n);
+    let (q3, rest) = rest.split_at(oct_n);
+    let (q4, rest) = rest.split_at(oct_n);
+    let (q5, rest) = rest.split_at(oct_n);
+    let (q6, q7) = rest.split_at(oct_n);
+    let w_slice = &w[..(oct_n_complex / lanes) * w_step];
+
+    let (o0, rest) = out_interleaved[..n << 1].split_at_mut(oct_n);
+    let (o1, rest) = rest.split_at_mut(oct_n);
+    let (o2, rest) = rest.split_at_mut(oct_n);
+    let (o3, rest) = rest.split_at_mut(oct_n);
+    let (o4, rest) = rest.split_at_mut(oct_n);
+    let (o5, rest) = rest.split_at_mut(oct_n);
+    let (o6, o7) = rest.split_at_mut(oct_n);
+
+    for (
+        (
+            ((((((((((((((c0, c1), c2), c3), c4), c5), c6), c7), wb), d0), d1), d2), d3), d4), d5),
+            d6,
+        ),
+        d7,
+    ) in q0
+        .chunks_exact(pair)
+        .zip(q1.chunks_exact(pair))
+        .zip(q2.chunks_exact(pair))
+        .zip(q3.chunks_exact(pair))
+        .zip(q4.chunks_exact(pair))
+        .zip(q5.chunks_exact(pair))
+        .zip(q6.chunks_exact(pair))
+        .zip(q7.chunks_exact(pair))
+        .zip(w_slice.chunks_exact(w_step))
+        .zip(o0.chunks_exact_mut(pair))
+        .zip(o1.chunks_exact_mut(pair))
+        .zip(o2.chunks_exact_mut(pair))
+        .zip(o3.chunks_exact_mut(pair))
+        .zip(o4.chunks_exact_mut(pair))
+        .zip(o5.chunks_exact_mut(pair))
+        .zip(o6.chunks_exact_mut(pair))
+        .zip(o7.chunks_exact_mut(pair))
+    {
+        let y = radix8_twiddle_butterfly::<S, F>(simd, c0, c1, c2, c3, c4, c5, c6, c7, wb);
+        y[0].0.store_interleaved_slice::<IS_FORWARD>(y[0].1, d0);
+        y[1].0.store_interleaved_slice::<IS_FORWARD>(y[1].1, d1);
+        y[2].0.store_interleaved_slice::<IS_FORWARD>(y[2].1, d2);
+        y[3].0.store_interleaved_slice::<IS_FORWARD>(y[3].1, d3);
+        y[4].0.store_interleaved_slice::<IS_FORWARD>(y[4].1, d4);
+        y[5].0.store_interleaved_slice::<IS_FORWARD>(y[5].1, d5);
+        y[6].0.store_interleaved_slice::<IS_FORWARD>(y[6].1, d6);
+        y[7].0.store_interleaved_slice::<IS_FORWARD>(y[7].1, d7);
+    }
+}
+
+#[inline(never)]
+fn radix8_last_soa<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
+    simd: S,
+    in_aosoa: &[F],
+    re: &mut [F],
+    im: &mut [F],
+    n: usize,
+    w: &[F],
+) {
+    let lanes = F::LANES;
+    let oct_n_complex = n >> 3;
+    let oct_n = n >> 2;
+    let pair = lanes << 1;
+    let w_step = lanes * 14;
+    let blocks = oct_n_complex / lanes;
+
+    let (q0, rest) = in_aosoa[..n << 1].split_at(oct_n);
+    let (q1, rest) = rest.split_at(oct_n);
+    let (q2, rest) = rest.split_at(oct_n);
+    let (q3, rest) = rest.split_at(oct_n);
+    let (q4, rest) = rest.split_at(oct_n);
+    let (q5, rest) = rest.split_at(oct_n);
+    let (q6, q7) = rest.split_at(oct_n);
+    let w_slice = &w[..blocks * w_step];
+
+    let (r0s, rest) = re[..n].split_at_mut(oct_n_complex);
+    let (r1s, rest) = rest.split_at_mut(oct_n_complex);
+    let (r2s, rest) = rest.split_at_mut(oct_n_complex);
+    let (r3s, rest) = rest.split_at_mut(oct_n_complex);
+    let (r4s, rest) = rest.split_at_mut(oct_n_complex);
+    let (r5s, rest) = rest.split_at_mut(oct_n_complex);
+    let (r6s, r7s) = rest.split_at_mut(oct_n_complex);
+    let (i0s, rest) = im[..n].split_at_mut(oct_n_complex);
+    let (i1s, rest) = rest.split_at_mut(oct_n_complex);
+    let (i2s, rest) = rest.split_at_mut(oct_n_complex);
+    let (i3s, rest) = rest.split_at_mut(oct_n_complex);
+    let (i4s, rest) = rest.split_at_mut(oct_n_complex);
+    let (i5s, rest) = rest.split_at_mut(oct_n_complex);
+    let (i6s, i7s) = rest.split_at_mut(oct_n_complex);
+
+    // Tile in small L1-resident blocks of 8 lane-groups so all 8 outputs stay in
+    // registers without exceeding GPR count for 25 simultaneous stream pointers.
+    #[inline(always)]
+    fn store_soa<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
+        y: (F::Vec, F::Vec),
+        rs: &mut [F],
+        is: &mut [F],
+    ) {
+        let (a, b) = if IS_FORWARD { y } else { (y.1, y.0) };
+        a.store_slice_at(rs);
+        b.store_slice_at(is);
+    }
+
+    let r_octs = [r0s, r1s, r2s, r3s, r4s, r5s, r6s, r7s];
+    let i_octs = [i0s, i1s, i2s, i3s, i4s, i5s, i6s, i7s];
+    let [r0, r1, r2, r3, r4, r5, r6, r7] = r_octs;
+    let [i0, i1, i2, i3, i4, i5, i6, i7] = i_octs;
+
+    let mut off = 0usize;
+    for ((((((((c0, c1), c2), c3), c4), c5), c6), c7), wb) in q0
+        .chunks_exact(pair)
+        .zip(q1.chunks_exact(pair))
+        .zip(q2.chunks_exact(pair))
+        .zip(q3.chunks_exact(pair))
+        .zip(q4.chunks_exact(pair))
+        .zip(q5.chunks_exact(pair))
+        .zip(q6.chunks_exact(pair))
+        .zip(q7.chunks_exact(pair))
+        .zip(w_slice.chunks_exact(w_step))
+    {
+        let y = radix8_twiddle_butterfly::<S, F>(simd, c0, c1, c2, c3, c4, c5, c6, c7, wb);
+        let end = off + lanes;
+        if end <= oct_n_complex {
+            store_soa::<IS_FORWARD, S, F>(y[0], &mut r0[off..end], &mut i0[off..end]);
+            store_soa::<IS_FORWARD, S, F>(y[1], &mut r1[off..end], &mut i1[off..end]);
+            store_soa::<IS_FORWARD, S, F>(y[2], &mut r2[off..end], &mut i2[off..end]);
+            store_soa::<IS_FORWARD, S, F>(y[3], &mut r3[off..end], &mut i3[off..end]);
+            store_soa::<IS_FORWARD, S, F>(y[4], &mut r4[off..end], &mut i4[off..end]);
+            store_soa::<IS_FORWARD, S, F>(y[5], &mut r5[off..end], &mut i5[off..end]);
+            store_soa::<IS_FORWARD, S, F>(y[6], &mut r6[off..end], &mut i6[off..end]);
+            store_soa::<IS_FORWARD, S, F>(y[7], &mut r7[off..end], &mut i7[off..end]);
+        }
+        off = end;
+    }
+}
+
+/// Stockham DIT radix-8 final pass for `n >= 64` (AoSoA -> AoS/Interleaved/SoA).
+#[inline(always)]
+pub(crate) fn radix8_last_pass_fused_aosoa<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
+    simd: S,
+    in_aosoa: &[F],
+    output: &mut ComplexOut<'_, F>,
+    n: usize,
+    w: &[F],
+) {
+    match output {
+        ComplexOut::AoS(out_aos) => {
+            radix8_last_aos::<IS_FORWARD, S, F>(simd, in_aosoa, out_aos, n, w)
+        }
+        ComplexOut::Interleaved(out_interleaved) => {
+            radix8_last_interleaved::<IS_FORWARD, S, F>(simd, in_aosoa, out_interleaved, n, w)
+        }
+        ComplexOut::SoA(re, im) => {
+            radix8_last_soa::<IS_FORWARD, S, F>(simd, in_aosoa, re, im, n, w)
+        }
+    }
+}
+
 /// Shared radix-8 butterfly + 128-bit AoSoA scatter body (exact `16 * lanes` output block).
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]

@@ -261,6 +261,48 @@ pub(crate) fn generate_dense_radix4_w<F: Float>(width: usize, lanes: usize, w: &
     }
 }
 
+/// Exact forward unit root `exp(-2*pi*i * idx / n)` via 8-octant symmetry of `SplitTable`.
+#[inline(always)]
+fn octant_root<F: Float>(table: &SplitTable, n: usize, idx: usize) -> Pair<F> {
+    let idx = idx & (n - 1);
+    let oct = n >> 3;
+    let q = idx / oct;
+    let r = idx - q * oct;
+    let a = if (q & 1) == 0 {
+        table.octant_anchor::<F>(r)
+    } else {
+        table.octant_anchor::<F>(oct - r)
+    };
+    let c = F::from_f64(a.c.hi);
+    let s = F::from_f64(a.s.hi);
+    match q {
+        0 => Pair { c, s: -s },
+        1 => Pair { c: s, s: -c },
+        2 => Pair { c: -s, s: -c },
+        3 => Pair { c: -c, s: -s },
+        4 => Pair { c: -c, s },
+        5 => Pair { c: -s, s: c },
+        6 => Pair { c: s, s: c },
+        _ => Pair { c, s },
+    }
+}
+
+/// Emit dense radix-8 twiddles (`W_1..W_7`) directly into SIMD-lane blocks (`14 * lanes` per block).
+/// Requires `width >= lanes` and `width.is_power_of_two()`.
+pub(crate) fn generate_dense_radix8_w<F: Float>(width: usize, lanes: usize, w: &mut [F]) {
+    let n = width << 3;
+    let table = SplitTable::new(n, width, F::IS_F32);
+    for k in 0..width {
+        let base = (k / lanes) * 14 * lanes + (k % lanes);
+        for m in 0..7 {
+            let p = octant_root::<F>(&table, n, (m + 1) * k);
+            let off = base + 2 * m * lanes;
+            w[off] = p.c;
+            w[off + lanes] = p.s;
+        }
+    }
+}
+
 /// Generate RFFT pre/post-processing twiddle weights packed by SIMD block width.
 pub(crate) fn generate_rfft_pre_post_w<F: Float>(cfft_order: usize) -> Vec<F> {
     let lanes = rfft_lanes_for_order::<F>(cfft_order);

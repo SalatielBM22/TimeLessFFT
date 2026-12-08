@@ -4,7 +4,7 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
-use crate::twiddle::{generate_dense_radix4_w, generate_order_4_5_w};
+use crate::twiddle::{generate_dense_radix4_w, generate_dense_radix8_w, generate_order_4_5_w};
 use crate::types::Float;
 
 pub(crate) const K_HYBRID_TRANSPOSE_TILE_ROWS: usize = 64;
@@ -12,12 +12,15 @@ const DEFAULT_L1D_CACHE_BYTES: usize = 32_768;
 const CACHE_LINE_BYTES: usize = 64;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
 pub(crate) enum StageType {
     Radix8FirstPass,
     Radix4FirstPass,
     Radix4Width4,
     Radix4,
+    Radix8,
     Radix4LastPass,
+    Radix8LastPass,
 }
 
 #[derive(Copy, Clone, Debug, Default)]
@@ -97,6 +100,11 @@ fn generate_stockham_w<F: Float>(stages: &[StageType]) -> (Vec<F>, Vec<usize>) {
                 w_strides[i] = num_blocks * 6 * lanes;
                 width <<= 2;
             }
+            StageType::Radix8 | StageType::Radix8LastPass => {
+                let num_blocks = 1usize.max(width / lanes);
+                w_strides[i] = num_blocks * 14 * lanes;
+                width <<= 3;
+            }
             _ => {}
         }
     }
@@ -126,6 +134,11 @@ fn generate_stockham_w<F: Float>(stages: &[StageType]) -> (Vec<F>, Vec<usize>) {
                 offset += w_strides[i];
                 width <<= 2;
             }
+            StageType::Radix8 | StageType::Radix8LastPass => {
+                generate_dense_radix8_w::<F>(width, lanes, &mut w[offset..offset + w_strides[i]]);
+                offset += w_strides[i];
+                width <<= 3;
+            }
             _ => {}
         }
     }
@@ -140,24 +153,31 @@ fn init_stockham_cfft_state<F: Float>(order: usize) -> (Vec<StageType>, Vec<F>, 
         let w = generate_order_4_5_w::<F>(order);
         (Vec::new(), w, Vec::new(), 0)
     } else {
+        // Optimal {R8, R4} pass-minimizing Stockham schedule (ceil(order / 3) passes).
         let mut stages = Vec::new();
-        if (order & 1) != 0 {
-            stages.push(StageType::Radix8FirstPass);
-            let mut i = 3;
-            while i < order - 2 {
-                stages.push(StageType::Radix4);
-                i += 2;
-            }
-        } else {
-            stages.push(StageType::Radix4FirstPass);
-            stages.push(StageType::Radix4Width4);
-            let mut i = 4;
-            while i < order - 2 {
-                stages.push(StageType::Radix4);
-                i += 2;
+        stages.push(StageType::Radix8FirstPass);
+        let mut rem = order - 3;
+        while rem > 0 {
+            match rem {
+                2 => {
+                    stages.push(StageType::Radix4LastPass);
+                    rem = 0;
+                }
+                3 => {
+                    stages.push(StageType::Radix8LastPass);
+                    rem = 0;
+                }
+                4 => {
+                    stages.push(StageType::Radix4);
+                    stages.push(StageType::Radix4LastPass);
+                    rem = 0;
+                }
+                _ => {
+                    stages.push(StageType::Radix8);
+                    rem -= 3;
+                }
             }
         }
-        stages.push(StageType::Radix4LastPass);
 
         let (w, w_strides) = generate_stockham_w::<F>(&stages);
         let stride = get_cfft_stride::<F>(1usize << order);

@@ -17,14 +17,15 @@ use crate::plan::{CfftState, K_HYBRID_TRANSPOSE_TILE_ROWS, StageType, get_transp
 use crate::radix::{
     radix4_aosoa, radix4_dif_aosoa_depth_first, radix4_first_pass_aosoa,
     radix4_first_pass_dif_fused_aosoa, radix4_first_pass_fused_aosoa, radix4_last_pass_fused_aosoa,
-    radix4_width4_aosoa, radix8_first_pass_aosoa, radix8_first_pass_fused_aosoa,
+    radix4_width4_aosoa, radix8_aosoa, radix8_first_pass_aosoa, radix8_first_pass_fused_aosoa,
+    radix8_last_pass_fused_aosoa,
 };
 use crate::simd_ops::{FloatSimd, SimdVec};
 use crate::twiddle::rfft_lanes_for_order;
 use crate::types::{ComplexIn, ComplexOut};
 
 #[inline(always)]
-const fn fixed_w_stride<F: crate::types::Float>(width: usize) -> usize {
+const fn fixed_w4_stride<F: crate::types::Float>(width: usize) -> usize {
     let lanes = F::LANES;
     if width == 4 {
         6 * if lanes > 4 { lanes } else { 4 }
@@ -33,7 +34,13 @@ const fn fixed_w_stride<F: crate::types::Float>(width: usize) -> usize {
     }
 }
 
-/// Compile-time specialized Stockham DIT CFFT for `ORDER >= 6` (matches `execute_stockham_cfft_fixed`).
+#[inline(always)]
+const fn fixed_w8_stride<F: crate::types::Float>(width: usize) -> usize {
+    let lanes = F::LANES;
+    14 * if width > lanes { width } else { lanes }
+}
+
+/// Compile-time specialized Stockham DIT CFFT for `ORDER >= 6` using the `{R8, R4}` schedule.
 #[inline(never)]
 fn execute_stockham_cfft_fixed<
     const ORDER: usize,
@@ -51,33 +58,42 @@ fn execute_stockham_cfft_fixed<
     let (buf0, buf1) = state.workspace.split_at_mut(two_stride);
     let w = &state.micro_w;
 
-    let mut width: usize;
-    let mut w_off: usize;
-    if (ORDER & 1) == 0 {
-        radix4_first_pass_fused_aosoa::<IS_FORWARD, S, F>(simd, input, buf1, n);
-        radix4_width4_aosoa::<S, F>(simd, buf1, buf0, n, w);
-        width = 16;
-        w_off = fixed_w_stride::<F>(4);
-    } else {
-        radix8_first_pass_fused_aosoa::<IS_FORWARD, S, F>(simd, input, buf1, n);
-        radix4_aosoa::<S, F>(simd, buf1, buf0, n, 8, w);
-        width = 32;
-        w_off = fixed_w_stride::<F>(8);
+    radix8_first_pass_fused_aosoa::<IS_FORWARD, S, F>(simd, input, buf1, n);
+    let mut width = 8usize;
+    let mut rem = ORDER - 3;
+    let mut w_off = 0usize;
+    let mut in_is_buf0 = false;
+
+    while rem > 4 {
+        if in_is_buf0 {
+            radix8_aosoa::<S, F>(simd, buf0, buf1, n, width, &w[w_off..]);
+        } else {
+            radix8_aosoa::<S, F>(simd, buf1, buf0, n, width, &w[w_off..]);
+        }
+        w_off += fixed_w8_stride::<F>(width);
+        width <<= 3;
+        rem -= 3;
+        in_is_buf0 = !in_is_buf0;
     }
 
-    let mut in_is_buf0 = true;
-    while width < (n >> 2) {
+    if rem == 4 {
         if in_is_buf0 {
             radix4_aosoa::<S, F>(simd, buf0, buf1, n, width, &w[w_off..]);
         } else {
             radix4_aosoa::<S, F>(simd, buf1, buf0, n, width, &w[w_off..]);
         }
-        w_off += fixed_w_stride::<F>(width);
-        width <<= 2;
+        w_off += fixed_w4_stride::<F>(width);
         in_is_buf0 = !in_is_buf0;
+        rem = 2;
     }
 
-    if in_is_buf0 {
+    if rem == 3 {
+        if in_is_buf0 {
+            radix8_last_pass_fused_aosoa::<IS_FORWARD, S, F>(simd, buf0, output, n, &w[w_off..]);
+        } else {
+            radix8_last_pass_fused_aosoa::<IS_FORWARD, S, F>(simd, buf1, output, n, &w[w_off..]);
+        }
+    } else if in_is_buf0 {
         radix4_last_pass_fused_aosoa::<IS_FORWARD, S, F>(simd, buf0, output, n, &w[w_off..]);
     } else {
         radix4_last_pass_fused_aosoa::<IS_FORWARD, S, F>(simd, buf1, output, n, &w[w_off..]);
@@ -178,36 +194,54 @@ fn execute_stockham_cfft<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
         8
     };
     let mut w_off = 0usize;
+    let mut in_is_buf0 = false;
 
-    if stages[1] == StageType::Radix4Width4 {
-        radix4_width4_aosoa::<S, F>(simd, buf1, buf0, n, &w[w_off..]);
-    } else {
-        radix4_aosoa::<S, F>(simd, buf1, buf0, n, width, &w[w_off..]);
-    }
-    width <<= 2;
-    w_off += w_strides[1];
-
-    // Now active data is in `buf0`.
-    let mut in_is_buf0 = true;
-    for i in 2..(stages.len() - 1) {
-        if in_is_buf0 {
-            radix4_aosoa::<S, F>(simd, buf0, buf1, n, width, &w[w_off..]);
-        } else {
-            radix4_aosoa::<S, F>(simd, buf1, buf0, n, width, &w[w_off..]);
+    for i in 1..(stages.len() - 1) {
+        match stages[i] {
+            StageType::Radix4Width4 => {
+                if in_is_buf0 {
+                    radix4_width4_aosoa::<S, F>(simd, buf0, buf1, n, &w[w_off..]);
+                } else {
+                    radix4_width4_aosoa::<S, F>(simd, buf1, buf0, n, &w[w_off..]);
+                }
+                width <<= 2;
+            }
+            StageType::Radix8 => {
+                if in_is_buf0 {
+                    radix8_aosoa::<S, F>(simd, buf0, buf1, n, width, &w[w_off..]);
+                } else {
+                    radix8_aosoa::<S, F>(simd, buf1, buf0, n, width, &w[w_off..]);
+                }
+                width <<= 3;
+            }
+            _ => {
+                if in_is_buf0 {
+                    radix4_aosoa::<S, F>(simd, buf0, buf1, n, width, &w[w_off..]);
+                } else {
+                    radix4_aosoa::<S, F>(simd, buf1, buf0, n, width, &w[w_off..]);
+                }
+                width <<= 2;
+            }
         }
-        width <<= 2;
         w_off += w_strides[i];
         in_is_buf0 = !in_is_buf0;
     }
 
-    if in_is_buf0 {
+    let last = *stages.last().unwrap();
+    if last == StageType::Radix8LastPass {
+        if in_is_buf0 {
+            radix8_last_pass_fused_aosoa::<IS_FORWARD, S, F>(simd, buf0, output, n, &w[w_off..]);
+        } else {
+            radix8_last_pass_fused_aosoa::<IS_FORWARD, S, F>(simd, buf1, output, n, &w[w_off..]);
+        }
+    } else if in_is_buf0 {
         radix4_last_pass_fused_aosoa::<IS_FORWARD, S, F>(simd, buf0, output, n, &w[w_off..]);
     } else {
         radix4_last_pass_fused_aosoa::<IS_FORWARD, S, F>(simd, buf1, output, n, &w[w_off..]);
     }
 }
 
-/// Compile-time specialized L1-resident Stockham micro-FFT for `ORDER >= 6`.
+/// Compile-time specialized L1-resident Stockham micro-FFT for `ORDER >= 6` using `{R8, R4}`.
 #[inline]
 fn execute_stockham_micro_fixed<const ORDER: usize, S: Simd, F: FloatSimd<S>>(
     simd: S,
@@ -218,34 +252,49 @@ fn execute_stockham_micro_fixed<const ORDER: usize, S: Simd, F: FloatSimd<S>>(
     out_i: &mut [F],
 ) {
     let n = 1usize << ORDER;
-    let mut width: usize;
-    let mut w_off: usize;
-    if (ORDER & 1) == 0 {
-        radix4_first_pass_aosoa::<S, F>(simd, macro_leaf, micro_workspace, n);
-        radix4_width4_aosoa::<S, F>(simd, micro_workspace, macro_leaf, n, w);
-        width = 16;
-        w_off = fixed_w_stride::<F>(4);
-    } else {
-        radix8_first_pass_aosoa::<S, F>(simd, macro_leaf, micro_workspace, n);
-        radix4_aosoa::<S, F>(simd, micro_workspace, macro_leaf, n, 8, w);
-        width = 32;
-        w_off = fixed_w_stride::<F>(8);
+    radix8_first_pass_aosoa::<S, F>(simd, macro_leaf, micro_workspace, n);
+    let mut width = 8usize;
+    let mut rem = ORDER - 3;
+    let mut w_off = 0usize;
+    let mut in_is_leaf = false;
+
+    while rem > 4 {
+        if in_is_leaf {
+            radix8_aosoa::<S, F>(simd, macro_leaf, micro_workspace, n, width, &w[w_off..]);
+        } else {
+            radix8_aosoa::<S, F>(simd, micro_workspace, macro_leaf, n, width, &w[w_off..]);
+        }
+        w_off += fixed_w8_stride::<F>(width);
+        width <<= 3;
+        rem -= 3;
+        in_is_leaf = !in_is_leaf;
     }
 
-    let mut in_is_leaf = true;
-    while width < (n >> 2) {
+    if rem == 4 {
         if in_is_leaf {
             radix4_aosoa::<S, F>(simd, macro_leaf, micro_workspace, n, width, &w[w_off..]);
         } else {
             radix4_aosoa::<S, F>(simd, micro_workspace, macro_leaf, n, width, &w[w_off..]);
         }
-        w_off += fixed_w_stride::<F>(width);
-        width <<= 2;
+        w_off += fixed_w4_stride::<F>(width);
         in_is_leaf = !in_is_leaf;
+        rem = 2;
     }
 
     let mut out = ComplexOut::SoA(out_r, out_i);
-    if in_is_leaf {
+    if rem == 3 {
+        if in_is_leaf {
+            radix8_last_pass_fused_aosoa::<true, S, F>(simd, macro_leaf, &mut out, n, &w[w_off..]);
+        } else {
+            radix8_last_pass_fused_aosoa::<true, S, F>(
+                simd,
+                micro_workspace,
+                &mut out,
+                n,
+                &w[w_off..],
+            );
+        }
+    } else if in_is_leaf {
         radix4_last_pass_fused_aosoa::<true, S, F>(simd, macro_leaf, &mut out, n, &w[w_off..]);
     } else {
         radix4_last_pass_fused_aosoa::<true, S, F>(simd, micro_workspace, &mut out, n, &w[w_off..]);
@@ -326,29 +375,54 @@ fn execute_stockham_micro<S: Simd, F: FloatSimd<S>>(
         8
     };
     let mut w_off = 0usize;
+    let mut in_is_leaf = false;
 
-    if stages[1] == StageType::Radix4Width4 {
-        radix4_width4_aosoa::<S, F>(simd, micro_workspace, macro_leaf, n, &w[w_off..]);
-    } else {
-        radix4_aosoa::<S, F>(simd, micro_workspace, macro_leaf, n, width, &w[w_off..]);
-    }
-    width <<= 2;
-    w_off += w_strides[1];
-
-    let mut in_is_leaf = true;
-    for i in 2..(stages.len() - 1) {
-        if in_is_leaf {
-            radix4_aosoa::<S, F>(simd, macro_leaf, micro_workspace, n, width, &w[w_off..]);
-        } else {
-            radix4_aosoa::<S, F>(simd, micro_workspace, macro_leaf, n, width, &w[w_off..]);
+    for i in 1..(stages.len() - 1) {
+        match stages[i] {
+            StageType::Radix4Width4 => {
+                if in_is_leaf {
+                    radix4_width4_aosoa::<S, F>(simd, macro_leaf, micro_workspace, n, &w[w_off..]);
+                } else {
+                    radix4_width4_aosoa::<S, F>(simd, micro_workspace, macro_leaf, n, &w[w_off..]);
+                }
+                width <<= 2;
+            }
+            StageType::Radix8 => {
+                if in_is_leaf {
+                    radix8_aosoa::<S, F>(simd, macro_leaf, micro_workspace, n, width, &w[w_off..]);
+                } else {
+                    radix8_aosoa::<S, F>(simd, micro_workspace, macro_leaf, n, width, &w[w_off..]);
+                }
+                width <<= 3;
+            }
+            _ => {
+                if in_is_leaf {
+                    radix4_aosoa::<S, F>(simd, macro_leaf, micro_workspace, n, width, &w[w_off..]);
+                } else {
+                    radix4_aosoa::<S, F>(simd, micro_workspace, macro_leaf, n, width, &w[w_off..]);
+                }
+                width <<= 2;
+            }
         }
-        width <<= 2;
         w_off += w_strides[i];
         in_is_leaf = !in_is_leaf;
     }
 
     let mut out = ComplexOut::SoA(out_r, out_i);
-    if in_is_leaf {
+    let last = *stages.last().unwrap();
+    if last == StageType::Radix8LastPass {
+        if in_is_leaf {
+            radix8_last_pass_fused_aosoa::<true, S, F>(simd, macro_leaf, &mut out, n, &w[w_off..]);
+        } else {
+            radix8_last_pass_fused_aosoa::<true, S, F>(
+                simd,
+                micro_workspace,
+                &mut out,
+                n,
+                &w[w_off..],
+            );
+        }
+    } else if in_is_leaf {
         radix4_last_pass_fused_aosoa::<true, S, F>(simd, macro_leaf, &mut out, n, &w[w_off..]);
     } else {
         radix4_last_pass_fused_aosoa::<true, S, F>(simd, micro_workspace, &mut out, n, &w[w_off..]);
