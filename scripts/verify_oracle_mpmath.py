@@ -292,12 +292,21 @@ def main() -> int:
         return 0
 
     repo_root = Path(__file__).resolve().parent.parent
-    subprocess.run(
-        ["cargo", "build", "--release", "--example", "oracle_dump"],
+    import json
+    build_proc = subprocess.run(
+        ["cargo", "build", "--release", "--example", "oracle_dump", "--message-format=json"],
         cwd=repo_root,
+        stdout=subprocess.PIPE,
         check=True,
+        text=True,
     )
-    bin_path = repo_root / "target" / "release" / "examples" / "oracle_dump"
+    bin_path = None
+    for line in build_proc.stdout.splitlines():
+        msg = json.loads(line)
+        if msg.get("reason") == "compiler-artifact" and msg.get("target", {}).get("name") == "oracle_dump" and msg.get("executable"):
+            bin_path = Path(msg["executable"])
+    if bin_path is None:
+        bin_path = repo_root / "target" / "release" / "examples" / "oracle_dump"
 
     cases = [
         ("cfft", "f32", 6),

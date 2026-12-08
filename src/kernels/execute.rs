@@ -217,137 +217,160 @@ fn execute_stockham_cfft<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
     match state.micro_order {
         0 => {
             execute_cfft_order_0::<IS_FORWARD, F>(input, output);
-            return;
         }
         1 => {
             execute_cfft_order_1::<IS_FORWARD, F>(input, output);
-            return;
         }
         2 => {
             execute_cfft_order_2::<IS_FORWARD, F>(input, output);
-            return;
         }
         3 => {
             execute_cfft_order_3::<IS_FORWARD, F>(input, output);
-            return;
         }
         4 => {
             let (w_r, w_i) = state.micro_w.split_at(60);
             execute_cfft_order_4::<IS_FORWARD, S, F>(simd, input, output, w_r, w_i);
-            return;
         }
         5 => {
             let (w_r, w_i) = state.micro_w.split_at(120);
             execute_cfft_order_5::<IS_FORWARD, S, F>(simd, input, output, w_r, w_i);
-            return;
         }
         6 => {
             execute_stockham_cfft_fixed::<6, IS_FORWARD, S, F>(simd, state, input, output);
-            return;
         }
         7 => {
             execute_stockham_cfft_fixed::<7, IS_FORWARD, S, F>(simd, state, input, output);
-            return;
         }
         8 => {
             execute_stockham_cfft_fixed::<8, IS_FORWARD, S, F>(simd, state, input, output);
-            return;
         }
         9 => {
             execute_stockham_cfft_fixed::<9, IS_FORWARD, S, F>(simd, state, input, output);
-            return;
         }
         10 => {
             execute_stockham_cfft_fixed::<10, IS_FORWARD, S, F>(simd, state, input, output);
-            return;
         }
         11 => {
             execute_stockham_cfft_fixed::<11, IS_FORWARD, S, F>(simd, state, input, output);
-            return;
         }
         12 => {
             execute_stockham_cfft_fixed::<12, IS_FORWARD, S, F>(simd, state, input, output);
-            return;
         }
         13 => {
             execute_stockham_cfft_fixed::<13, IS_FORWARD, S, F>(simd, state, input, output);
-            return;
         }
         14 => {
             execute_stockham_cfft_fixed::<14, IS_FORWARD, S, F>(simd, state, input, output);
-            return;
         }
-        _ => {}
+        _ => execute_stockham_cfft_dynamic::<IS_FORWARD, S, F>(simd, state, input, output),
     }
+}
 
-    let n = 1usize << state.micro_order;
-    let two_stride = 2 * state.micro_stride;
-    let (buf0, buf1) = state.workspace.split_at_mut(two_stride);
+#[cold]
+#[inline(never)]
+fn execute_stockham_cfft_dynamic<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
+    simd: S,
+    state: &mut CfftState<F>,
+    input: &ComplexIn<'_, F>,
+    output: &mut ComplexOut<'_, F>,
+) {
+    simd.vectorize(
+        #[inline(always)]
+        || {
+            let n = 1usize << state.micro_order;
+            let two_stride = 2 * state.micro_stride;
+            let (buf0, buf1) = state.workspace.split_at_mut(two_stride);
 
-    let stages = &state.micro_stages;
-    let w = &state.micro_w;
-    let w_strides = &state.micro_w_strides;
+            let stages = &state.micro_stages;
+            let w = &state.micro_w;
+            let w_strides = &state.micro_w_strides;
 
-    let mut width = match stages[0] {
-        StageType::Radix4FirstPass => {
-            radix4_first_pass_fused_aosoa::<IS_FORWARD, S, F>(simd, input, buf1, n);
-            4
-        }
-        StageType::Radix16FirstPass => {
-            radix16_first_pass_fused_aosoa::<IS_FORWARD, S, F>(simd, input, buf1, n);
-            16
-        }
-        _ => {
-            radix8_first_pass_fused_aosoa::<IS_FORWARD, S, F>(simd, input, buf1, n);
-            8
-        }
-    };
-    let mut w_off = 0usize;
-    let mut in_is_buf0 = false;
-
-    for i in 1..(stages.len() - 1) {
-        match stages[i] {
-            StageType::Radix4Width4 => {
-                if in_is_buf0 {
-                    radix4_width4_aosoa::<S, F>(simd, buf0, buf1, n, &w[w_off..]);
-                } else {
-                    radix4_width4_aosoa::<S, F>(simd, buf1, buf0, n, &w[w_off..]);
+            let mut width = match stages[0] {
+                StageType::Radix4FirstPass => {
+                    radix4_first_pass_fused_aosoa::<IS_FORWARD, S, F>(simd, input, buf1, n);
+                    4
                 }
-                width <<= 2;
-            }
-            StageType::Radix8 => {
-                if in_is_buf0 {
-                    radix8_aosoa::<S, F>(simd, buf0, buf1, n, width, &w[w_off..]);
-                } else {
-                    radix8_aosoa::<S, F>(simd, buf1, buf0, n, width, &w[w_off..]);
+                StageType::Radix16FirstPass => {
+                    radix16_first_pass_fused_aosoa::<IS_FORWARD, S, F>(simd, input, buf1, n);
+                    16
                 }
-                width <<= 3;
-            }
-            _ => {
-                if in_is_buf0 {
-                    radix4_aosoa::<S, F>(simd, buf0, buf1, n, width, &w[w_off..]);
-                } else {
-                    radix4_aosoa::<S, F>(simd, buf1, buf0, n, width, &w[w_off..]);
+                _ => {
+                    radix8_first_pass_fused_aosoa::<IS_FORWARD, S, F>(simd, input, buf1, n);
+                    8
                 }
-                width <<= 2;
-            }
-        }
-        w_off += w_strides[i];
-        in_is_buf0 = !in_is_buf0;
-    }
+            };
+            let mut w_off = 0usize;
+            let mut in_is_buf0 = false;
 
-    let last = *stages.last().unwrap();
-    if last == StageType::Radix8LastPass {
-        if in_is_buf0 {
-            radix8_last_pass_fused_aosoa::<IS_FORWARD, S, F>(simd, buf0, output, n, &w[w_off..]);
-        } else {
-            radix8_last_pass_fused_aosoa::<IS_FORWARD, S, F>(simd, buf1, output, n, &w[w_off..]);
-        }
-    } else if in_is_buf0 {
-        radix4_last_pass_fused_aosoa::<IS_FORWARD, S, F>(simd, buf0, output, n, &w[w_off..]);
-    } else {
-        radix4_last_pass_fused_aosoa::<IS_FORWARD, S, F>(simd, buf1, output, n, &w[w_off..]);
-    }
+            for i in 1..(stages.len() - 1) {
+                match stages[i] {
+                    StageType::Radix4Width4 => {
+                        if in_is_buf0 {
+                            radix4_width4_aosoa::<S, F>(simd, buf0, buf1, n, &w[w_off..]);
+                        } else {
+                            radix4_width4_aosoa::<S, F>(simd, buf1, buf0, n, &w[w_off..]);
+                        }
+                        width <<= 2;
+                    }
+                    StageType::Radix8 => {
+                        if in_is_buf0 {
+                            radix8_aosoa::<S, F>(simd, buf0, buf1, n, width, &w[w_off..]);
+                        } else {
+                            radix8_aosoa::<S, F>(simd, buf1, buf0, n, width, &w[w_off..]);
+                        }
+                        width <<= 3;
+                    }
+                    _ => {
+                        if in_is_buf0 {
+                            radix4_aosoa::<S, F>(simd, buf0, buf1, n, width, &w[w_off..]);
+                        } else {
+                            radix4_aosoa::<S, F>(simd, buf1, buf0, n, width, &w[w_off..]);
+                        }
+                        width <<= 2;
+                    }
+                }
+                w_off += w_strides[i];
+                in_is_buf0 = !in_is_buf0;
+            }
+
+            let last = *stages.last().unwrap();
+            if last == StageType::Radix8LastPass {
+                if in_is_buf0 {
+                    radix8_last_pass_fused_aosoa::<IS_FORWARD, S, F>(
+                        simd,
+                        buf0,
+                        output,
+                        n,
+                        &w[w_off..],
+                    );
+                } else {
+                    radix8_last_pass_fused_aosoa::<IS_FORWARD, S, F>(
+                        simd,
+                        buf1,
+                        output,
+                        n,
+                        &w[w_off..],
+                    );
+                }
+            } else if in_is_buf0 {
+                radix4_last_pass_fused_aosoa::<IS_FORWARD, S, F>(
+                    simd,
+                    buf0,
+                    output,
+                    n,
+                    &w[w_off..],
+                );
+            } else {
+                radix4_last_pass_fused_aosoa::<IS_FORWARD, S, F>(
+                    simd,
+                    buf1,
+                    output,
+                    n,
+                    &w[w_off..],
+                );
+            }
+        },
+    )
 }
 
 /// Compile-time specialized L1-resident Stockham micro-FFT for `ORDER >= 6` using `{R8, R4}`.
@@ -1000,31 +1023,7 @@ pub(crate) fn execute_rfft_forward_post_inplace<S: Simd, F: FloatSimd<S>>(
                 F::Vec::store_complex::<true>(simd, output, k, xr_k, xi_k);
                 F::Vec::store_complex::<true>(simd, output, mirror, xr_m, xi_m);
             } else {
-                let num_blocks = num_elements.div_ceil(step);
-                for b in 0..num_blocks {
-                    for l in 0..step {
-                        let k = b * step + l + 1;
-                        if k > num_elements {
-                            continue;
-                        }
-                        let mirror = cfft_size - k;
-                        let (r1, i1) = output.load_scalar::<true>(k);
-                        let (r2, i2) = output.load_scalar::<true>(mirror);
-                        let wc = w[b * step * 2 + l];
-                        let ws = w[b * step * 2 + step + l];
-
-                        let si = i1 + i2;
-                        let dr = r1 - r2;
-
-                        let xr_k = (r1 + si * wc) - dr * ws;
-                        let xi_k = (i1 - si * ws) - dr * wc;
-                        let xr_m = (r2 - si * wc) + dr * ws;
-                        let xi_m = (i2 - si * ws) - dr * wc;
-
-                        output.store_scalar::<true>(k, xr_k, xi_k);
-                        output.store_scalar::<true>(mirror, xr_m, xi_m);
-                    }
-                }
+                rfft_forward_post_inplace_small(output, cfft_size, num_elements, step, w);
             }
         },
     )
@@ -1186,34 +1185,7 @@ pub(crate) fn execute_rfft_forward_post<S: Simd, F: FloatSimd<S>>(
                 F::Vec::store_complex::<true>(simd, output, k, xr_k, xi_k);
                 F::Vec::store_complex::<true>(simd, output, mirror, xr_m, xi_m);
             } else {
-                // Small orders (N = 4, 8 for f32; N = 4 for f64)
-                let num_blocks = num_elements.div_ceil(step);
-                for b in 0..num_blocks {
-                    for l in 0..step {
-                        let k = b * step + l + 1;
-                        if k > num_elements {
-                            continue;
-                        }
-                        let mirror = cfft_size - k;
-                        let r1 = in_re[k];
-                        let i1 = in_im[k];
-                        let r2 = in_re[mirror];
-                        let i2 = in_im[mirror];
-                        let wc = w[b * step * 2 + l];
-                        let ws = w[b * step * 2 + step + l];
-
-                        let si = i1 + i2;
-                        let dr = r1 - r2;
-
-                        let xr_k = (r1 + si * wc) - dr * ws;
-                        let xi_k = (i1 - si * ws) - dr * wc;
-                        let xr_m = (r2 - si * wc) + dr * ws;
-                        let xi_m = (i2 - si * ws) - dr * wc;
-
-                        output.store_scalar::<true>(k, xr_k, xi_k);
-                        output.store_scalar::<true>(mirror, xr_m, xi_m);
-                    }
-                }
+                rfft_forward_post_small(in_re, in_im, output, cfft_size, num_elements, step, w);
             }
         },
     )
@@ -1377,33 +1349,7 @@ pub(crate) fn execute_rfft_backward_pre<S: Simd, F: FloatSimd<S>>(
                 zr_m.store(out_re, mirror);
                 zi_m.store(out_im, mirror);
             } else {
-                let num_blocks = num_elements.div_ceil(step);
-                for b in 0..num_blocks {
-                    for l in 0..step {
-                        let k = b * step + l + 1;
-                        if k > num_elements {
-                            continue;
-                        }
-                        let mirror = cfft_size - k;
-                        let (r1, i1) = input.load_scalar::<true>(k);
-                        let (r2, i2) = input.load_scalar::<true>(mirror);
-                        let wc = w[b * step * 2 + l];
-                        let ws = w[b * step * 2 + step + l];
-
-                        let si = i1 + i2;
-                        let dr = r1 - r2;
-
-                        let zr_k = (r1 - si * wc) - dr * ws;
-                        let zi_k = (i1 - si * ws) + dr * wc;
-                        let zr_m = (r2 + si * wc) + dr * ws;
-                        let zi_m = (i2 - si * ws) + dr * wc;
-
-                        out_re[k] = zr_k;
-                        out_im[k] = zi_k;
-                        out_re[mirror] = zr_m;
-                        out_im[mirror] = zi_m;
-                    }
-                }
+                rfft_backward_pre_small(input, out_re, out_im, cfft_size, num_elements, step, w);
             }
         },
     )
@@ -1585,7 +1531,7 @@ pub(crate) fn execute_rfft_convolve<S: Simd, F: FloatSimd<S>>(
 
                     let di = h1i + h2i;
                     let ai = ws.nmadd(di, h1i);
-                    let bi = ws.madd(di, -h2i);
+                    let bi = (ws * di) - h2i;
                     let ci = wc * di;
 
                     o1r = ai.nmadd(i1, ci.nmadd(r2, o1r));
@@ -1652,6 +1598,122 @@ pub(crate) fn execute_rfft_convolve<S: Simd, F: FloatSimd<S>>(
                 buf_re[mirror] = o2r;
                 buf_im[mirror] = o2i;
             }
+        }
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn rfft_forward_post_inplace_small<F: crate::types::Float>(
+    output: &mut ComplexOut<'_, F>,
+    cfft_size: usize,
+    num_elements: usize,
+    step: usize,
+    w: &[F],
+) {
+    let num_blocks = num_elements.div_ceil(step);
+    for b in 0..num_blocks {
+        for l in 0..step {
+            let k = b * step + l + 1;
+            if k > num_elements {
+                continue;
+            }
+            let mirror = cfft_size - k;
+            let (r1, i1) = output.load_scalar::<true>(k);
+            let (r2, i2) = output.load_scalar::<true>(mirror);
+            let wc = w[b * step * 2 + l];
+            let ws = w[b * step * 2 + step + l];
+
+            let si = i1 + i2;
+            let dr = r1 - r2;
+
+            let xr_k = (r1 + si * wc) - dr * ws;
+            let xi_k = (i1 - si * ws) - dr * wc;
+            let xr_m = (r2 - si * wc) + dr * ws;
+            let xi_m = (i2 - si * ws) - dr * wc;
+
+            output.store_scalar::<true>(k, xr_k, xi_k);
+            output.store_scalar::<true>(mirror, xr_m, xi_m);
+        }
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn rfft_forward_post_small<F: crate::types::Float>(
+    in_re: &[F],
+    in_im: &[F],
+    output: &mut ComplexOut<'_, F>,
+    cfft_size: usize,
+    num_elements: usize,
+    step: usize,
+    w: &[F],
+) {
+    let num_blocks = num_elements.div_ceil(step);
+    for b in 0..num_blocks {
+        for l in 0..step {
+            let k = b * step + l + 1;
+            if k > num_elements {
+                continue;
+            }
+            let mirror = cfft_size - k;
+            let r1 = in_re[k];
+            let i1 = in_im[k];
+            let r2 = in_re[mirror];
+            let i2 = in_im[mirror];
+            let wc = w[b * step * 2 + l];
+            let ws = w[b * step * 2 + step + l];
+
+            let si = i1 + i2;
+            let dr = r1 - r2;
+
+            let xr_k = (r1 + si * wc) - dr * ws;
+            let xi_k = (i1 - si * ws) - dr * wc;
+            let xr_m = (r2 - si * wc) + dr * ws;
+            let xi_m = (i2 - si * ws) - dr * wc;
+
+            output.store_scalar::<true>(k, xr_k, xi_k);
+            output.store_scalar::<true>(mirror, xr_m, xi_m);
+        }
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn rfft_backward_pre_small<F: crate::types::Float>(
+    input: &ComplexIn<'_, F>,
+    out_re: &mut [F],
+    out_im: &mut [F],
+    cfft_size: usize,
+    num_elements: usize,
+    step: usize,
+    w: &[F],
+) {
+    let num_blocks = num_elements.div_ceil(step);
+    for b in 0..num_blocks {
+        for l in 0..step {
+            let k = b * step + l + 1;
+            if k > num_elements {
+                continue;
+            }
+            let mirror = cfft_size - k;
+            let (r1, i1) = input.load_scalar::<true>(k);
+            let (r2, i2) = input.load_scalar::<true>(mirror);
+            let wc = w[b * step * 2 + l];
+            let ws = w[b * step * 2 + step + l];
+
+            let si = i1 + i2;
+            let dr = r1 - r2;
+
+            let zr_k = (r1 - si * wc) - dr * ws;
+            let zi_k = (i1 - si * ws) + dr * wc;
+            let zr_m = (r2 + si * wc) + dr * ws;
+            let zi_m = (i2 - si * ws) + dr * wc;
+
+            out_re[k] = zr_k;
+            out_im[k] = zi_k;
+            out_re[mirror] = zr_m;
+            out_im[mirror] = zi_m;
         }
     }
 }

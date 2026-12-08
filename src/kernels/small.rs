@@ -173,14 +173,14 @@ pub(crate) fn execute_cfft_order_4<const IS_FORWARD: bool, S: Simd, F: FloatSimd
                 let i1 = F::Vec::load(simd, &tmp_i, 4 + i);
                 let w1_r = F::Vec::load(simd, w_r, i);
                 let w1_i = F::Vec::load(simd, w_i, i);
-                let t1_r = i1.nmadd(w1_i, r1 * w1_r);
+                let t1_r = w1_i.nmadd(i1, r1 * w1_r);
                 let t1_i = i1.madd(w1_r, r1 * w1_i);
 
                 let r3 = F::Vec::load(simd, &tmp_r, 12 + i);
                 let i3 = F::Vec::load(simd, &tmp_i, 12 + i);
                 let w3_r = F::Vec::load(simd, w_r, 8 + i);
                 let w3_i = F::Vec::load(simd, w_i, 8 + i);
-                let t3_r = i3.nmadd(w3_i, r3 * w3_r);
+                let t3_r = w3_i.nmadd(i3, r3 * w3_r);
                 let t3_i = i3.madd(w3_r, r3 * w3_i);
 
                 let s2_r = t1_r + t3_r;
@@ -192,7 +192,7 @@ pub(crate) fn execute_cfft_order_4<const IS_FORWARD: bool, S: Simd, F: FloatSimd
                 let i2 = F::Vec::load(simd, &tmp_i, 8 + i);
                 let w2_r = F::Vec::load(simd, w_r, 4 + i);
                 let w2_i = F::Vec::load(simd, w_i, 4 + i);
-                let t2_r = i2.nmadd(w2_i, r2 * w2_r);
+                let t2_r = w2_i.nmadd(i2, r2 * w2_r);
                 let t2_i = i2.madd(w2_r, r2 * w2_i);
 
                 let r0 = F::Vec::load(simd, &tmp_r, i);
@@ -281,27 +281,27 @@ pub(crate) fn execute_cfft_order_5<const IS_FORWARD: bool, S: Simd, F: FloatSimd
                 let v1_r = (y11_r + y11_i) * inv_sqrt2;
                 let v1_i = (y11_i - y11_r) * inv_sqrt2;
                 let v2_r = y12_i;
-                let v2_i = -y12_r;
+                let v2_i_neg = y12_r;
                 let v3_r = (y13_i - y13_r) * inv_sqrt2;
-                let v3_i = -(y13_r + y13_i) * inv_sqrt2;
+                let v3_i_neg = (y13_r + y13_i) * inv_sqrt2;
 
                 let z00_r = y00_r + v0_r;
                 let z00_i = y00_i + v0_i;
                 let z01_r = y01_r + v1_r;
                 let z01_i = y01_i + v1_i;
                 let z02_r = y02_r + v2_r;
-                let z02_i = y02_i + v2_i;
+                let z02_i = y02_i - v2_i_neg;
                 let z03_r = y03_r + v3_r;
-                let z03_i = y03_i + v3_i;
+                let z03_i = y03_i - v3_i_neg;
 
                 let z10_r = y00_r - v0_r;
                 let z10_i = y00_i - v0_i;
                 let z11_r = y01_r - v1_r;
                 let z11_i = y01_i - v1_i;
                 let z12_r = y02_r - v2_r;
-                let z12_i = y02_i - v2_i;
+                let z12_i = y02_i + v2_i_neg;
                 let z13_r = y03_r - v3_r;
-                let z13_i = y03_i - v3_i;
+                let z13_i = y03_i + v3_i_neg;
 
                 let lower_r0 = z00_r.interleave_low(z10_r);
                 let upper_r0 = z00_r.interleave_high(z10_r);
@@ -356,14 +356,14 @@ pub(crate) fn execute_cfft_order_5<const IS_FORWARD: bool, S: Simd, F: FloatSimd
                 let i1 = F::Vec::load(simd, &tmp_i, 8 + k);
                 let w1_r = F::Vec::load(simd, w_r, k);
                 let w1_i = F::Vec::load(simd, w_i, k);
-                let t1_r = i1.nmadd(w1_i, r1 * w1_r);
+                let t1_r = w1_i.nmadd(i1, r1 * w1_r);
                 let t1_i = i1.madd(w1_r, r1 * w1_i);
 
                 let r3 = F::Vec::load(simd, &tmp_r, 24 + k);
                 let i3 = F::Vec::load(simd, &tmp_i, 24 + k);
                 let w3_r = F::Vec::load(simd, w_r, 16 + k);
                 let w3_i = F::Vec::load(simd, w_i, 16 + k);
-                let t3_r = i3.nmadd(w3_i, r3 * w3_r);
+                let t3_r = w3_i.nmadd(i3, r3 * w3_r);
                 let t3_i = i3.madd(w3_r, r3 * w3_i);
 
                 let s2_r = t1_r + t3_r;
@@ -375,7 +375,7 @@ pub(crate) fn execute_cfft_order_5<const IS_FORWARD: bool, S: Simd, F: FloatSimd
                 let i2 = F::Vec::load(simd, &tmp_i, 16 + k);
                 let w2_r = F::Vec::load(simd, w_r, 8 + k);
                 let w2_i = F::Vec::load(simd, w_i, 8 + k);
-                let t2_r = i2.nmadd(w2_i, r2 * w2_r);
+                let t2_r = w2_i.nmadd(i2, r2 * w2_r);
                 let t2_i = i2.madd(w2_r, r2 * w2_i);
 
                 let r0 = F::Vec::load(simd, &tmp_r, k);

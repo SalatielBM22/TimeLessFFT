@@ -540,3 +540,317 @@ fn test_bailey_order16_roundtrip_parseval_and_metrology() {
         "Bailey f64 N=65536 roundtrip err={max_rt64}"
     );
 }
+
+#[test]
+fn test_edge_cases_zero_impulse_subnormal_high_amplitude_and_hermitian() {
+    // 1. Zero signal: exact 0.0 output (no NaN/Inf/div-by-zero) across Cfft & Rfft (f32/f64).
+    for &order in &[0usize, 1, 2, 3, 4, 5, 6, 8, 10, 14, 16] {
+        let n = 1usize << order;
+        let z32 = vec![Complex::new(0.0f32, 0.0f32); n];
+        let mut out32 = vec![Complex::new(1.0f32, 1.0f32); n];
+        let mut c32 = Cfft::<f32>::new(order);
+        c32.forward_aos(&z32, &mut out32);
+        assert!(
+            out32.iter().all(|c| c.re == 0.0 && c.im == 0.0),
+            "Cfft<f32> zero signal non-zero at order {order}"
+        );
+
+        let z64 = vec![Complex::new(0.0f64, 0.0f64); n];
+        let mut out64 = vec![Complex::new(1.0f64, 1.0f64); n];
+        let mut c64 = Cfft::<f64>::new(order);
+        c64.forward_aos(&z64, &mut out64);
+        assert!(
+            out64.iter().all(|c| c.re == 0.0 && c.im == 0.0),
+            "Cfft<f64> zero signal non-zero at order {order}"
+        );
+
+        if order >= 1 {
+            let bins = n / 2 + 1;
+            let rz32 = vec![0.0f32; n];
+            let mut rout32 = vec![Complex::new(1.0f32, 1.0f32); bins];
+            let mut r32 = Rfft::<f32>::new(order);
+            r32.forward_aos(&rz32, &mut rout32);
+            assert!(
+                rout32.iter().all(|c| c.re == 0.0 && c.im == 0.0),
+                "Rfft<f32> zero signal non-zero at order {order}"
+            );
+
+            let rz64 = vec![0.0f64; n];
+            let mut rout64 = vec![Complex::new(1.0f64, 1.0f64); bins];
+            let mut r64 = Rfft::<f64>::new(order);
+            r64.forward_aos(&rz64, &mut rout64);
+            assert!(
+                rout64.iter().all(|c| c.re == 0.0 && c.im == 0.0),
+                "Rfft<f64> zero signal non-zero at order {order}"
+            );
+        }
+    }
+
+    // 2. Shifted unit impulse delta[n - n0]: exact analytical DFT X[k] = exp(-i*2*pi*k*n0/N).
+    for &order in &[1usize, 3, 5, 6, 8, 10, 12] {
+        let n = 1usize << order;
+        let n0 = (n / 3).max(1) % n;
+        let mut x64 = vec![0.0f64; n];
+        x64[n0] = 1.0;
+        let mut r64 = Rfft::<f64>::new(order);
+        let bins = r64.spectrum_size();
+        let mut spec64 = vec![Complex::default(); bins];
+        r64.forward_aos(&x64, &mut spec64);
+        assert_eq!(spec64[0].im, 0.0, "Rfft<f64> Im(DC) != 0 at order {order}");
+        assert_eq!(
+            spec64[bins - 1].im,
+            0.0,
+            "Rfft<f64> Im(Nyquist) != 0 at order {order}"
+        );
+        for (k, c) in spec64.iter().enumerate() {
+            let ang = -TAU * ((k * n0) as f64) / (n as f64);
+            let (s, co) = ang.sin_cos();
+            let err = (c.re - co).abs().max((c.im - s).abs());
+            assert!(
+                err < 1e-12,
+                "Rfft<f64> impulse order {order} bin {k}: err={err}"
+            );
+        }
+    }
+
+    // 3. Near-subnormal (1e-30 f32, 1e-290 f64) & high-amplitude (1e15 f32, 1e140 f64) scaling invariance.
+    for &order in &[6usize, 10, 16] {
+        let n = 1usize << order;
+        let mut seed = 0x1122_3344_5566_7788u64;
+        let base: Vec<Complex<f64>> = (0..n)
+            .map(|_| Complex::new(lcg(&mut seed), lcg(&mut seed)))
+            .collect();
+
+        for &scale32 in &[1e-30f32, 1e15f32] {
+            let x32: Vec<Complex<f32>> = base
+                .iter()
+                .map(|c| Complex::new(c.re as f32 * scale32, c.im as f32 * scale32))
+                .collect();
+            let mut fft = Cfft::<f32>::new(order);
+            let mut freq = vec![Complex::default(); n];
+            let mut rt = vec![Complex::default(); n];
+            fft.forward_aos(&x32, &mut freq);
+            assert!(
+                freq.iter().all(|c| c.re.is_finite() && c.im.is_finite()),
+                "f32 non-finite at scale={scale32:e} order={order}"
+            );
+            fft.backward_aos(&freq, &mut rt);
+            let inv_n = 1.0f32 / (n as f32);
+            let max_rel = x32
+                .iter()
+                .zip(&rt)
+                .map(|(a, b)| (a.re - b.re * inv_n).abs().max((a.im - b.im * inv_n).abs()))
+                .fold(0.0f32, f32::max)
+                / scale32;
+            assert!(
+                max_rel < 1e-4,
+                "f32 scale={scale32:e} order={order} roundtrip rel={max_rel}"
+            );
+        }
+
+        for &scale64 in &[1e-290f64, 1e140f64] {
+            let x64: Vec<Complex<f64>> = base
+                .iter()
+                .map(|c| Complex::new(c.re * scale64, c.im * scale64))
+                .collect();
+            let mut fft = Cfft::<f64>::new(order);
+            let mut freq = vec![Complex::default(); n];
+            let mut rt = vec![Complex::default(); n];
+            fft.forward_aos(&x64, &mut freq);
+            assert!(
+                freq.iter().all(|c| c.re.is_finite() && c.im.is_finite()),
+                "f64 non-finite at scale={scale64:e} order={order}"
+            );
+            fft.backward_aos(&freq, &mut rt);
+            let inv_n = 1.0f64 / (n as f64);
+            let max_rel = x64
+                .iter()
+                .zip(&rt)
+                .map(|(a, b)| (a.re - b.re * inv_n).abs().max((a.im - b.im * inv_n).abs()))
+                .fold(0.0f64, f64::max)
+                / scale64;
+            assert!(
+                max_rel < 1e-11,
+                "f64 scale={scale64:e} order={order} roundtrip rel={max_rel}"
+            );
+        }
+    }
+}
+
+#[test]
+fn test_missing_api_surfaces_convolve_soa_backward_aos_to_soa_and_rfft_bailey() {
+    let mut seed = 0x9988_7766_5544_3322u64;
+
+    // 1. Cfft::backward_aos_to_soa across orders 0..=10 (f32 and f64).
+    for order in 0..=10 {
+        let n = 1usize << order;
+        let inp64: Vec<Complex<f64>> = (0..n)
+            .map(|_| Complex::new(lcg(&mut seed), lcg(&mut seed)))
+            .collect();
+        let mut fft64 = Cfft::<f64>::new(order);
+        let mut out_aos = vec![Complex::default(); n];
+        let mut out_re = vec![0.0f64; n];
+        let mut out_im = vec![0.0f64; n];
+        fft64.backward_aos(&inp64, &mut out_aos);
+        fft64.backward_aos_to_soa(&inp64, &mut out_re, &mut out_im);
+        for i in 0..n {
+            assert!(
+                (out_aos[i].re - out_re[i]).abs() < 1e-12
+                    && (out_aos[i].im - out_im[i]).abs() < 1e-12,
+                "f64 backward_aos_to_soa mismatch at order {order} idx {i}"
+            );
+        }
+
+        let inp32: Vec<Complex<f32>> = inp64
+            .iter()
+            .map(|c| Complex::new(c.re as f32, c.im as f32))
+            .collect();
+        let mut fft32 = Cfft::<f32>::new(order);
+        let mut out_aos32 = vec![Complex::default(); n];
+        let mut out_re32 = vec![0.0f32; n];
+        let mut out_im32 = vec![0.0f32; n];
+        fft32.backward_aos(&inp32, &mut out_aos32);
+        fft32.backward_aos_to_soa(&inp32, &mut out_re32, &mut out_im32);
+        for i in 0..n {
+            assert!(
+                (out_aos32[i].re - out_re32[i]).abs() < 1e-5
+                    && (out_aos32[i].im - out_im32[i]).abs() < 1e-5,
+                "f32 backward_aos_to_soa mismatch at order {order} idx {i}"
+            );
+        }
+    }
+
+    // 2. Rfft::convolve_soa parity with convolve_aos across orders 1..=10 (f32 and f64).
+    for order in 1..=10 {
+        let n = 1usize << order;
+        let bins = n / 2 + 1;
+        let x64: Vec<f64> = (0..n).map(|_| lcg(&mut seed)).collect();
+        let h64: Vec<f64> = (0..n).map(|_| lcg(&mut seed)).collect();
+
+        let mut r64 = Rfft::<f64>::new(order);
+        let mut h_aos = vec![Complex::default(); bins];
+        let mut h_re = vec![0.0f64; bins];
+        let mut h_im = vec![0.0f64; bins];
+        r64.forward_aos(&h64, &mut h_aos);
+        r64.forward_soa(&h64, &mut h_re, &mut h_im);
+
+        let mut y_aos = vec![0.0f64; n];
+        let mut y_soa = vec![0.0f64; n];
+        r64.convolve_aos(&x64, &h_aos, &mut y_aos);
+        r64.convolve_soa(&x64, &h_re, &h_im, &mut y_soa);
+        let err64 = y_aos
+            .iter()
+            .zip(&y_soa)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f64, f64::max);
+        assert!(
+            err64 < 1e-10 * (n as f64),
+            "Rfft<f64> convolve_soa vs aos order {order}: err={err64}"
+        );
+
+        let x32: Vec<f32> = x64.iter().map(|&v| v as f32).collect();
+        let h32: Vec<f32> = h64.iter().map(|&v| v as f32).collect();
+        let mut r32 = Rfft::<f32>::new(order);
+        let mut h_aos32 = vec![Complex::default(); bins];
+        let mut h_re32 = vec![0.0f32; bins];
+        let mut h_im32 = vec![0.0f32; bins];
+        r32.forward_aos(&h32, &mut h_aos32);
+        r32.forward_soa(&h32, &mut h_re32, &mut h_im32);
+
+        let mut y_aos32 = vec![0.0f32; n];
+        let mut y_soa32 = vec![0.0f32; n];
+        r32.convolve_aos(&x32, &h_aos32, &mut y_aos32);
+        r32.convolve_soa(&x32, &h_re32, &h_im32, &mut y_soa32);
+        let err32 = y_aos32
+            .iter()
+            .zip(&y_soa32)
+            .map(|(a, b)| (a - b).abs())
+            .fold(0.0f32, f32::max);
+        assert!(
+            err32 < 1e-3 * (n as f32),
+            "Rfft<f32> convolve_soa vs aos order {order}: err={err32}"
+        );
+    }
+
+    // 3. Rfft Bailey regime (order = 16, 17) roundtrip + Hermitian symmetry (f32 and f64).
+    for &order in &[16usize, 17] {
+        let n = 1usize << order;
+        let bins = n / 2 + 1;
+        let x32: Vec<f32> = (0..n).map(|_| lcg(&mut seed) as f32).collect();
+        let mut r32 = Rfft::<f32>::new(order);
+        let mut spec32 = vec![Complex::default(); bins];
+        let mut rec32 = vec![0.0f32; n];
+        r32.forward_aos(&x32, &mut spec32);
+        assert_eq!(spec32[0].im, 0.0, "Rfft<f32> Im(DC) != 0 at order {order}");
+        assert_eq!(
+            spec32[bins - 1].im,
+            0.0,
+            "Rfft<f32> Im(Nyquist) != 0 at order {order}"
+        );
+        r32.backward_aos(&spec32, &mut rec32);
+        let scale32 = 1.0f32 / ((n / 2) as f32);
+        let err32 = x32
+            .iter()
+            .zip(&rec32)
+            .map(|(a, b)| (a - b * scale32).abs())
+            .fold(0.0f32, f32::max);
+        assert!(err32 < 1e-4, "Rfft<f32> Bailey order {order}: err={err32}");
+
+        let x64: Vec<f64> = (0..n).map(|_| lcg(&mut seed)).collect();
+        let mut r64 = Rfft::<f64>::new(order);
+        let mut spec64 = vec![Complex::default(); bins];
+        let mut rec64 = vec![0.0f64; n];
+        r64.forward_aos(&x64, &mut spec64);
+        assert_eq!(spec64[0].im, 0.0, "Rfft<f64> Im(DC) != 0 at order {order}");
+        assert_eq!(
+            spec64[bins - 1].im,
+            0.0,
+            "Rfft<f64> Im(Nyquist) != 0 at order {order}"
+        );
+        r64.backward_aos(&spec64, &mut rec64);
+        let scale64 = 1.0f64 / ((n / 2) as f64);
+        let err64 = x64
+            .iter()
+            .zip(&rec64)
+            .map(|(a, b)| (a - b * scale64).abs())
+            .fold(0.0f64, f64::max);
+        assert!(err64 < 1e-11, "Rfft<f64> Bailey order {order}: err={err64}");
+    }
+
+    // 4. Cross-ISA parity: Level::baseline() vs detect_level() across Stockham, Hybrid, Bailey.
+    for &order in &[4usize, 5, 6, 7, 10, 14, 15, 16] {
+        let n = 1usize << order;
+        let x64: Vec<Complex<f64>> = (0..n)
+            .map(|_| Complex::new(lcg(&mut seed), lcg(&mut seed)))
+            .collect();
+        let mut c_simd = Cfft::<f64>::new(order);
+        let mut c_fb = Cfft::<f64>::with_level(order, Level::baseline());
+        let mut out_simd = vec![Complex::default(); n];
+        let mut out_fb = vec![Complex::default(); n];
+        c_simd.forward_aos(&x64, &mut out_simd);
+        c_fb.forward_aos(&x64, &mut out_fb);
+        let diff = max_err_c64(&out_simd, &out_fb);
+        assert!(
+            diff < 1e-10 * (n as f64).sqrt(),
+            "Cfft<f64> SIMD vs Fallback mismatch at order {order}: diff={diff}"
+        );
+
+        let rx32: Vec<f32> = (0..n).map(|_| lcg(&mut seed) as f32).collect();
+        let bins = n / 2 + 1;
+        let mut r_simd = Rfft::<f32>::new(order);
+        let mut r_fb = Rfft::<f32>::with_level(order, Level::baseline());
+        let mut ro_simd = vec![Complex::default(); bins];
+        let mut ro_fb = vec![Complex::default(); bins];
+        r_simd.forward_aos(&rx32, &mut ro_simd);
+        r_fb.forward_aos(&rx32, &mut ro_fb);
+        let rdiff = ro_simd
+            .iter()
+            .zip(&ro_fb)
+            .map(|(a, b)| (a.re - b.re).abs().max((a.im - b.im).abs()))
+            .fold(0.0f32, f32::max);
+        assert!(
+            rdiff < 1e-3 * (n as f32).sqrt(),
+            "Rfft<f32> SIMD vs Fallback mismatch at order {order}: diff={rdiff}"
+        );
+    }
+}

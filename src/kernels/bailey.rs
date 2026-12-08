@@ -306,6 +306,7 @@ fn vert_r16_first<S: Simd, F: Float, V: SimdVec<S, F>>(
     let (s12, rest) = rest.split_at(step);
     let (s13, rest) = rest.split_at(step);
     let (s14, s15) = rest.split_at(step);
+    let s15 = &s15[..step];
     let out_step = 16 * pair;
     let mut off = 0usize;
     for ob in out_buf[..m * pair].chunks_exact_mut(out_step) {

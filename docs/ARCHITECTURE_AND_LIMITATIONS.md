@@ -36,9 +36,9 @@ src/
 
 Literature on bandwidth-bound Stockham FFTs (*FFTL.jl*, arXiv:2612.00427; *Bandwidth, Not FLOPS*, arXiv:2609.32237) motivates minimizing memory passes with `{R16, R8}`. Empirical hardware auditing on ARM Cortex-A78 (32 × 128-bit NEON registers, 64 KiB **4-way** L1D) revealed three key microarchitectural constraints:
 
-1. **Twiddled `Radix16` spills on 32-register NEON**: A twiddled intermediate/last `radix16` stage requires 32 vector registers for data alone, forcing `217` stack spills (`1792 B` stack frame) and 16 concurrent streams that thrash 4-way L1D. By contrast, untwiddled **`Radix16FirstPass`** fits cleanly in registers and eliminates one full memory pass.
+1. **Twiddled `Radix16` spills on 32-register NEON**: A twiddled intermediate/last `radix16` stage requires 32 vector registers for data alone, forcing `217` stack spills (`1792 B` stack frame) and 16 concurrent streams that thrash 4-way L1D. By contrast, untwiddled **`Radix16FirstPass`** eliminates one full memory pass while keeping AArch64 stack frames bounded (`<= 960 B <= 1024 B` with zero inner-loop panic edges after flat slice hoisting).
 2. **4-way L1D conflict & premature Hybrid DIF at `N = 16384`**: Switching even `f32` orders (`8, 12, 14`) to **`R16First + pure R4*`**, odd `f32` orders `9, 11` to `R8First + R4*`, keeping `R16First + R8*` for `order % 3 == 1` (`7, 10, 13`), and raising 128-bit `f32` `hybrid_switch_order` to `15` eliminated the `N = 16384` valley (`CFFT f32 N = 16384`: `0.79× -> 1.052×` vs C++ on Cortex-A78).
-3. **`KB = 2` unroll in `radix4_aosoa` (`aarch64` only)**: Because `radix4_aosoa` uses ~12 of the 32 NEON vector registers, processing 2 AoSoA blocks in parallel (`width >= 2 * lanes`) hides 4-cycle `fmla`/`fmls` latency with zero spills (`peak_stack = 144 B <= 1024 B` across 36 hot kernels). `x86_64` remains at `KB = 1` to respect the 16-register XMM/YMM ceiling.
+3. **`KB = 2` unroll in `radix4_aosoa` (`aarch64` only)**: Because `radix4_aosoa` uses ~12 of the 32 NEON vector registers, processing 2 AoSoA blocks in parallel (`width >= 2 * lanes`) hides 4-cycle `fmla`/`fmls` latency with zero spills (`radix4_aosoa` stack `<= 144 B`; overall audited `peak_stack = 960 B <= 1024 B` across 50 hot kernels including `radix16_first_*` and `bailey::vert_*`). `x86_64` remains at `KB = 1` to respect the 16-register XMM/YMM ceiling.
 
 ### 2.2 Bailey 4-Step Transpose Optimization (`src/kernels/bailey.rs`)
 
@@ -73,7 +73,7 @@ All three targets run head-to-head in [`.github/workflows/bench.yml`](../.github
 | `Bailey f32` (4-Step AoSoA) | 65536 | `140.53 dB` | `138.13 dB` | `7.65e-10` |
 | `Bailey f64` (4-Step AoSoA) | 65536 | `314.67 dB` | `312.52 dB` | `6.43e-19` |
 
-Assembly guarantees (`scripts/check_asm.py`, enforced in CI on `aarch64-neon`, `x86_64-avx2-fma`, and `x86_64-sse42`): **zero inner-loop panic/bounds-check edges**, **zero heap allocation calls**, **zero NEON `fneg`**, and bounded stack frames (`<= 1024 B` on AArch64 — measured **`144 B`** across 36 hot kernels; `<= 2048 B` on x86-64).
+Assembly guarantees (`scripts/check_asm.py`, enforced in CI on `aarch64-neon`, `x86_64-avx2-fma`, and `x86_64-sse42`): **zero inner-loop panic/bounds-check edges**, **zero heap allocation calls**, **zero NEON `fneg`**, and bounded stack frames (`<= 1024 B` on AArch64 — measured **`960 B`** across 50 hot kernels including `radix16_first_*`, `radix8_last_*`, and `bailey::vert_*`; `<= 2048 B` on x86-64).
 
 ## 4. Known Limitations
 
