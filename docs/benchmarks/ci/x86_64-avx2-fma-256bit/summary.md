@@ -1,8 +1,8 @@
-### Architecture: `x86_64-avx2-fma-256bit` (AMD EPYC 9V74 80-Core Processor)
+### Architecture: `x86_64-avx2-fma-256bit` (AMD EPYC 9V45 96-Core Processor)
 
 | Domain / Type | Peak `TimeLessFFT` | Geo Mean vs C++ `zldsp_fft` | Geo Mean vs `realfft 3.5` | Geo Mean vs `microfft 0.6` |
 | :--- | ---: | ---: | ---: | ---: |
-| `CFFT f32` | 47.98 GFLOPS | **0.928x** | — | **4.552x** |
-| `CFFT f64` | 29.92 GFLOPS | **0.997x** | — | — |
-| `RFFT f32` | 41.17 GFLOPS | **0.809x** | **1.206x** | **3.595x** |
-| `RFFT f64` | 25.96 GFLOPS | **0.949x** | **1.134x** | — |
+| `CFFT f32` | 64.83 GFLOPS | **1.084x** | — | **5.609x** |
+| `CFFT f64` | 37.27 GFLOPS | **1.100x** | — | — |
+| `RFFT f32` | 61.12 GFLOPS | **1.048x** | **1.439x** | **4.566x** |
+| `RFFT f64` | 33.91 GFLOPS | **1.203x** | **1.260x** | — |
