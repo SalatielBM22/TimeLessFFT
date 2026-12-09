@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 SalatielBM22
+// Derived and reimplemented from ZL-Audio/zldsp_fft (Apache-2.0).
+
 //! High-precision first-octant twiddle anchors and Taylor residual coefficients.
 //! Ported bit-for-bit from `zldsp_fft_common_twiddle_constants.hpp`.
 

@@ -1,5 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 SalatielBM22
+
 use std::f64::consts::TAU;
-use zldsp_fft::{Cfft, Complex, Level, Rfft};
+use timeless_fft::{Cfft, Complex, Level, Rfft};
 
 #[path = "golden/mpmath_golden.rs"]
 mod mpmath_golden;

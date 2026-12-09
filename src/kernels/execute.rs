@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 SalatielBM22
+// Derived and reimplemented from ZL-Audio/zldsp_fft (Apache-2.0).
+
 #![allow(
     clippy::too_many_arguments,
     clippy::type_complexity,

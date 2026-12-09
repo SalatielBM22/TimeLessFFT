@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 SalatielBM22
+// Derived and reimplemented from ZL-Audio/zldsp_fft (Apache-2.0).
+
 //! Plan initialization, stage scheduling, and workspace sizing.
 //! Direct port of `zldsp_fft_common_init.hpp` and `zldsp_fft_common_system.hpp`.
 

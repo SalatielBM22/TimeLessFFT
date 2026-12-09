@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 SalatielBM22
+// Derived and reimplemented from ZL-Audio/zldsp_fft (Apache-2.0).
+
 //! Safe, `#![no_std]` Rust port of [ZL-Audio/zldsp_fft](https://github.com/ZL-Audio/zldsp_fft)
 //! powered by [`fearless_simd`].
 //!

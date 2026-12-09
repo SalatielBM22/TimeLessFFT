@@ -1,7 +1,7 @@
-# zldsp-fft
+# TimeLessFFT (`timeless-fft`)
 
-[![CI](https://github.com/SalatielBM22/zldsp-fft-rs/actions/workflows/ci.yml/badge.svg)](https://github.com/SalatielBM22/zldsp-fft-rs/actions/workflows/ci.yml)
-[![Benchmarks](https://github.com/SalatielBM22/zldsp-fft-rs/actions/workflows/bench.yml/badge.svg)](https://github.com/SalatielBM22/zldsp-fft-rs/actions/workflows/bench.yml)
+[![CI](https://github.com/SalatielBM22/TimeLessFFT/actions/workflows/ci.yml/badge.svg)](https://github.com/SalatielBM22/TimeLessFFT/actions/workflows/ci.yml)
+[![Benchmarks](https://github.com/SalatielBM22/TimeLessFFT/actions/workflows/bench.yml/badge.svg)](https://github.com/SalatielBM22/TimeLessFFT/actions/workflows/bench.yml)
 [![Safe Rust](https://img.shields.io/badge/unsafe-forbidden-brightgreen.svg)](#assembly-metrology--safety-verification)
 [![no_std](https://img.shields.io/badge/no__std-compatible-blue.svg)](#highlights)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-orange.svg)](LICENSE)
@@ -33,7 +33,7 @@ Every push runs head-to-head benchmarks (`N = 64..65536`) against original C++ `
 
 ![Throughput — ARM64 Neoverse-V3](docs/benchmarks/ci/aarch64-neon-128bit/throughput_aarch64-neon-128bit.png)
 
-| Domain / Type | Peak `zldsp-fft-rs` | Geo Mean vs C++ `zldsp_fft` | Geo Mean vs `realfft 3.5` | Geo Mean vs `microfft 0.6` |
+| Domain / Type | Peak `TimeLessFFT` | Geo Mean vs C++ `zldsp_fft` | Geo Mean vs `realfft 3.5` | Geo Mean vs `microfft 0.6` |
 | :--- | ---: | ---: | ---: | ---: |
 | **CFFT `f32`** | **26.81 GFLOPS** | **0.966×** | — | **3.545×** |
 | **CFFT `f64`** | **14.69 GFLOPS** | **1.074×** (`1.041×` at `N=65536`) | — | — |
@@ -44,7 +44,7 @@ Every push runs head-to-head benchmarks (`N = 64..65536`) against original C++ `
 
 ![Throughput — x86-64 AVX2+FMA 256-bit](docs/benchmarks/ci/x86_64-avx2-fma-256bit/throughput_x86_64-avx2-fma-256bit.png)
 
-| Domain / Type | Peak `zldsp-fft-rs` | Geo Mean vs C++ `zldsp_fft` | Geo Mean vs `realfft 3.5` | Geo Mean vs `microfft 0.6` |
+| Domain / Type | Peak `TimeLessFFT` | Geo Mean vs C++ `zldsp_fft` | Geo Mean vs `realfft 3.5` | Geo Mean vs `microfft 0.6` |
 | :--- | ---: | ---: | ---: | ---: |
 | **CFFT `f32`** | **46.91 GFLOPS** | **0.788×** (`1.068×` at `N=65536`) | — | **4.142×** |
 | **CFFT `f64`** | **26.99 GFLOPS** | **0.918×** (`1.060×` at `N=32768`) | — | — |
@@ -55,7 +55,7 @@ Every push runs head-to-head benchmarks (`N = 64..65536`) against original C++ `
 
 ![Throughput — x86-64 SSE4.2 Runtime Dispatch](docs/benchmarks/ci/x86_64-sse42/throughput_x86_64-sse42.png)
 
-| Domain / Type | Peak `zldsp-fft-rs` | Geo Mean vs C++ `zldsp_fft` | Geo Mean vs `realfft 3.5` | Geo Mean vs `microfft 0.6` |
+| Domain / Type | Peak `TimeLessFFT` | Geo Mean vs C++ `zldsp_fft` | Geo Mean vs `realfft 3.5` | Geo Mean vs `microfft 0.6` |
 | :--- | ---: | ---: | ---: | ---: |
 | **CFFT `f32`** | **46.10 GFLOPS** | **0.760×** (`1.026×` at `N=65536`) | — | **3.551×** |
 | **CFFT `f64`** | **29.57 GFLOPS** | **0.923×** (`1.085×` at `N=32768`) | — | — |
@@ -71,7 +71,7 @@ Full per-architecture CSVs, speedup charts, and Cortex-A78 historical data are a
 ## Quick Start
 
 ```rust
-use zldsp_fft::{Cfft, Complex, Rfft};
+use timeless_fft::{Cfft, Complex, Rfft};
 
 // Complex FFT (N = 1024)
 let mut cfft = Cfft::<f32>::new(10);

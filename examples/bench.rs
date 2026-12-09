@@ -1,7 +1,10 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 SalatielBM22
+
 use std::env;
 use std::hint::black_box;
 use std::time::Instant;
-use zldsp_fft::{Cfft, Complex, Rfft, detect_level};
+use timeless_fft::{Cfft, Complex, Rfft, detect_level};
 
 fn median_secs(rounds: usize, mut f: impl FnMut()) -> f64 {
     let mut times = Vec::with_capacity(rounds);
@@ -139,7 +142,7 @@ fn main() {
         return;
     }
 
-    println!("zldsp-fft benchmark (SIMD level: {level})");
+    println!("TimeLessFFT (timeless-fft) benchmark (SIMD level: {level})");
     println!(
         "{:>6} | {:>18} | {:>18} | {:>18} | {:>18}",
         "N", "CFFT f32", "CFFT f64", "RFFT f32", "RFFT f64"

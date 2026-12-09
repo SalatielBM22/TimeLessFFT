@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 SalatielBM22
+
 //! FFT execution kernels and build-time symbolic butterfly codelets.
 
 pub(crate) mod bailey;

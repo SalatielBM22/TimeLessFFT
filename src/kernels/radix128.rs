@@ -1,3 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 SalatielBM22
+// Derived and reimplemented from ZL-Audio/zldsp_fft (Apache-2.0).
+
 //! Stockham DIT and Cooley-Tukey DIF AoSoA radix-4 and radix-8 SIMD passes.
 //! Direct 128-bit port of `zldsp_fft_common_radix.hpp`.
 

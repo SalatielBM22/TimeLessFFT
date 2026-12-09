@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-# Licensed under the Apache License, Version 2.0.
-"""Metrological >=128-bit Python `mpmath` oracle for `zldsp-fft-rs` (Gates G1 & G2).
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 SalatielBM22
+"""Metrological >=128-bit Python `mpmath` oracle for `TimeLessFFT` (Gates G1 & G2).
 
 Validates `Cfft` and `Rfft` (`f32` and `f64`) against an independent >=128-bit
 (`mp.dps = 50`, 169-bit significand) `mpmath` ground-truth DFT/FFT, never using

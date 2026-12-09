@@ -1,9 +1,14 @@
 [package]
-name = "zldsp-fft"
+name = "timeless-fft"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "Safe, no_std Rust port of ZL-Audio/zldsp_fft using fearless_simd"
+repository = "https://github.com/SalatielBM22/TimeLessFFT"
+homepage = "https://github.com/SalatielBM22/TimeLessFFT"
+documentation = "https://docs.rs/timeless-fft"
+description = "TimeLessFFT: safe, no_std, SIMD-accelerated power-of-two FFT/RFFT library in Rust using fearless_simd"
+keywords = ["fft", "dsp", "simd", "no-std", "audio"]
+categories = ["algorithms", "multimedia::audio", "no-std", "science"]
 
 [features]
 default = ["std"]
