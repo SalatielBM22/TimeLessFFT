@@ -162,6 +162,7 @@ fn generate_stockham_w<F: Float>(stages: &[StageType], lanes: usize) -> (Vec<F>,
 fn init_stockham_cfft_state<F: Float>(
     order: usize,
     lanes: usize,
+    use_256: bool,
 ) -> (Vec<StageType>, Vec<F>, Vec<usize>, usize) {
     if order < 4 {
         (Vec::new(), Vec::new(), Vec::new(), 0)
@@ -169,16 +170,17 @@ fn init_stockham_cfft_state<F: Float>(
         let w = generate_order_4_5_w::<F>(order);
         (Vec::new(), w, Vec::new(), 0)
     } else {
-        // Register- & 4-way-L1D-optimal Stockham schedule:
-        // - f32:
-        //   * Even orders >= 8 (8, 12, 14): R16First + pure R4* (1 fewer pass than pure R4,
-        //     zero register spills, and only 4+4 streams so 4-way L1D never thrashes).
+        // Register- & cache-optimal Stockham schedule:
+        // - 128-bit f32 (AArch64 NEON 32-reg / 4-way L1D, SSE4.2, WASM128):
+        //   * Even orders >= 8 (8, 12, 14): R16First + pure R4* (zero intermediate R8 L1D conflicts).
         //   * Orders 7, 10, 13 (order % 3 == 1): R16First + R8*.
         //   * Order 6: R8First + R8Last (2 passes).
-        //   * Orders 9, 11: R8First + pure R4* (zero intermediate R8 spills / L1D conflicts).
-        // - f64: {R8, R4} schedule (proven 1.08x faster than C++ across N=64..32768).
+        //   * Orders 9, 11: R8First + pure R4*.
+        // - 256-bit (x86-64 AVX2/AVX-512, 16 YMM / 12-way L1D) & f64:
+        //   * {R8, R4} schedule (avoids 32-YMM Radix16FirstPass spills and eliminates extra R4
+        //     memory passes on orders 9, 11, 12, 14).
         let mut stages = Vec::new();
-        if F::IS_F32 && order >= 7 {
+        if !use_256 && F::IS_F32 && order >= 7 {
             if order % 3 == 1 {
                 stages.push(StageType::Radix16FirstPass);
                 let mut rem = order - 4;
@@ -287,19 +289,15 @@ impl<F: Float> CfftState<F> {
         let (max_l1_order, hybrid_switch_order) = get_hybrid_order_thresholds::<F>();
         let simd_lanes = if use_256 { F::LANES * 2 } else { F::LANES };
 
-        // On 256-bit x86-64 (AVX2/AVX-512 with 512 KiB–2 MiB L2), stay in 256-bit Stockham
-        // through N = 32768 (f32, 256 KiB) / N = 16384 (f64, 256 KiB), then transition directly
-        // to 256-bit Bailey 4-Step instead of dropping into the 128-bit-only Hybrid DIF path.
-        let stockham_limit = if use_256 {
-            if F::IS_F32 { 16 } else { 15 }
-        } else {
-            hybrid_switch_order
-        };
+        // On 256-bit x86-64 (AVX2/AVX-512), stay in 256-bit Stockham through N = 16384
+        // (order <= 14 for both f32 and f64), then transition directly to 256-bit Bailey 4-Step
+        // at order = 15 (N = 32768, 2 memory passes instead of 5-7 Stockham passes).
+        let stockham_limit = if use_256 { 15 } else { hybrid_switch_order };
         let bailey_start = if use_256 { stockham_limit } else { 16 };
 
         if cfft_order < stockham_limit {
             let (micro_stages, micro_w, micro_w_strides, micro_stride) =
-                init_stockham_cfft_state::<F>(cfft_order, simd_lanes);
+                init_stockham_cfft_state::<F>(cfft_order, simd_lanes, use_256);
             let workspace = if micro_stride > 0 {
                 vec![F::ZERO; 4 * micro_stride]
             } else {
@@ -334,7 +332,7 @@ impl<F: Float> CfftState<F> {
             let num_macro_stages = (cfft_order - micro_order) / 2;
 
             let (micro_stages, micro_w, micro_w_strides, micro_stride) =
-                init_stockham_cfft_state::<F>(micro_order, F::LANES);
+                init_stockham_cfft_state::<F>(micro_order, F::LANES, false);
             let (macro_w, macro_stages, macro_stride) =
                 init_cooley_tukey_cfft_state::<F>(cfft_order, num_macro_stages);
 

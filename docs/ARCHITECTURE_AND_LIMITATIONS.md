@@ -30,7 +30,7 @@ src/
 | Target Width | Tier 1 (Small & Stockham) | Tier 2 (Hybrid DIF + Tiled Transpose) | Tier 3 (Bailey 4-Step Batched AoSoA) |
 | :--- | :--- | :--- | :--- |
 | **128-bit** (`aarch64` NEON, `x86_64` SSE4.2, `wasm32` SIMD128) | `order <= 14` (`f32`), `order <= 12` (`f64`) via `small.rs` + `radix128.rs` (`KB = 2` unrolled `radix4_aosoa` on `aarch64`) | `order = 15` (`f32`), `order = 13..=15` (`f64`) via `execute.rs` + `radix128.rs` | `order >= 16` (`N >= 65536`) via `bailey.rs` (2-block 64 B full-cache-line gather/scatter + zero-copy Pass 2) |
-| **256-bit** (`x86_64` AVX2+FMA, AVX-512) | `order <= 15` (`f32`, `N <= 32768`), `order <= 14` (`f64`, `N <= 16384`) via `small.rs` + `radix256.rs` | *Bypassed* — avoids dropping from 256-bit YMM down to 128-bit Hybrid DIF | `order >= 16` (`f32`, `N >= 65536`), `order >= 15` (`f64`, `N >= 32768`) via 256-bit `bailey.rs` |
+| **256-bit** (`x86_64` AVX2+FMA, AVX-512) | `order <= 14` (`f32` & `f64`, `N <= 16384`) via `small.rs` + `radix256.rs` (`{R8, R4}` schedule) | *Bypassed* — avoids dropping from 256-bit YMM down to 128-bit Hybrid DIF | `order >= 15` (`f32` & `f64`, `N >= 32768`) via 256-bit `bailey.rs` |
 
 ### 2.1 `f32` Valley Elimination & AArch64 `KB = 2` Unroll
 
@@ -56,9 +56,13 @@ All three targets run head-to-head in [`.github/workflows/bench.yml`](../.github
 
 | Architecture / ISA | CPU (CI Runner) | `CFFT f32` Peak / vs C++ | `CFFT f64` Peak / vs C++ | `RFFT f32` Peak / vs C++ / vs `realfft` | `RFFT f64` Peak / vs C++ / vs `realfft` |
 | :--- | :--- | :---: | :---: | :---: | :---: |
-| `aarch64-neon-128bit` | ARM Neoverse-V3 | `26.81 GFLOPS` / `0.966×` | `14.69 GFLOPS` / **`1.074×`** | `24.34 GFLOPS` / **`1.059×`** / **`1.904×`** | `13.05 GFLOPS` / **`1.106×`** / **`1.617×`** |
-| `x86_64-avx2-fma-256bit` | Intel Xeon 6975P-C | `46.91 GFLOPS` / `0.788×` | `26.99 GFLOPS` / `0.918×` | `43.19 GFLOPS` / `0.792×` / **`1.022×`** | `26.43 GFLOPS` / **`1.039×`** / `0.977×` |
-| `x86_64-sse42` (runtime dispatch) | Intel Xeon 6973P-C | `46.10 GFLOPS` / `0.760×` | `29.57 GFLOPS` / `0.923×` | `43.08 GFLOPS` / `0.785×` / **`1.031×`** | `26.32 GFLOPS` / **`1.036×`** / `0.983×` |
+| `aarch64-neon-128bit` | ARM Neoverse-V3 | `24.88 GFLOPS` / `0.916×` | `14.72 GFLOPS` / **`1.076×`** | `24.49 GFLOPS` / **`1.067×`** / **`1.917×`** | `13.10 GFLOPS` / **`1.111×`** / **`1.625×`** |
+| `x86_64-avx2-fma-256bit` | AMD EPYC 9V74 | `47.98 GFLOPS` / `0.928×` | `29.92 GFLOPS` / `0.997×` | `41.17 GFLOPS` / `0.809×` / **`1.206×`** | `25.96 GFLOPS` / `0.949×` / **`1.134×`** |
+| `x86_64-sse42` (runtime dispatch) | AMD EPYC 9V74 | `31.87 GFLOPS` / `0.747×` | `18.41 GFLOPS` / `0.858×` | `32.78 GFLOPS` / `0.788×` / **`1.148×`** | `18.37 GFLOPS` / `0.880×` / **`1.002×`** |
+
+#### 2.3.1 `x86_64` AVX2 256-Bit Valley Elimination (`perf/x86-avx2-radix256`)
+
+Isolating the 256-bit Stockham schedule (`use_256 = true`) to `{R8, R4}` (removing 32-YMM `radix16_first_256` spills on 16-register AVX2), converting `radix8_stage_256` to flat `chunks_exact`/`chunks_exact_mut` iterators, and advancing the 256-bit `f32` Bailey 4-Step crossover from `order = 16` to `order = 15` (`N = 32768`, 2 passes instead of 7) lifted `x86_64-avx2-fma-256bit` `CFFT f32` geo-mean vs C++ from **`0.788×`** to **`0.928×`** (`N = 2048`: `0.750× -> 1.020×`; `N = 16384`: `0.636× -> 0.922×`; `N = 32768`: `0.593× -> 1.121×`) and `CFFT f64` geo-mean from `0.918×` to **`0.997×`**, while keeping the 128-bit `aarch64-neon-128bit` path untouched (`CFFT f64 1.076×`, `RFFT f32 1.067×`, `RFFT f64 1.111×` vs C++).
 
 ## 3. Metrological Verification (`>= 128-bit` Python `mpmath` Oracle)
 
