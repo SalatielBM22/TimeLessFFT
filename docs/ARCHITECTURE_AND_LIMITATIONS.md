@@ -56,13 +56,23 @@ All three targets run head-to-head in [`.github/workflows/bench.yml`](../.github
 
 | Architecture / ISA | CPU (CI Runner) | `CFFT f32` Peak / vs C++ | `CFFT f64` Peak / vs C++ | `RFFT f32` Peak / vs C++ / vs `realfft` | `RFFT f64` Peak / vs C++ / vs `realfft` |
 | :--- | :--- | :---: | :---: | :---: | :---: |
-| `aarch64-neon-128bit` | ARM Neoverse-V3 | `24.88 GFLOPS` / `0.916×` | `14.72 GFLOPS` / **`1.076×`** | `24.49 GFLOPS` / **`1.067×`** / **`1.917×`** | `13.10 GFLOPS` / **`1.111×`** / **`1.625×`** |
-| `x86_64-avx2-fma-256bit` | AMD EPYC 9V74 | `47.98 GFLOPS` / `0.928×` | `29.92 GFLOPS` / `0.997×` | `41.17 GFLOPS` / `0.809×` / **`1.206×`** | `25.96 GFLOPS` / `0.949×` / **`1.134×`** |
-| `x86_64-sse42` (runtime dispatch) | AMD EPYC 9V74 | `31.87 GFLOPS` / `0.747×` | `18.41 GFLOPS` / `0.858×` | `32.78 GFLOPS` / `0.788×` / **`1.148×`** | `18.37 GFLOPS` / `0.880×` / **`1.002×`** |
+| `aarch64-neon-128bit` | ARM Neoverse-N2 | `24.65 GFLOPS` / `0.887×` | `15.37 GFLOPS` / **`1.047×`** | `25.13 GFLOPS` / **`1.014×`** / **`1.833×`** | `13.55 GFLOPS` / **`1.074×`** / **`1.607×`** |
+| `x86_64-avx2-fma-256bit` | AMD EPYC 9V45 (Zen 5) | `64.83 GFLOPS` / **`1.084×`** | `37.27 GFLOPS` / **`1.100×`** | `61.12 GFLOPS` / **`1.048×`** / **`1.439×`** | `33.91 GFLOPS` / **`1.203×`** / **`1.260×`** |
+| `x86_64-sse42` (runtime dispatch) | AMD EPYC 9V74 (Zen 4) | `46.62 GFLOPS` / `0.958×` | `30.25 GFLOPS` / **`1.045×`** | `48.24 GFLOPS` / `0.880×` / **`1.280×`** | `27.24 GFLOPS` / **`1.051×`** / **`1.163×`** |
 
 #### 2.3.1 `x86_64` AVX2 256-Bit Valley Elimination (`perf/x86-avx2-radix256`)
 
 Isolating the 256-bit Stockham schedule (`use_256 = true`) to `{R8, R4}` (removing 32-YMM `radix16_first_256` spills on 16-register AVX2), converting `radix8_stage_256` to flat `chunks_exact`/`chunks_exact_mut` iterators, and advancing the 256-bit `f32` Bailey 4-Step crossover from `order = 16` to `order = 15` (`N = 32768`, 2 passes instead of 7) lifted `x86_64-avx2-fma-256bit` `CFFT f32` geo-mean vs C++ from **`0.788×`** to **`0.928×`** (`N = 2048`: `0.750× -> 1.020×`; `N = 16384`: `0.636× -> 0.922×`; `N = 32768`: `0.593× -> 1.121×`) and `CFFT f64` geo-mean from `0.918×` to **`0.997×`**, while keeping the 128-bit `aarch64-neon-128bit` path untouched (`CFFT f64 1.076×`, `RFFT f32 1.067×`, `RFFT f64 1.111×` vs C++).
+
+
+#### 2.3.2 `x86_64` Curve Stability, 256-Bit RFFT & Vectorized `f64x2` AoS (`perf/x86-stability-and-chart-labels`)
+
+Four targeted microarchitectural fixes eliminated the `2^12`/`2^13`/`2^16` throughput valleys on AMD Zen 4 (32 KiB 8-way L1D) and Zen 5 while preserving zero regression on ARM64 NEON:
+
+1. **L1D-safe 256-bit Stockham schedule for `order >= 12`**: Replacing `rem == 6 -> R8 + R8Last` with `R4 + R4 + R4Last` avoids 16 concurrent streams at `>= 4 KiB` stride thrashing 8-way 32 KiB L1D (`AMD EPYC 9V74`: `CFFT f32 N=4096` `35.8 -> 45.9 GFLOPS`, `+28.2%`; `CFFT f64 N=4096` `20.3 -> 24.7 GFLOPS`, `+21.7%`; `RFFT f64 N=8192` `18.3 -> 22.5 GFLOPS`, `+23.0%`).
+2. **Native 256-bit RFFT pre/post/convolve/sqr_mag (`F::Vec256`)**: Widening RFFT post-processing from 128-bit (`f32x4`/`f64x2`) to 256-bit (`f32x8`/`f64x4`) with lane-matched twiddle generation lifted `RFFT f32 N=65536` on `AMD EPYC 9V74` from `24.2 GFLOPS` (`0.63×` vs C++, below `realfft`) to **`31.2 GFLOPS`** (`0.82×` vs C++, **`1.07×` above `realfft`**), and pushed `x86_64-avx2-fma-256bit` (`EPYC 9V45`) to **`1.048×` (`RFFT f32`)** and **`1.203×` (`RFFT f64`)** vs C++.
+3. **L2-resident `f64` `order = 15` (`stockham_limit = 16` for `f64`) & spill-free `bailey.rs`**: Keeping `N = 32768` `f64` in 256-bit Stockham, skipping `VertStage::Radix16First` on 16-register `x86_64`, and converting `vert_r8_stage` to `chunks_exact` iterators eliminated Bailey spills on `x86_64`.
+4. **Vectorized `f64x2` AoS load/store (`zip_low`/`zip_high`)**: Vectorizing `f64x2` AoS deinterleave/interleave (while keeping `f32x4` scalar-array AoS after A/B showed double-shuffle overhead on `f32x8`) lifted `CFFT f64` (`1.045×` Zen 4 / `1.100×` Zen 5) and `RFFT f64` (`1.051×` Zen 4 / `1.203×` Zen 5) ahead of C++ `zldsp_fft`.
 
 ## 3. Metrological Verification (`>= 128-bit` Python `mpmath` Oracle)
 

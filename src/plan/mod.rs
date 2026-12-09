@@ -228,6 +228,14 @@ fn init_stockham_cfft_state<F: Float>(
                         stages.push(StageType::Radix4LastPass);
                         rem = 0;
                     }
+                    // On 256-bit x86-64 at order >= 12 (N >= 4096), avoid ending in Radix8LastPass
+                    // whose 8 input + 8 output streams at >= 4 KiB stride thrash 8-way 32 KiB L1D (Zen 4).
+                    6 if use_256 && order >= 12 => {
+                        stages.push(StageType::Radix4);
+                        stages.push(StageType::Radix4);
+                        stages.push(StageType::Radix4LastPass);
+                        rem = 0;
+                    }
                     _ => {
                         stages.push(StageType::Radix8);
                         rem -= 3;
@@ -296,7 +304,13 @@ impl<F: Float> CfftState<F> {
         // On 256-bit x86-64 (AVX2/AVX-512), stay in 256-bit Stockham through N = 16384
         // (order <= 14 for both f32 and f64), then transition directly to 256-bit Bailey 4-Step
         // at order = 15 (N = 32768, 2 memory passes instead of 5-7 Stockham passes).
-        let stockham_limit = if use_256 { 15 } else { hybrid_switch_order };
+        // For f32 256-bit, switch to Bailey at order = 15 (N = 32768); for f64 256-bit,
+        // keep order = 15 (512 KiB) in L2-resident Stockham and switch to Bailey at order = 16.
+        let stockham_limit = if use_256 {
+            if F::IS_F32 { 15 } else { 16 }
+        } else {
+            hybrid_switch_order
+        };
         let bailey_start = if use_256 { stockham_limit } else { 16 };
 
         if cfft_order < stockham_limit {

@@ -20,7 +20,7 @@ fn measure_rounds(rounds: usize, mut f: impl FnMut()) -> (f64, f64) {
     (med, p95)
 }
 
-fn bench_zldsp_cfft_f32(order: usize, iters: usize) {
+fn bench_timeless_cfft_f32(order: usize, iters: usize) {
     let n = 1usize << order;
     let mut fft = Cfft::<f32>::new(order);
     let inp: Vec<Complex<f32>> = (0..n)
@@ -43,7 +43,7 @@ fn bench_zldsp_cfft_f32(order: usize, iters: usize) {
     println!("timeless_fft,CFFT,f32,{n},{med_us:.4},{p95_us:.4},{mflops:.2},PASS");
 }
 
-fn bench_zldsp_cfft_f64(order: usize, iters: usize) {
+fn bench_timeless_cfft_f64(order: usize, iters: usize) {
     let n = 1usize << order;
     let mut fft = Cfft::<f64>::new(order);
     let inp: Vec<Complex<f64>> = (0..n)
@@ -66,7 +66,7 @@ fn bench_zldsp_cfft_f64(order: usize, iters: usize) {
     println!("timeless_fft,CFFT,f64,{n},{med_us:.4},{p95_us:.4},{mflops:.2},PASS");
 }
 
-fn bench_zldsp_rfft_f32(order: usize, iters: usize) {
+fn bench_timeless_rfft_f32(order: usize, iters: usize) {
     let n = 1usize << order;
     let mut rfft = Rfft::<f32>::new(order);
     let inp: Vec<f32> = (0..n).map(|i| ((i as f32) * 0.017).sin()).collect();
@@ -87,7 +87,7 @@ fn bench_zldsp_rfft_f32(order: usize, iters: usize) {
     println!("timeless_fft,RFFT,f32,{n},{med_us:.4},{p95_us:.4},{mflops:.2},PASS");
 }
 
-fn bench_zldsp_rfft_f64(order: usize, iters: usize) {
+fn bench_timeless_rfft_f64(order: usize, iters: usize) {
     let n = 1usize << order;
     let mut rfft = Rfft::<f64>::new(order);
     let inp: Vec<f64> = (0..n).map(|i| ((i as f64) * 0.017).sin()).collect();
@@ -242,10 +242,10 @@ fn main() {
     for order in 6..=16 {
         let n = 1usize << order;
         let iters = (400_000 / n).clamp(33, 20_000);
-        bench_zldsp_cfft_f32(order, iters);
-        bench_zldsp_cfft_f64(order, iters);
-        bench_zldsp_rfft_f32(order, iters);
-        bench_zldsp_rfft_f64(order, iters);
+        bench_timeless_cfft_f32(order, iters);
+        bench_timeless_cfft_f64(order, iters);
+        bench_timeless_rfft_f32(order, iters);
+        bench_timeless_rfft_f64(order, iters);
         bench_realfft_rfft_f32(order, iters);
         bench_realfft_rfft_f64(order, iters);
     }

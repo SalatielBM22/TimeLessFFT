@@ -455,18 +455,20 @@ impl<S: Simd> SimdVec<S, f64> for f64x2<S> {
     #[inline(always)]
     fn load_aos_slice<const IS_FORWARD: bool>(simd: S, s: &[Complex<f64>]) -> (Self, Self) {
         let [c0, c1] = [s[0], s[1]];
-        let re = f64x2::from_slice(simd, &[c0.re, c1.re]);
-        let im = f64x2::from_slice(simd, &[c0.im, c1.im]);
+        let lo = f64x2::from_slice(simd, &[c0.re, c0.im]);
+        let hi = f64x2::from_slice(simd, &[c1.re, c1.im]);
+        let re = lo.unzip_low(hi);
+        let im = lo.unzip_high(hi);
         if IS_FORWARD { (re, im) } else { (im, re) }
     }
 
     #[inline(always)]
     fn store_aos_slice<const IS_FORWARD: bool>(self, i: Self, s: &mut [Complex<f64>]) {
         let (a, b) = if IS_FORWARD { (self, i) } else { (i, self) };
-        let ra = a.to_array();
-        let rb = b.to_array();
-        s[0] = Complex::new(ra[0], rb[0]);
-        s[1] = Complex::new(ra[1], rb[1]);
+        let lo = a.zip_low(b).to_array();
+        let hi = a.zip_high(b).to_array();
+        s[0] = Complex::new(lo[0], lo[1]);
+        s[1] = Complex::new(hi[0], hi[1]);
     }
 
     #[inline(always)]

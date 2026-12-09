@@ -43,7 +43,12 @@ enum VertStage {
 
 fn plan_vert_stages(order: usize) -> Vec<VertStage> {
     let mut stages = Vec::new();
-    let mut rem = if order >= 7 && (order % 3) == 1 {
+    // On 16-register x86-64 (XMM/YMM), avoid VertStage::Radix16First (32 live vectors -> severe spills).
+    // On 32-register AArch64 NEON, Radix16First fits with 0 spills and saves a memory pass.
+    let use_r16_first = cfg!(not(any(target_arch = "x86", target_arch = "x86_64")))
+        && order >= 7
+        && (order % 3) == 1;
+    let mut rem = if use_r16_first {
         stages.push(VertStage::Radix16First);
         order - 4
     } else {
@@ -389,31 +394,80 @@ fn vert_r8_stage<S: Simd, F: Float, V: SimdVec<S, F>>(
         let (o5, rest) = rest.split_at_mut(blk_in);
         let (o6, o7) = rest.split_at_mut(blk_in);
 
-        let mut off = 0usize;
+        let mut b0_it = b0.chunks_exact(pair);
+        let mut b1_it = b1.chunks_exact(pair);
+        let mut b2_it = b2.chunks_exact(pair);
+        let mut b3_it = b3.chunks_exact(pair);
+        let mut b4_it = b4.chunks_exact(pair);
+        let mut b5_it = b5.chunks_exact(pair);
+        let mut b6_it = b6.chunks_exact(pair);
+        let mut b7_it = b7.chunks_exact(pair);
+        let mut o0_it = o0.chunks_exact_mut(pair);
+        let mut o1_it = o1.chunks_exact_mut(pair);
+        let mut o2_it = o2.chunks_exact_mut(pair);
+        let mut o3_it = o3.chunks_exact_mut(pair);
+        let mut o4_it = o4.chunks_exact_mut(pair);
+        let mut o5_it = o5.chunks_exact_mut(pair);
+        let mut o6_it = o6.chunks_exact_mut(pair);
+        let mut o7_it = o7.chunks_exact_mut(pair);
         for wb in w_slice.chunks_exact(14) {
-            let end = off + pair;
-            if end <= blk_in {
-                let x = [
-                    load_pair(simd, &b0[off..end]),
-                    cmul_pair(simd, &b1[off..end], wb[0], wb[1]),
-                    cmul_pair(simd, &b2[off..end], wb[2], wb[3]),
-                    cmul_pair(simd, &b3[off..end], wb[4], wb[5]),
-                    cmul_pair(simd, &b4[off..end], wb[6], wb[7]),
-                    cmul_pair(simd, &b5[off..end], wb[8], wb[9]),
-                    cmul_pair(simd, &b6[off..end], wb[10], wb[11]),
-                    cmul_pair(simd, &b7[off..end], wb[12], wb[13]),
-                ];
-                let y = crate::kernels::codelets::radix8_butterfly_fwd_symbolic::<S, F, V>(simd, x);
-                store_pair::<S, F, V>(y[0], &mut o0[off..end]);
-                store_pair::<S, F, V>(y[1], &mut o1[off..end]);
-                store_pair::<S, F, V>(y[2], &mut o2[off..end]);
-                store_pair::<S, F, V>(y[3], &mut o3[off..end]);
-                store_pair::<S, F, V>(y[4], &mut o4[off..end]);
-                store_pair::<S, F, V>(y[5], &mut o5[off..end]);
-                store_pair::<S, F, V>(y[6], &mut o6[off..end]);
-                store_pair::<S, F, V>(y[7], &mut o7[off..end]);
-            }
-            off = end;
+            let (
+                Some(c0),
+                Some(c1),
+                Some(c2),
+                Some(c3),
+                Some(c4),
+                Some(c5),
+                Some(c6),
+                Some(c7),
+                Some(d0),
+                Some(d1),
+                Some(d2),
+                Some(d3),
+                Some(d4),
+                Some(d5),
+                Some(d6),
+                Some(d7),
+            ) = (
+                b0_it.next(),
+                b1_it.next(),
+                b2_it.next(),
+                b3_it.next(),
+                b4_it.next(),
+                b5_it.next(),
+                b6_it.next(),
+                b7_it.next(),
+                o0_it.next(),
+                o1_it.next(),
+                o2_it.next(),
+                o3_it.next(),
+                o4_it.next(),
+                o5_it.next(),
+                o6_it.next(),
+                o7_it.next(),
+            )
+            else {
+                break;
+            };
+            let x = [
+                load_pair(simd, c0),
+                cmul_pair(simd, c1, wb[0], wb[1]),
+                cmul_pair(simd, c2, wb[2], wb[3]),
+                cmul_pair(simd, c3, wb[4], wb[5]),
+                cmul_pair(simd, c4, wb[6], wb[7]),
+                cmul_pair(simd, c5, wb[8], wb[9]),
+                cmul_pair(simd, c6, wb[10], wb[11]),
+                cmul_pair(simd, c7, wb[12], wb[13]),
+            ];
+            let y = crate::kernels::codelets::radix8_butterfly_fwd_symbolic::<S, F, V>(simd, x);
+            store_pair::<S, F, V>(y[0], d0);
+            store_pair::<S, F, V>(y[1], d1);
+            store_pair::<S, F, V>(y[2], d2);
+            store_pair::<S, F, V>(y[3], d3);
+            store_pair::<S, F, V>(y[4], d4);
+            store_pair::<S, F, V>(y[5], d5);
+            store_pair::<S, F, V>(y[6], d6);
+            store_pair::<S, F, V>(y[7], d7);
         }
     }
 }

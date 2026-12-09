@@ -22,7 +22,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 pub use fearless_simd::Level;
-use fearless_simd::{Simd, dispatch};
+use fearless_simd::dispatch;
 
 mod kernels;
 mod plan;
@@ -38,7 +38,7 @@ use kernels::execute::{
 };
 use plan::twiddle::generate_rfft_pre_post_w;
 use plan::{CfftState, get_cache_color_padding};
-use simd::FloatSimd;
+use simd::{FloatSimd, SimdPreferredWidth, level_uses_256};
 use types::{ComplexIn, ComplexOut};
 
 /// Detect the best available SIMD [`Level`] (`std` runtime detection, or compile-time baseline in `no_std`).
@@ -213,7 +213,12 @@ where
         let state = CfftState::new(cfft_order, level);
         let pad = get_cache_color_padding::<F>();
         let buf_len = state.cfft_size + pad;
-        let rfft_w = generate_rfft_pre_post_w::<F>(cfft_order);
+        let max_lanes = if level_uses_256(level) {
+            F::LANES * 2
+        } else {
+            F::LANES
+        };
+        let rfft_w = generate_rfft_pre_post_w::<F>(cfft_order, max_lanes);
         Self {
             state,
             rfft_size,
@@ -451,7 +456,7 @@ pub trait FloatSimdSealed: Float {
 }
 
 #[inline(always)]
-fn run_rfft_forward_simd<S: Simd, F: FloatSimd<S>>(
+fn run_rfft_forward_simd<S: SimdPreferredWidth, F: FloatSimd<S>>(
     simd: S,
     state: &mut CfftState<F>,
     input: &[F],
@@ -463,18 +468,50 @@ fn run_rfft_forward_simd<S: Simd, F: FloatSimd<S>>(
     let inp = ComplexIn::Interleaved(input);
     if state.num_macro_stages != 0 {
         execute_cfft::<true, S, F>(simd, state, &inp, output);
-        execute_rfft_forward_post_inplace::<S, F>(simd, output, state.cfft_order, rfft_w);
+        if S::USE_256 {
+            execute_rfft_forward_post_inplace::<S, F, F::Vec256>(
+                simd,
+                output,
+                state.cfft_order,
+                rfft_w,
+            );
+        } else {
+            execute_rfft_forward_post_inplace::<S, F, F::Vec>(
+                simd,
+                output,
+                state.cfft_order,
+                rfft_w,
+            );
+        }
     } else {
         {
             let mut mid = ComplexOut::SoA(buf_re, buf_im);
             execute_cfft::<true, S, F>(simd, state, &inp, &mut mid);
         }
-        execute_rfft_forward_post::<S, F>(simd, buf_re, buf_im, output, state.cfft_order, rfft_w);
+        if S::USE_256 {
+            execute_rfft_forward_post::<S, F, F::Vec256>(
+                simd,
+                buf_re,
+                buf_im,
+                output,
+                state.cfft_order,
+                rfft_w,
+            );
+        } else {
+            execute_rfft_forward_post::<S, F, F::Vec>(
+                simd,
+                buf_re,
+                buf_im,
+                output,
+                state.cfft_order,
+                rfft_w,
+            );
+        }
     }
 }
 
 #[inline(always)]
-fn run_rfft_backward_simd<S: Simd, F: FloatSimd<S>>(
+fn run_rfft_backward_simd<S: SimdPreferredWidth, F: FloatSimd<S>>(
     simd: S,
     state: &mut CfftState<F>,
     input: &ComplexIn<'_, F>,
@@ -483,14 +520,32 @@ fn run_rfft_backward_simd<S: Simd, F: FloatSimd<S>>(
     output: &mut [F],
     rfft_w: &[F],
 ) {
-    execute_rfft_backward_pre::<S, F>(simd, input, buf_re, buf_im, state.cfft_order, rfft_w);
+    if S::USE_256 {
+        execute_rfft_backward_pre::<S, F, F::Vec256>(
+            simd,
+            input,
+            buf_re,
+            buf_im,
+            state.cfft_order,
+            rfft_w,
+        );
+    } else {
+        execute_rfft_backward_pre::<S, F, F::Vec>(
+            simd,
+            input,
+            buf_re,
+            buf_im,
+            state.cfft_order,
+            rfft_w,
+        );
+    }
     let mid = ComplexIn::SoA(buf_re, buf_im);
     let mut out = ComplexOut::Interleaved(output);
     execute_cfft::<false, S, F>(simd, state, &mid, &mut out);
 }
 
 #[inline(always)]
-fn run_rfft_sqr_mag_simd<S: Simd, F: FloatSimd<S>>(
+fn run_rfft_sqr_mag_simd<S: SimdPreferredWidth, F: FloatSimd<S>>(
     simd: S,
     state: &mut CfftState<F>,
     input: &[F],
@@ -504,19 +559,30 @@ fn run_rfft_sqr_mag_simd<S: Simd, F: FloatSimd<S>>(
         let mut mid = ComplexOut::SoA(buf_re, buf_im);
         execute_cfft::<true, S, F>(simd, state, &inp, &mut mid);
     }
-    execute_rfft_forward_sqr_mag_post::<S, F>(
-        simd,
-        buf_re,
-        buf_im,
-        output,
-        state.cfft_order,
-        rfft_w,
-    );
+    if S::USE_256 {
+        execute_rfft_forward_sqr_mag_post::<S, F, F::Vec256>(
+            simd,
+            buf_re,
+            buf_im,
+            output,
+            state.cfft_order,
+            rfft_w,
+        );
+    } else {
+        execute_rfft_forward_sqr_mag_post::<S, F, F::Vec>(
+            simd,
+            buf_re,
+            buf_im,
+            output,
+            state.cfft_order,
+            rfft_w,
+        );
+    }
 }
 
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
-fn run_rfft_convolve_simd<S: Simd, F: FloatSimd<S>>(
+fn run_rfft_convolve_simd<S: SimdPreferredWidth, F: FloatSimd<S>>(
     simd: S,
     state: &mut CfftState<F>,
     input: &[F],
@@ -531,7 +597,25 @@ fn run_rfft_convolve_simd<S: Simd, F: FloatSimd<S>>(
         let mut mid = ComplexOut::SoA(buf_re, buf_im);
         execute_cfft::<true, S, F>(simd, state, &inp, &mut mid);
     }
-    execute_rfft_convolve::<S, F>(simd, buf_re, buf_im, spectrum, state.cfft_order, rfft_w);
+    if S::USE_256 {
+        execute_rfft_convolve::<S, F, F::Vec256>(
+            simd,
+            buf_re,
+            buf_im,
+            spectrum,
+            state.cfft_order,
+            rfft_w,
+        );
+    } else {
+        execute_rfft_convolve::<S, F, F::Vec>(
+            simd,
+            buf_re,
+            buf_im,
+            spectrum,
+            state.cfft_order,
+            rfft_w,
+        );
+    }
     let mid = ComplexIn::SoA(buf_re, buf_im);
     let mut out = ComplexOut::Interleaved(output);
     execute_cfft::<false, S, F>(simd, state, &mid, &mut out);
