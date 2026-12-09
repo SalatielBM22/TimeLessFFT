@@ -4,8 +4,7 @@
 """Metrological >=128-bit Python `mpmath` oracle for `TimeLessFFT` (Gates G1 & G2).
 
 Validates `Cfft` and `Rfft` (`f32` and `f64`) against an independent >=128-bit
-(`mp.dps = 50`, 169-bit significand) `mpmath` ground-truth DFT/FFT, never using
-an `f64` oracle to validate `f64` kernels.
+(`mp.dps = 50`, 169-bit significand) `mpmath` ground-truth DFT/FFT
 
 Usage:
   python3 scripts/verify_oracle_mpmath.py
