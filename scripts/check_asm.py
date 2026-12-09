@@ -296,7 +296,7 @@ def main() -> int:
         for name, insns in parse_objdump(text):
             if not HOT_KERNEL_RE.search(name):
                 continue
-            stk = extract_stack_bytes("x86_64", insns)
+            stk = measure_stack_bytes("x86_64", insns)
             spills = sum(1 for _, insn in insns if X86_SPILL_RE.search(insn))
             scalar_fp = sum(1 for _, insn in insns if X86_SCALAR_FP_RE.search(insn))
             vzu = sum(1 for _, insn in insns if X86_VZEROUPPER_RE.search(insn))
