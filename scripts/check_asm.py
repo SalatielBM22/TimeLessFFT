@@ -45,6 +45,9 @@ AARCH64_FNEG_RE = re.compile(r"\bfneg\b")
 AARCH64_SUB_SP_RE = re.compile(r"\bsub\s+sp,\s*sp,\s*#(?:0x([0-9a-fA-F]+)|(\d+))")
 AARCH64_STP_PRE_RE = re.compile(r"\bstp\s+[^,]+,\s*[^,]+,\s*\[sp,\s*#-(?:0x([0-9a-fA-F]+)|(\d+))\]!")
 X86_SUB_RSP_RE = re.compile(r"\bsubq?\s+\$(?:0x([0-9a-fA-F]+)|(\d+)),\s*%rsp")
+X86_SPILL_RE = re.compile(r"\(%rsp\)|\[rsp")
+X86_SCALAR_FP_RE = re.compile(r"\bv?(?:add|sub|mul|div|fmadd\d*|fmsub\d*|fnmadd\d*|fnmsub\d*)s[sd]\b")
+X86_VZEROUPPER_RE = re.compile(r"\bvzeroupper\b")
 
 
 def parse_objdump(text: str) -> list[tuple[str, list[tuple[int, str]]]]:
@@ -288,6 +291,20 @@ def main() -> int:
         f"check_asm: PASS ({checked} hot kernel(s), arch={args.arch}, "
         f"peak_stack={peak_stack} B <= {args.max_stack} B in `{peak_fn}`)"
     )
+    if args.arch == "x86_64":
+        rows = []
+        for name, insns in parse_objdump(text):
+            if not HOT_KERNEL_RE.search(name):
+                continue
+            stk = extract_stack_bytes("x86_64", insns)
+            spills = sum(1 for _, insn in insns if X86_SPILL_RE.search(insn))
+            scalar_fp = sum(1 for _, insn in insns if X86_SCALAR_FP_RE.search(insn))
+            vzu = sum(1 for _, insn in insns if X86_VZEROUPPER_RE.search(insn))
+            rows.append((spills, stk, scalar_fp, vzu, len(insns), name))
+        rows.sort(reverse=True)
+        print("check_asm: x86_64 top hot kernels (spills, stack_B, scalar_fp, vzeroupper, insns):")
+        for spills, stk, scalar_fp, vzu, n_insns, name in rows[:15]:
+            print(f"  spills={spills:4d} stack={stk:4d}B scalar_fp={scalar_fp:3d} vzu={vzu:2d} insns={n_insns:5d} | {name}")
     return 0
 
 

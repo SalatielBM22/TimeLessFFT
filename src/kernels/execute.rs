@@ -889,7 +889,11 @@ fn execute_hybrid_cfft<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
 /// In-place RFFT forward post-processing directly on the `N/2 + 1` complex output buffer.
 /// Eliminates the separate `rfft_buf_re`/`rfft_buf_im` copy (matching `execute_rfft_forward_post_inplace`).
 #[inline(never)]
-pub(crate) fn execute_rfft_forward_post_inplace<S: Simd, F: FloatSimd<S>>(
+pub(crate) fn execute_rfft_forward_post_inplace<
+    S: Simd,
+    F: crate::types::Float,
+    V: SimdVec<S, F>,
+>(
     simd: S,
     output: &mut ComplexOut<'_, F>,
     cfft_order: usize,
@@ -908,28 +912,28 @@ pub(crate) fn execute_rfft_forward_post_inplace<S: Simd, F: FloatSimd<S>>(
                 return;
             }
 
-            let step = rfft_lanes_for_order::<F>(cfft_order);
-            let lanes = F::LANES;
+            let step = rfft_lanes_for_order(cfft_order, V::LANES);
+            let lanes = V::LANES;
 
             if step == lanes {
                 let num_blocks = num_elements / lanes;
                 let pair = lanes << 1;
 
                 #[inline(always)]
-                fn rfft_inplace_butterfly<S: Simd, F: FloatSimd<S>>(
+                fn rfft_inplace_butterfly<S: Simd, F: crate::types::Float, V: SimdVec<S, F>>(
                     simd: S,
-                    r1: F::Vec,
-                    i1: F::Vec,
-                    r2_raw: F::Vec,
-                    i2_raw: F::Vec,
+                    r1: V,
+                    i1: V,
+                    r2_raw: V,
+                    i2_raw: V,
                     wb: &[F],
-                ) -> ((F::Vec, F::Vec), (F::Vec, F::Vec)) {
-                    let lanes = F::LANES;
+                ) -> ((V, V), (V, V)) {
+                    let lanes = V::LANES;
                     let r2 = r2_raw.reverse(simd);
                     let i2 = i2_raw.reverse(simd);
                     let (wc_s, ws_s) = wb.split_at(lanes);
-                    let wc = F::Vec::load_slice(simd, wc_s);
-                    let ws = F::Vec::load_slice(simd, ws_s);
+                    let wc = V::load_slice(simd, wc_s);
+                    let ws = V::load_slice(simd, ws_s);
                     let si = i1 + i2;
                     let dr = r1 - r2;
                     let xr_k = dr.nmadd(ws, si.madd(wc, r1));
@@ -953,10 +957,10 @@ pub(crate) fn execute_rfft_forward_post_inplace<S: Simd, F: FloatSimd<S>>(
                                 .zip(out_r.chunks_exact_mut(lanes).rev())
                                 .zip(w_all.chunks_exact(pair))
                             {
-                                let (r1, i1) = F::Vec::load_aos_slice::<true>(simd, dl);
-                                let (r2, i2) = F::Vec::load_aos_slice::<true>(simd, dr);
+                                let (r1, i1) = V::load_aos_slice::<true>(simd, dl);
+                                let (r2, i2) = V::load_aos_slice::<true>(simd, dr);
                                 let ((xr_k, xi_k), (xr_m, xi_m)) =
-                                    rfft_inplace_butterfly::<S, F>(simd, r1, i1, r2, i2, wb);
+                                    rfft_inplace_butterfly::<S, F, V>(simd, r1, i1, r2, i2, wb);
                                 xr_k.store_aos_slice::<true>(xi_k, dl);
                                 xr_m.store_aos_slice::<true>(xi_m, dr);
                             }
@@ -977,12 +981,12 @@ pub(crate) fn execute_rfft_forward_post_inplace<S: Simd, F: FloatSimd<S>>(
                                 .zip(im_r.chunks_exact_mut(lanes).rev())
                                 .zip(w_all.chunks_exact(pair))
                             {
-                                let r1 = F::Vec::load_slice(simd, dr_l);
-                                let i1 = F::Vec::load_slice(simd, di_l);
-                                let r2 = F::Vec::load_slice(simd, dr_r);
-                                let i2 = F::Vec::load_slice(simd, di_r);
+                                let r1 = V::load_slice(simd, dr_l);
+                                let i1 = V::load_slice(simd, di_l);
+                                let r2 = V::load_slice(simd, dr_r);
+                                let i2 = V::load_slice(simd, di_r);
                                 let ((xr_k, xi_k), (xr_m, xi_m)) =
-                                    rfft_inplace_butterfly::<S, F>(simd, r1, i1, r2, i2, wb);
+                                    rfft_inplace_butterfly::<S, F, V>(simd, r1, i1, r2, i2, wb);
                                 xr_k.store_slice_at(dr_l);
                                 xi_k.store_slice_at(di_l);
                                 xr_m.store_slice_at(dr_r);
@@ -999,10 +1003,10 @@ pub(crate) fn execute_rfft_forward_post_inplace<S: Simd, F: FloatSimd<S>>(
                                 .zip(out_r.chunks_exact_mut(pair).rev())
                                 .zip(w_all.chunks_exact(pair))
                             {
-                                let (r1, i1) = F::Vec::load_interleaved_slice::<true>(simd, dl);
-                                let (r2, i2) = F::Vec::load_interleaved_slice::<true>(simd, dr);
+                                let (r1, i1) = V::load_interleaved_slice::<true>(simd, dl);
+                                let (r2, i2) = V::load_interleaved_slice::<true>(simd, dr);
                                 let ((xr_k, xi_k), (xr_m, xi_m)) =
-                                    rfft_inplace_butterfly::<S, F>(simd, r1, i1, r2, i2, wb);
+                                    rfft_inplace_butterfly::<S, F, V>(simd, r1, i1, r2, i2, wb);
                                 xr_k.store_interleaved_slice::<true>(xi_k, dl);
                                 xr_m.store_interleaved_slice::<true>(xi_m, dr);
                             }
@@ -1014,9 +1018,9 @@ pub(crate) fn execute_rfft_forward_post_inplace<S: Simd, F: FloatSimd<S>>(
                 let b = disjoint_blocks;
                 let k = b * lanes + 1;
                 let mirror = cfft_size - k - lanes + 1;
-                let (r1, i1) = F::Vec::load_complex_out::<true>(simd, output, k);
-                let (r2, i2) = F::Vec::load_complex_out::<true>(simd, output, mirror);
-                let ((xr_k, xi_k), (xr_m, xi_m)) = rfft_inplace_butterfly::<S, F>(
+                let (r1, i1) = V::load_complex_out::<true>(simd, output, k);
+                let (r2, i2) = V::load_complex_out::<true>(simd, output, mirror);
+                let ((xr_k, xi_k), (xr_m, xi_m)) = rfft_inplace_butterfly::<S, F, V>(
                     simd,
                     r1,
                     i1,
@@ -1024,8 +1028,8 @@ pub(crate) fn execute_rfft_forward_post_inplace<S: Simd, F: FloatSimd<S>>(
                     i2,
                     &w[b * pair..(b + 1) * pair],
                 );
-                F::Vec::store_complex::<true>(simd, output, k, xr_k, xi_k);
-                F::Vec::store_complex::<true>(simd, output, mirror, xr_m, xi_m);
+                V::store_complex::<true>(simd, output, k, xr_k, xi_k);
+                V::store_complex::<true>(simd, output, mirror, xr_m, xi_m);
             } else {
                 rfft_forward_post_inplace_small(output, cfft_size, num_elements, step, w);
             }
@@ -1035,7 +1039,7 @@ pub(crate) fn execute_rfft_forward_post_inplace<S: Simd, F: FloatSimd<S>>(
 
 /// RFFT forward post-processing: SoA half-size CFFT output -> `N/2 + 1` complex bins.
 #[inline(never)]
-pub(crate) fn execute_rfft_forward_post<S: Simd, F: FloatSimd<S>>(
+pub(crate) fn execute_rfft_forward_post<S: Simd, F: crate::types::Float, V: SimdVec<S, F>>(
     simd: S,
     in_re: &[F],
     in_im: &[F],
@@ -1057,30 +1061,30 @@ pub(crate) fn execute_rfft_forward_post<S: Simd, F: FloatSimd<S>>(
                 return;
             }
 
-            let step = rfft_lanes_for_order::<F>(cfft_order);
-            let lanes = F::LANES;
+            let step = rfft_lanes_for_order(cfft_order, V::LANES);
+            let lanes = V::LANES;
 
             if step == lanes {
                 let num_blocks = num_elements / lanes;
                 let pair = lanes << 1;
 
                 #[inline(always)]
-                fn rfft_fwd_butterfly<S: Simd, F: FloatSimd<S>>(
+                fn rfft_fwd_butterfly<S: Simd, F: crate::types::Float, V: SimdVec<S, F>>(
                     simd: S,
                     r1_s: &[F],
                     i1_s: &[F],
                     r2_s: &[F],
                     i2_s: &[F],
                     wb: &[F],
-                ) -> ((F::Vec, F::Vec), (F::Vec, F::Vec)) {
-                    let lanes = F::LANES;
-                    let r1 = F::Vec::load_slice(simd, r1_s);
-                    let i1 = F::Vec::load_slice(simd, i1_s);
-                    let r2 = F::Vec::load_slice(simd, r2_s).reverse(simd);
-                    let i2 = F::Vec::load_slice(simd, i2_s).reverse(simd);
+                ) -> ((V, V), (V, V)) {
+                    let lanes = V::LANES;
+                    let r1 = V::load_slice(simd, r1_s);
+                    let i1 = V::load_slice(simd, i1_s);
+                    let r2 = V::load_slice(simd, r2_s).reverse(simd);
+                    let i2 = V::load_slice(simd, i2_s).reverse(simd);
                     let (wc_s, ws_s) = wb.split_at(lanes);
-                    let wc = F::Vec::load_slice(simd, wc_s);
-                    let ws = F::Vec::load_slice(simd, ws_s);
+                    let wc = V::load_slice(simd, wc_s);
+                    let ws = V::load_slice(simd, ws_s);
                     let si = i1 + i2;
                     let dr = r1 - r2;
                     let xr_k = dr.nmadd(ws, si.madd(wc, r1));
@@ -1115,7 +1119,7 @@ pub(crate) fn execute_rfft_forward_post<S: Simd, F: FloatSimd<S>>(
                                 .zip(out_r.chunks_exact_mut(lanes).rev())
                             {
                                 let ((xr_k, xi_k), (xr_m, xi_m)) =
-                                    rfft_fwd_butterfly::<S, F>(simd, r1_s, i1_s, r2_s, i2_s, wb);
+                                    rfft_fwd_butterfly::<S, F, V>(simd, r1_s, i1_s, r2_s, i2_s, wb);
                                 xr_k.store_aos_slice::<true>(xi_k, dl);
                                 xr_m.store_aos_slice::<true>(xi_m, dr);
                             }
@@ -1144,7 +1148,7 @@ pub(crate) fn execute_rfft_forward_post<S: Simd, F: FloatSimd<S>>(
                                 .zip(im_r.chunks_exact_mut(lanes).rev())
                             {
                                 let ((xr_k, xi_k), (xr_m, xi_m)) =
-                                    rfft_fwd_butterfly::<S, F>(simd, r1_s, i1_s, r2_s, i2_s, wb);
+                                    rfft_fwd_butterfly::<S, F, V>(simd, r1_s, i1_s, r2_s, i2_s, wb);
                                 xr_k.store_slice_at(dr_l);
                                 xi_k.store_slice_at(di_l);
                                 xr_m.store_slice_at(dr_r);
@@ -1166,7 +1170,7 @@ pub(crate) fn execute_rfft_forward_post<S: Simd, F: FloatSimd<S>>(
                                 .zip(out_r.chunks_exact_mut(pair).rev())
                             {
                                 let ((xr_k, xi_k), (xr_m, xi_m)) =
-                                    rfft_fwd_butterfly::<S, F>(simd, r1_s, i1_s, r2_s, i2_s, wb);
+                                    rfft_fwd_butterfly::<S, F, V>(simd, r1_s, i1_s, r2_s, i2_s, wb);
                                 xr_k.store_interleaved_slice::<true>(xi_k, dl);
                                 xr_m.store_interleaved_slice::<true>(xi_m, dr);
                             }
@@ -1178,7 +1182,7 @@ pub(crate) fn execute_rfft_forward_post<S: Simd, F: FloatSimd<S>>(
                 let b = disjoint_blocks;
                 let k = b * lanes + 1;
                 let mirror = cfft_size - k - lanes + 1;
-                let ((xr_k, xi_k), (xr_m, xi_m)) = rfft_fwd_butterfly::<S, F>(
+                let ((xr_k, xi_k), (xr_m, xi_m)) = rfft_fwd_butterfly::<S, F, V>(
                     simd,
                     &in_re[k..k + lanes],
                     &in_im[k..k + lanes],
@@ -1186,8 +1190,8 @@ pub(crate) fn execute_rfft_forward_post<S: Simd, F: FloatSimd<S>>(
                     &in_im[mirror..mirror + lanes],
                     &w[b * pair..(b + 1) * pair],
                 );
-                F::Vec::store_complex::<true>(simd, output, k, xr_k, xi_k);
-                F::Vec::store_complex::<true>(simd, output, mirror, xr_m, xi_m);
+                V::store_complex::<true>(simd, output, k, xr_k, xi_k);
+                V::store_complex::<true>(simd, output, mirror, xr_m, xi_m);
             } else {
                 rfft_forward_post_small(in_re, in_im, output, cfft_size, num_elements, step, w);
             }
@@ -1197,7 +1201,7 @@ pub(crate) fn execute_rfft_forward_post<S: Simd, F: FloatSimd<S>>(
 
 /// RFFT backward pre-processing: `N/2 + 1` complex bins -> SoA half-size CFFT input.
 #[inline(never)]
-pub(crate) fn execute_rfft_backward_pre<S: Simd, F: FloatSimd<S>>(
+pub(crate) fn execute_rfft_backward_pre<S: Simd, F: crate::types::Float, V: SimdVec<S, F>>(
     simd: S,
     input: &ComplexIn<'_, F>,
     out_re: &mut [F],
@@ -1219,28 +1223,28 @@ pub(crate) fn execute_rfft_backward_pre<S: Simd, F: FloatSimd<S>>(
                 return;
             }
 
-            let step = rfft_lanes_for_order::<F>(cfft_order);
-            let lanes = F::LANES;
+            let step = rfft_lanes_for_order(cfft_order, V::LANES);
+            let lanes = V::LANES;
 
             if step == lanes {
                 let num_blocks = num_elements / lanes;
                 let pair = lanes << 1;
 
                 #[inline(always)]
-                fn rfft_bwd_butterfly<S: Simd, F: FloatSimd<S>>(
+                fn rfft_bwd_butterfly<S: Simd, F: crate::types::Float, V: SimdVec<S, F>>(
                     simd: S,
-                    r1: F::Vec,
-                    i1: F::Vec,
-                    r2_raw: F::Vec,
-                    i2_raw: F::Vec,
+                    r1: V,
+                    i1: V,
+                    r2_raw: V,
+                    i2_raw: V,
                     wb: &[F],
-                ) -> ((F::Vec, F::Vec), (F::Vec, F::Vec)) {
-                    let lanes = F::LANES;
+                ) -> ((V, V), (V, V)) {
+                    let lanes = V::LANES;
                     let r2 = r2_raw.reverse(simd);
                     let i2 = i2_raw.reverse(simd);
                     let (wc_s, ws_s) = wb.split_at(lanes);
-                    let wc = F::Vec::load_slice(simd, wc_s);
-                    let ws = F::Vec::load_slice(simd, ws_s);
+                    let wc = V::load_slice(simd, wc_s);
+                    let ws = V::load_slice(simd, ws_s);
                     let si = i1 + i2;
                     let dr = r1 - r2;
                     let zr_k = dr.nmadd(ws, si.nmadd(wc, r1));
@@ -1274,10 +1278,10 @@ pub(crate) fn execute_rfft_backward_pre<S: Simd, F: FloatSimd<S>>(
                                 .zip(re_r.chunks_exact_mut(lanes).rev())
                                 .zip(im_r.chunks_exact_mut(lanes).rev())
                             {
-                                let (r1, i1) = F::Vec::load_aos_slice::<true>(simd, sl);
-                                let (r2, i2) = F::Vec::load_aos_slice::<true>(simd, sr);
+                                let (r1, i1) = V::load_aos_slice::<true>(simd, sl);
+                                let (r2, i2) = V::load_aos_slice::<true>(simd, sr);
                                 let ((zr_k, zi_k), (zr_m, zi_m)) =
-                                    rfft_bwd_butterfly::<S, F>(simd, r1, i1, r2, i2, wb);
+                                    rfft_bwd_butterfly::<S, F, V>(simd, r1, i1, r2, i2, wb);
                                 zr_k.store_slice_at(dr_l);
                                 zi_k.store_slice_at(di_l);
                                 zr_m.store_slice_at(dr_r);
@@ -1303,12 +1307,12 @@ pub(crate) fn execute_rfft_backward_pre<S: Simd, F: FloatSimd<S>>(
                                 .zip(re_r.chunks_exact_mut(lanes).rev())
                                 .zip(im_r.chunks_exact_mut(lanes).rev())
                             {
-                                let r1 = F::Vec::load_slice(simd, r1_s);
-                                let i1 = F::Vec::load_slice(simd, i1_s);
-                                let r2 = F::Vec::load_slice(simd, r2_s);
-                                let i2 = F::Vec::load_slice(simd, i2_s);
+                                let r1 = V::load_slice(simd, r1_s);
+                                let i1 = V::load_slice(simd, i1_s);
+                                let r2 = V::load_slice(simd, r2_s);
+                                let i2 = V::load_slice(simd, i2_s);
                                 let ((zr_k, zi_k), (zr_m, zi_m)) =
-                                    rfft_bwd_butterfly::<S, F>(simd, r1, i1, r2, i2, wb);
+                                    rfft_bwd_butterfly::<S, F, V>(simd, r1, i1, r2, i2, wb);
                                 zr_k.store_slice_at(dr_l);
                                 zi_k.store_slice_at(di_l);
                                 zr_m.store_slice_at(dr_r);
@@ -1327,10 +1331,10 @@ pub(crate) fn execute_rfft_backward_pre<S: Simd, F: FloatSimd<S>>(
                                 .zip(re_r.chunks_exact_mut(lanes).rev())
                                 .zip(im_r.chunks_exact_mut(lanes).rev())
                             {
-                                let (r1, i1) = F::Vec::load_interleaved_slice::<true>(simd, sl);
-                                let (r2, i2) = F::Vec::load_interleaved_slice::<true>(simd, sr);
+                                let (r1, i1) = V::load_interleaved_slice::<true>(simd, sl);
+                                let (r2, i2) = V::load_interleaved_slice::<true>(simd, sr);
                                 let ((zr_k, zi_k), (zr_m, zi_m)) =
-                                    rfft_bwd_butterfly::<S, F>(simd, r1, i1, r2, i2, wb);
+                                    rfft_bwd_butterfly::<S, F, V>(simd, r1, i1, r2, i2, wb);
                                 zr_k.store_slice_at(dr_l);
                                 zi_k.store_slice_at(di_l);
                                 zr_m.store_slice_at(dr_r);
@@ -1344,10 +1348,16 @@ pub(crate) fn execute_rfft_backward_pre<S: Simd, F: FloatSimd<S>>(
                 let b = disjoint_blocks;
                 let k = b * lanes + 1;
                 let mirror = cfft_size - k - lanes + 1;
-                let (r1, i1) = F::Vec::load_complex::<true>(simd, input, k);
-                let (r2, i2) = F::Vec::load_complex::<true>(simd, input, mirror);
-                let ((zr_k, zi_k), (zr_m, zi_m)) =
-                    rfft_bwd_butterfly::<S, F>(simd, r1, i1, r2, i2, &w[b * pair..(b + 1) * pair]);
+                let (r1, i1) = V::load_complex::<true>(simd, input, k);
+                let (r2, i2) = V::load_complex::<true>(simd, input, mirror);
+                let ((zr_k, zi_k), (zr_m, zi_m)) = rfft_bwd_butterfly::<S, F, V>(
+                    simd,
+                    r1,
+                    i1,
+                    r2,
+                    i2,
+                    &w[b * pair..(b + 1) * pair],
+                );
                 zr_k.store(out_re, k);
                 zi_k.store(out_im, k);
                 zr_m.store(out_re, mirror);
@@ -1361,7 +1371,11 @@ pub(crate) fn execute_rfft_backward_pre<S: Simd, F: FloatSimd<S>>(
 
 /// RFFT forward squared-magnitude post-processing: SoA CFFT output -> `N/2 + 1` real magnitudes^2.
 #[inline(always)]
-pub(crate) fn execute_rfft_forward_sqr_mag_post<S: Simd, F: FloatSimd<S>>(
+pub(crate) fn execute_rfft_forward_sqr_mag_post<
+    S: Simd,
+    F: crate::types::Float,
+    V: SimdVec<S, F>,
+>(
     simd: S,
     in_re: &[F],
     in_im: &[F],
@@ -1382,8 +1396,8 @@ pub(crate) fn execute_rfft_forward_sqr_mag_post<S: Simd, F: FloatSimd<S>>(
         return;
     }
 
-    let step = rfft_lanes_for_order::<F>(cfft_order);
-    let lanes = F::LANES;
+    let step = rfft_lanes_for_order(cfft_order, V::LANES);
+    let lanes = V::LANES;
 
     if step == lanes {
         let num_blocks = num_elements.div_ceil(lanes);
@@ -1411,12 +1425,12 @@ pub(crate) fn execute_rfft_forward_sqr_mag_post<S: Simd, F: FloatSimd<S>>(
                 .zip(dst_r.chunks_exact_mut(lanes).rev())
             {
                 let (wc_s, ws_s) = wb.split_at(lanes);
-                let r1 = F::Vec::load_slice(simd, r1_s);
-                let i1 = F::Vec::load_slice(simd, i1_s);
-                let r2 = F::Vec::load_slice(simd, r2_s).reverse(simd);
-                let i2 = F::Vec::load_slice(simd, i2_s).reverse(simd);
-                let wc = F::Vec::load_slice(simd, wc_s);
-                let ws = F::Vec::load_slice(simd, ws_s);
+                let r1 = V::load_slice(simd, r1_s);
+                let i1 = V::load_slice(simd, i1_s);
+                let r2 = V::load_slice(simd, r2_s).reverse(simd);
+                let i2 = V::load_slice(simd, i2_s).reverse(simd);
+                let wc = V::load_slice(simd, wc_s);
+                let ws = V::load_slice(simd, ws_s);
 
                 let si = i1 + i2;
                 let dr = r1 - r2;
@@ -1439,13 +1453,13 @@ pub(crate) fn execute_rfft_forward_sqr_mag_post<S: Simd, F: FloatSimd<S>>(
         let k = b * lanes + 1;
         let mirror = cfft_size - k - lanes + 1;
 
-        let r1 = F::Vec::load(simd, in_re, k);
-        let i1 = F::Vec::load(simd, in_im, k);
-        let r2 = F::Vec::load(simd, in_re, mirror).reverse(simd);
-        let i2 = F::Vec::load(simd, in_im, mirror).reverse(simd);
+        let r1 = V::load(simd, in_re, k);
+        let i1 = V::load(simd, in_im, k);
+        let r2 = V::load(simd, in_re, mirror).reverse(simd);
+        let i2 = V::load(simd, in_im, mirror).reverse(simd);
 
-        let wc = F::Vec::load(simd, w, b * pair);
-        let ws = F::Vec::load(simd, w, b * pair + lanes);
+        let wc = V::load(simd, w, b * pair);
+        let ws = V::load(simd, w, b * pair + lanes);
 
         let si = i1 + i2;
         let dr = r1 - r2;
@@ -1499,7 +1513,7 @@ pub(crate) enum SpectrumIn<'a, F> {
 
 /// Fused RFFT forward post-processing + spectral multiplication + backward pre-processing.
 #[inline(always)]
-pub(crate) fn execute_rfft_convolve<S: Simd, F: FloatSimd<S>>(
+pub(crate) fn execute_rfft_convolve<S: Simd, F: crate::types::Float, V: SimdVec<S, F>>(
     simd: S,
     buf_re: &mut [F],
     buf_im: &mut [F],
@@ -1527,8 +1541,8 @@ pub(crate) fn execute_rfft_convolve<S: Simd, F: FloatSimd<S>>(
         return;
     }
 
-    let step = rfft_lanes_for_order::<F>(cfft_order);
-    let lanes = F::LANES;
+    let step = rfft_lanes_for_order(cfft_order, V::LANES);
+    let lanes = V::LANES;
 
     if step == lanes {
         let num_blocks = num_elements.div_ceil(lanes);
@@ -1559,14 +1573,14 @@ pub(crate) fn execute_rfft_convolve<S: Simd, F: FloatSimd<S>>(
                         .zip(s_r.chunks_exact(lanes).rev())
                     {
                         let (wc_s, ws_s) = wb.split_at(lanes);
-                        let r1 = F::Vec::load_slice(simd, r1_s);
-                        let i1 = F::Vec::load_slice(simd, i1_s);
-                        let r2 = F::Vec::load_slice(simd, r2_s).reverse(simd);
-                        let i2 = F::Vec::load_slice(simd, i2_s).reverse(simd);
-                        let wc = F::Vec::load_slice(simd, wc_s);
-                        let ws = F::Vec::load_slice(simd, ws_s);
-                        let h1r = F::Vec::load_slice(simd, h1_s);
-                        let h2r = F::Vec::load_slice(simd, h2_s).reverse(simd);
+                        let r1 = V::load_slice(simd, r1_s);
+                        let i1 = V::load_slice(simd, i1_s);
+                        let r2 = V::load_slice(simd, r2_s).reverse(simd);
+                        let i2 = V::load_slice(simd, i2_s).reverse(simd);
+                        let wc = V::load_slice(simd, wc_s);
+                        let ws = V::load_slice(simd, ws_s);
+                        let h1r = V::load_slice(simd, h1_s);
+                        let h2r = V::load_slice(simd, h2_s).reverse(simd);
 
                         let dr = h1r - h2r;
                         let ar = ws.nmadd(dr, h1r);
@@ -1596,14 +1610,14 @@ pub(crate) fn execute_rfft_convolve<S: Simd, F: FloatSimd<S>>(
                         let k = b * lanes + 1;
                         let mirror = m - k - lanes + 1;
                         let (wc_s, ws_s) = wb.split_at(lanes);
-                        let r1 = F::Vec::load_slice(simd, r1_s);
-                        let i1 = F::Vec::load_slice(simd, i1_s);
-                        let r2 = F::Vec::load_slice(simd, r2_s).reverse(simd);
-                        let i2 = F::Vec::load_slice(simd, i2_s).reverse(simd);
-                        let wc = F::Vec::load_slice(simd, wc_s);
-                        let ws = F::Vec::load_slice(simd, ws_s);
-                        let (h1r, h1i) = F::Vec::load_complex::<true>(simd, spec, k);
-                        let (h2r_raw, h2i_raw) = F::Vec::load_complex::<true>(simd, spec, mirror);
+                        let r1 = V::load_slice(simd, r1_s);
+                        let i1 = V::load_slice(simd, i1_s);
+                        let r2 = V::load_slice(simd, r2_s).reverse(simd);
+                        let i2 = V::load_slice(simd, i2_s).reverse(simd);
+                        let wc = V::load_slice(simd, wc_s);
+                        let ws = V::load_slice(simd, ws_s);
+                        let (h1r, h1i) = V::load_complex::<true>(simd, spec, k);
+                        let (h2r_raw, h2i_raw) = V::load_complex::<true>(simd, spec, mirror);
                         let h2r = h2r_raw.reverse(simd);
                         let h2i = h2i_raw.reverse(simd);
 
@@ -1641,18 +1655,18 @@ pub(crate) fn execute_rfft_convolve<S: Simd, F: FloatSimd<S>>(
         let k = b * lanes + 1;
         let mirror = m - k - lanes + 1;
 
-        let r1 = F::Vec::load(simd, buf_re, k);
-        let i1 = F::Vec::load(simd, buf_im, k);
-        let r2 = F::Vec::load(simd, buf_re, mirror).reverse(simd);
-        let i2 = F::Vec::load(simd, buf_im, mirror).reverse(simd);
+        let r1 = V::load(simd, buf_re, k);
+        let i1 = V::load(simd, buf_im, k);
+        let r2 = V::load(simd, buf_re, mirror).reverse(simd);
+        let i2 = V::load(simd, buf_im, mirror).reverse(simd);
 
-        let wc = F::Vec::load(simd, w, b * pair);
-        let ws = F::Vec::load(simd, w, b * pair + lanes);
+        let wc = V::load(simd, w, b * pair);
+        let ws = V::load(simd, w, b * pair + lanes);
 
         match spectrum {
             SpectrumIn::Real(spec) => {
-                let h1r = F::Vec::load(simd, spec, k);
-                let h2r = F::Vec::load(simd, spec, mirror).reverse(simd);
+                let h1r = V::load(simd, spec, k);
+                let h2r = V::load(simd, spec, mirror).reverse(simd);
 
                 let dr = h1r - h2r;
                 let ar = ws.nmadd(dr, h1r);
@@ -1670,8 +1684,8 @@ pub(crate) fn execute_rfft_convolve<S: Simd, F: FloatSimd<S>>(
                 o2i.reverse(simd).store(buf_im, mirror);
             }
             SpectrumIn::Complex(spec) => {
-                let (h1r, h1i) = F::Vec::load_complex::<true>(simd, spec, k);
-                let (h2r_raw, h2i_raw) = F::Vec::load_complex::<true>(simd, spec, mirror);
+                let (h1r, h1i) = V::load_complex::<true>(simd, spec, k);
+                let (h2r_raw, h2i_raw) = V::load_complex::<true>(simd, spec, mirror);
                 let h2r = h2r_raw.reverse(simd);
                 let h2i = h2i_raw.reverse(simd);
 

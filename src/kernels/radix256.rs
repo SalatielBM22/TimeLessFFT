@@ -372,24 +372,228 @@ fn radix8_last_256<const IS_FORWARD: bool, S: Simd, F: Float, V: SimdVec<S, F>>(
     let (q6, q7) = rest.split_at(oct_s);
     let w_slice = &w[..(oct_c / lanes) * w_step];
 
-    let mut idx = 0usize;
-    for ((((((((c0, c1), c2), c3), c4), c5), c6), c7), wb) in q0
-        .chunks_exact(pair)
-        .zip(q1.chunks_exact(pair))
-        .zip(q2.chunks_exact(pair))
-        .zip(q3.chunks_exact(pair))
-        .zip(q4.chunks_exact(pair))
-        .zip(q5.chunks_exact(pair))
-        .zip(q6.chunks_exact(pair))
-        .zip(q7.chunks_exact(pair))
-        .zip(w_slice.chunks_exact(w_step))
-    {
-        let y = r8_tw_bfly_256::<S, F, V>(simd, c0, c1, c2, c3, c4, c5, c6, c7, wb);
-        for (m, yi) in y.into_iter().enumerate() {
-            V::store_complex::<IS_FORWARD>(simd, output, m * oct_c + idx, yi.0, yi.1);
+    match output {
+        ComplexOut::AoS(s) => {
+            let (o0, rest) = s[..n].split_at_mut(oct_c);
+            let (o1, rest) = rest.split_at_mut(oct_c);
+            let (o2, rest) = rest.split_at_mut(oct_c);
+            let (o3, rest) = rest.split_at_mut(oct_c);
+            let (o4, rest) = rest.split_at_mut(oct_c);
+            let (o5, rest) = rest.split_at_mut(oct_c);
+            let (o6, o7) = rest.split_at_mut(oct_c);
+            let mut o0_it = o0.chunks_exact_mut(lanes);
+            let mut o1_it = o1.chunks_exact_mut(lanes);
+            let mut o2_it = o2.chunks_exact_mut(lanes);
+            let mut o3_it = o3.chunks_exact_mut(lanes);
+            let mut o4_it = o4.chunks_exact_mut(lanes);
+            let mut o5_it = o5.chunks_exact_mut(lanes);
+            let mut o6_it = o6.chunks_exact_mut(lanes);
+            let mut o7_it = o7.chunks_exact_mut(lanes);
+            for ((((((((c0, c1), c2), c3), c4), c5), c6), c7), wb) in q0
+                .chunks_exact(pair)
+                .zip(q1.chunks_exact(pair))
+                .zip(q2.chunks_exact(pair))
+                .zip(q3.chunks_exact(pair))
+                .zip(q4.chunks_exact(pair))
+                .zip(q5.chunks_exact(pair))
+                .zip(q6.chunks_exact(pair))
+                .zip(q7.chunks_exact(pair))
+                .zip(w_slice.chunks_exact(w_step))
+            {
+                let (
+                    Some(d0),
+                    Some(d1),
+                    Some(d2),
+                    Some(d3),
+                    Some(d4),
+                    Some(d5),
+                    Some(d6),
+                    Some(d7),
+                ) = (
+                    o0_it.next(),
+                    o1_it.next(),
+                    o2_it.next(),
+                    o3_it.next(),
+                    o4_it.next(),
+                    o5_it.next(),
+                    o6_it.next(),
+                    o7_it.next(),
+                )
+                else {
+                    break;
+                };
+                let y = r8_tw_bfly_256::<S, F, V>(simd, c0, c1, c2, c3, c4, c5, c6, c7, wb);
+                y[0].0.store_aos_slice::<IS_FORWARD>(y[0].1, d0);
+                y[1].0.store_aos_slice::<IS_FORWARD>(y[1].1, d1);
+                y[2].0.store_aos_slice::<IS_FORWARD>(y[2].1, d2);
+                y[3].0.store_aos_slice::<IS_FORWARD>(y[3].1, d3);
+                y[4].0.store_aos_slice::<IS_FORWARD>(y[4].1, d4);
+                y[5].0.store_aos_slice::<IS_FORWARD>(y[5].1, d5);
+                y[6].0.store_aos_slice::<IS_FORWARD>(y[6].1, d6);
+                y[7].0.store_aos_slice::<IS_FORWARD>(y[7].1, d7);
+            }
         }
-        idx += lanes;
+        ComplexOut::Interleaved(s) => {
+            let (o0, rest) = s[..n << 1].split_at_mut(oct_s);
+            let (o1, rest) = rest.split_at_mut(oct_s);
+            let (o2, rest) = rest.split_at_mut(oct_s);
+            let (o3, rest) = rest.split_at_mut(oct_s);
+            let (o4, rest) = rest.split_at_mut(oct_s);
+            let (o5, rest) = rest.split_at_mut(oct_s);
+            let (o6, o7) = rest.split_at_mut(oct_s);
+            let mut o0_it = o0.chunks_exact_mut(pair);
+            let mut o1_it = o1.chunks_exact_mut(pair);
+            let mut o2_it = o2.chunks_exact_mut(pair);
+            let mut o3_it = o3.chunks_exact_mut(pair);
+            let mut o4_it = o4.chunks_exact_mut(pair);
+            let mut o5_it = o5.chunks_exact_mut(pair);
+            let mut o6_it = o6.chunks_exact_mut(pair);
+            let mut o7_it = o7.chunks_exact_mut(pair);
+            for ((((((((c0, c1), c2), c3), c4), c5), c6), c7), wb) in q0
+                .chunks_exact(pair)
+                .zip(q1.chunks_exact(pair))
+                .zip(q2.chunks_exact(pair))
+                .zip(q3.chunks_exact(pair))
+                .zip(q4.chunks_exact(pair))
+                .zip(q5.chunks_exact(pair))
+                .zip(q6.chunks_exact(pair))
+                .zip(q7.chunks_exact(pair))
+                .zip(w_slice.chunks_exact(w_step))
+            {
+                let (
+                    Some(d0),
+                    Some(d1),
+                    Some(d2),
+                    Some(d3),
+                    Some(d4),
+                    Some(d5),
+                    Some(d6),
+                    Some(d7),
+                ) = (
+                    o0_it.next(),
+                    o1_it.next(),
+                    o2_it.next(),
+                    o3_it.next(),
+                    o4_it.next(),
+                    o5_it.next(),
+                    o6_it.next(),
+                    o7_it.next(),
+                )
+                else {
+                    break;
+                };
+                let y = r8_tw_bfly_256::<S, F, V>(simd, c0, c1, c2, c3, c4, c5, c6, c7, wb);
+                y[0].0.store_interleaved_slice::<IS_FORWARD>(y[0].1, d0);
+                y[1].0.store_interleaved_slice::<IS_FORWARD>(y[1].1, d1);
+                y[2].0.store_interleaved_slice::<IS_FORWARD>(y[2].1, d2);
+                y[3].0.store_interleaved_slice::<IS_FORWARD>(y[3].1, d3);
+                y[4].0.store_interleaved_slice::<IS_FORWARD>(y[4].1, d4);
+                y[5].0.store_interleaved_slice::<IS_FORWARD>(y[5].1, d5);
+                y[6].0.store_interleaved_slice::<IS_FORWARD>(y[6].1, d6);
+                y[7].0.store_interleaved_slice::<IS_FORWARD>(y[7].1, d7);
+            }
+        }
+        ComplexOut::SoA(out_re, out_im) => {
+            let (r0, rest) = out_re[..n].split_at_mut(oct_c);
+            let (r1, rest) = rest.split_at_mut(oct_c);
+            let (r2, rest) = rest.split_at_mut(oct_c);
+            let (r3, rest) = rest.split_at_mut(oct_c);
+            let (r4, rest) = rest.split_at_mut(oct_c);
+            let (r5, rest) = rest.split_at_mut(oct_c);
+            let (r6, r7) = rest.split_at_mut(oct_c);
+            let (i0, rest) = out_im[..n].split_at_mut(oct_c);
+            let (i1, rest) = rest.split_at_mut(oct_c);
+            let (i2, rest) = rest.split_at_mut(oct_c);
+            let (i3, rest) = rest.split_at_mut(oct_c);
+            let (i4, rest) = rest.split_at_mut(oct_c);
+            let (i5, rest) = rest.split_at_mut(oct_c);
+            let (i6, i7) = rest.split_at_mut(oct_c);
+            let mut r_its = [
+                r0.chunks_exact_mut(lanes),
+                r1.chunks_exact_mut(lanes),
+                r2.chunks_exact_mut(lanes),
+                r3.chunks_exact_mut(lanes),
+                r4.chunks_exact_mut(lanes),
+                r5.chunks_exact_mut(lanes),
+                r6.chunks_exact_mut(lanes),
+                r7.chunks_exact_mut(lanes),
+            ];
+            let mut i_its = [
+                i0.chunks_exact_mut(lanes),
+                i1.chunks_exact_mut(lanes),
+                i2.chunks_exact_mut(lanes),
+                i3.chunks_exact_mut(lanes),
+                i4.chunks_exact_mut(lanes),
+                i5.chunks_exact_mut(lanes),
+                i6.chunks_exact_mut(lanes),
+                i7.chunks_exact_mut(lanes),
+            ];
+            for ((((((((c0, c1), c2), c3), c4), c5), c6), c7), wb) in q0
+                .chunks_exact(pair)
+                .zip(q1.chunks_exact(pair))
+                .zip(q2.chunks_exact(pair))
+                .zip(q3.chunks_exact(pair))
+                .zip(q4.chunks_exact(pair))
+                .zip(q5.chunks_exact(pair))
+                .zip(q6.chunks_exact(pair))
+                .zip(q7.chunks_exact(pair))
+                .zip(w_slice.chunks_exact(w_step))
+            {
+                let y = r8_tw_bfly_256::<S, F, V>(simd, c0, c1, c2, c3, c4, c5, c6, c7, wb);
+                for m in 0..8 {
+                    if let (Some(dr), Some(di)) = (r_its[m].next(), i_its[m].next()) {
+                        let (a, b) = if IS_FORWARD {
+                            (y[m].0, y[m].1)
+                        } else {
+                            (y[m].1, y[m].0)
+                        };
+                        a.store_slice_at(dr);
+                        b.store_slice_at(di);
+                    }
+                }
+            }
+        }
     }
+}
+
+#[inline(always)]
+fn r4_last_bfly_256<S: Simd, F: Float, V: SimdVec<S, F>>(
+    simd: S,
+    c0: &[F],
+    c1: &[F],
+    c2: &[F],
+    c3: &[F],
+    wb: &[F],
+) -> [(V, V); 4] {
+    let lanes = V::LANES;
+    let (w1_r, rest) = wb.split_at(lanes);
+    let (w1_i, rest) = rest.split_at(lanes);
+    let (w2_r, rest) = rest.split_at(lanes);
+    let (w2_i, rest) = rest.split_at(lanes);
+    let (w3_r, w3_i) = rest.split_at(lanes);
+
+    let (r0_s, i0_s) = c0.split_at(lanes);
+    let r0 = V::load_slice(simd, r0_s);
+    let i0 = V::load_slice(simd, i0_s);
+    let (t1_r, t1_i) = cmul_load_256::<S, F, V>(simd, c1, w1_r, w1_i);
+    let (t2_r, t2_i) = cmul_load_256::<S, F, V>(simd, c2, w2_r, w2_i);
+    let (t3_r, t3_i) = cmul_load_256::<S, F, V>(simd, c3, w3_r, w3_i);
+
+    let s0_r = r0 + t2_r;
+    let s0_i = i0 + t2_i;
+    let s1_r = r0 - t2_r;
+    let s1_i = i0 - t2_i;
+    let s2_r = t1_r + t3_r;
+    let s2_i = t1_i + t3_i;
+    let s3_r = t1_r - t3_r;
+    let s3_i = t1_i - t3_i;
+
+    [
+        (s0_r + s2_r, s0_i + s2_i),
+        (s1_r + s3_i, s1_i - s3_r),
+        (s0_r - s2_r, s0_i - s2_i),
+        (s1_r - s3_i, s1_i + s3_r),
+    ]
 }
 
 #[inline(always)]
@@ -411,41 +615,107 @@ fn radix4_last_256<const IS_FORWARD: bool, S: Simd, F: Float, V: SimdVec<S, F>>(
     let (q2, q3) = rest.split_at(half_n);
     let w_slice = &w[..(q_c / lanes) * w_step];
 
-    let mut idx = 0usize;
-    for ((((c0, c1), c2), c3), wb) in q0
-        .chunks_exact(pair)
-        .zip(q1.chunks_exact(pair))
-        .zip(q2.chunks_exact(pair))
-        .zip(q3.chunks_exact(pair))
-        .zip(w_slice.chunks_exact(w_step))
-    {
-        let (w1_r, rest) = wb.split_at(lanes);
-        let (w1_i, rest) = rest.split_at(lanes);
-        let (w2_r, rest) = rest.split_at(lanes);
-        let (w2_i, rest) = rest.split_at(lanes);
-        let (w3_r, w3_i) = rest.split_at(lanes);
-
-        let (r0_s, i0_s) = c0.split_at(lanes);
-        let r0 = V::load_slice(simd, r0_s);
-        let i0 = V::load_slice(simd, i0_s);
-        let (t1_r, t1_i) = cmul_load_256::<S, F, V>(simd, c1, w1_r, w1_i);
-        let (t2_r, t2_i) = cmul_load_256::<S, F, V>(simd, c2, w2_r, w2_i);
-        let (t3_r, t3_i) = cmul_load_256::<S, F, V>(simd, c3, w3_r, w3_i);
-
-        let s0_r = r0 + t2_r;
-        let s0_i = i0 + t2_i;
-        let s1_r = r0 - t2_r;
-        let s1_i = i0 - t2_i;
-        let s2_r = t1_r + t3_r;
-        let s2_i = t1_i + t3_i;
-        let s3_r = t1_r - t3_r;
-        let s3_i = t1_i - t3_i;
-
-        V::store_complex::<IS_FORWARD>(simd, output, idx, s0_r + s2_r, s0_i + s2_i);
-        V::store_complex::<IS_FORWARD>(simd, output, q_c + idx, s1_r + s3_i, s1_i - s3_r);
-        V::store_complex::<IS_FORWARD>(simd, output, 2 * q_c + idx, s0_r - s2_r, s0_i - s2_i);
-        V::store_complex::<IS_FORWARD>(simd, output, 3 * q_c + idx, s1_r - s3_i, s1_i + s3_r);
-        idx += lanes;
+    match output {
+        ComplexOut::AoS(s) => {
+            let (o0, rest) = s[..n].split_at_mut(q_c);
+            let (o1, rest) = rest.split_at_mut(q_c);
+            let (o2, o3) = rest.split_at_mut(q_c);
+            for ((((((((c0, c1), c2), c3), wb), d0), d1), d2), d3) in q0
+                .chunks_exact(pair)
+                .zip(q1.chunks_exact(pair))
+                .zip(q2.chunks_exact(pair))
+                .zip(q3.chunks_exact(pair))
+                .zip(w_slice.chunks_exact(w_step))
+                .zip(o0.chunks_exact_mut(lanes))
+                .zip(o1.chunks_exact_mut(lanes))
+                .zip(o2.chunks_exact_mut(lanes))
+                .zip(o3.chunks_exact_mut(lanes))
+            {
+                let y = r4_last_bfly_256::<S, F, V>(simd, c0, c1, c2, c3, wb);
+                y[0].0.store_aos_slice::<IS_FORWARD>(y[0].1, d0);
+                y[1].0.store_aos_slice::<IS_FORWARD>(y[1].1, d1);
+                y[2].0.store_aos_slice::<IS_FORWARD>(y[2].1, d2);
+                y[3].0.store_aos_slice::<IS_FORWARD>(y[3].1, d3);
+            }
+        }
+        ComplexOut::Interleaved(s) => {
+            let (o0, rest) = s[..n << 1].split_at_mut(half_n);
+            let (o1, rest) = rest.split_at_mut(half_n);
+            let (o2, o3) = rest.split_at_mut(half_n);
+            for ((((((((c0, c1), c2), c3), wb), d0), d1), d2), d3) in q0
+                .chunks_exact(pair)
+                .zip(q1.chunks_exact(pair))
+                .zip(q2.chunks_exact(pair))
+                .zip(q3.chunks_exact(pair))
+                .zip(w_slice.chunks_exact(w_step))
+                .zip(o0.chunks_exact_mut(pair))
+                .zip(o1.chunks_exact_mut(pair))
+                .zip(o2.chunks_exact_mut(pair))
+                .zip(o3.chunks_exact_mut(pair))
+            {
+                let y = r4_last_bfly_256::<S, F, V>(simd, c0, c1, c2, c3, wb);
+                y[0].0.store_interleaved_slice::<IS_FORWARD>(y[0].1, d0);
+                y[1].0.store_interleaved_slice::<IS_FORWARD>(y[1].1, d1);
+                y[2].0.store_interleaved_slice::<IS_FORWARD>(y[2].1, d2);
+                y[3].0.store_interleaved_slice::<IS_FORWARD>(y[3].1, d3);
+            }
+        }
+        ComplexOut::SoA(out_re, out_im) => {
+            let (r0, rest) = out_re[..n].split_at_mut(q_c);
+            let (r1, rest) = rest.split_at_mut(q_c);
+            let (r2, r3) = rest.split_at_mut(q_c);
+            let (i0, rest) = out_im[..n].split_at_mut(q_c);
+            let (i1, rest) = rest.split_at_mut(q_c);
+            let (i2, i3) = rest.split_at_mut(q_c);
+            let mut r0_it = r0.chunks_exact_mut(lanes);
+            let mut r1_it = r1.chunks_exact_mut(lanes);
+            let mut r2_it = r2.chunks_exact_mut(lanes);
+            let mut r3_it = r3.chunks_exact_mut(lanes);
+            let mut i0_it = i0.chunks_exact_mut(lanes);
+            let mut i1_it = i1.chunks_exact_mut(lanes);
+            let mut i2_it = i2.chunks_exact_mut(lanes);
+            let mut i3_it = i3.chunks_exact_mut(lanes);
+            for ((((c0, c1), c2), c3), wb) in q0
+                .chunks_exact(pair)
+                .zip(q1.chunks_exact(pair))
+                .zip(q2.chunks_exact(pair))
+                .zip(q3.chunks_exact(pair))
+                .zip(w_slice.chunks_exact(w_step))
+            {
+                let (
+                    Some(dr0),
+                    Some(dr1),
+                    Some(dr2),
+                    Some(dr3),
+                    Some(di0),
+                    Some(di1),
+                    Some(di2),
+                    Some(di3),
+                ) = (
+                    r0_it.next(),
+                    r1_it.next(),
+                    r2_it.next(),
+                    r3_it.next(),
+                    i0_it.next(),
+                    i1_it.next(),
+                    i2_it.next(),
+                    i3_it.next(),
+                )
+                else {
+                    break;
+                };
+                let y = r4_last_bfly_256::<S, F, V>(simd, c0, c1, c2, c3, wb);
+                let store_soa = |v: (V, V), dr: &mut [F], di: &mut [F]| {
+                    let (a, b) = if IS_FORWARD { (v.0, v.1) } else { (v.1, v.0) };
+                    a.store_slice_at(dr);
+                    b.store_slice_at(di);
+                };
+                store_soa(y[0], dr0, di0);
+                store_soa(y[1], dr1, di1);
+                store_soa(y[2], dr2, di2);
+                store_soa(y[3], dr3, di3);
+            }
+        }
     }
 }
 

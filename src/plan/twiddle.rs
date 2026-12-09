@@ -314,8 +314,8 @@ pub(crate) fn generate_dense_radix8_w<F: Float>(width: usize, lanes: usize, w: &
 }
 
 /// Generate RFFT pre/post-processing twiddle weights packed by SIMD block width.
-pub(crate) fn generate_rfft_pre_post_w<F: Float>(cfft_order: usize) -> Vec<F> {
-    let lanes = rfft_lanes_for_order::<F>(cfft_order);
+pub(crate) fn generate_rfft_pre_post_w<F: Float>(cfft_order: usize, max_lanes: usize) -> Vec<F> {
+    let lanes = rfft_lanes_for_order(cfft_order, max_lanes);
     let cfft_size = 1usize << cfft_order;
     let rfft_size = cfft_size << 1;
     let num_elements = cfft_size / 2;
@@ -359,11 +359,11 @@ pub(crate) fn generate_rfft_pre_post_w<F: Float>(cfft_order: usize) -> Vec<F> {
 
 /// Active SIMD lane width for RFFT pre/post loops (matches `dispatch_rfft_tag`).
 #[inline(always)]
-pub(crate) fn rfft_lanes_for_order<F: Float>(cfft_order: usize) -> usize {
-    let max_lanes = F::LANES;
+pub(crate) fn rfft_lanes_for_order(cfft_order: usize, max_lanes: usize) -> usize {
     match cfft_order {
         0 | 1 => 1,
         2 => 2.min(max_lanes),
+        3 => 4.min(max_lanes),
         _ => max_lanes,
     }
 }
