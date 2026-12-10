@@ -66,7 +66,13 @@ fn twiddle_mul_r8<S: Simd, F: Float, V: SimdVec<S, F>>(
 }
 
 #[inline(always)]
-fn load_soa_r8<const IS_FORWARD: bool, const OFFSET: usize, S: Simd, F: Float, V: SimdVec<S, F>>(
+pub(super) fn load_soa_r8<
+    const IS_FORWARD: bool,
+    const OFFSET: usize,
+    S: Simd,
+    F: Float,
+    V: SimdVec<S, F>,
+>(
     simd: S,
     re: &[F; 64],
     im: &[F; 64],
@@ -81,7 +87,7 @@ fn load_soa_r8<const IS_FORWARD: bool, const OFFSET: usize, S: Simd, F: Float, V
 }
 
 #[inline(always)]
-fn store_soa_r8<
+pub(super) fn store_soa_r8<
     const IS_FORWARD: bool,
     const OFFSET: usize,
     S: Simd,
@@ -215,7 +221,7 @@ fn store_any_r8<
 }
 
 #[inline(always)]
-fn order6_256_core<S: Simd, F: Float, V: SimdVec<S, F>>(
+pub(super) fn order6_256_core<S: Simd, F: Float, V: SimdVec<S, F>>(
     simd: S,
     w: &[F; 112],
     x: [(V, V); 8],
@@ -323,7 +329,7 @@ pub(crate) fn execute_cfft_order_6_256<
 }
 
 #[inline(always)]
-fn order6_128_pass1_store<const J: usize, S: Simd, F: FloatSimd<S>>(
+pub(super) fn order6_128_pass1_store<const J: usize, S: Simd, F: FloatSimd<S>>(
     simd: S,
     x: [(F::Vec, F::Vec); 8],
     tmp_r: &mut [F; 64],
@@ -357,7 +363,12 @@ fn order6_128_pass1_store<const J: usize, S: Simd, F: FloatSimd<S>>(
 }
 
 #[inline(always)]
-fn order6_128_pass2_compute<const Q: usize, const W_OFF: usize, S: Simd, F: FloatSimd<S>>(
+pub(super) fn order6_128_pass2_compute<
+    const Q: usize,
+    const W_OFF: usize,
+    S: Simd,
+    F: FloatSimd<S>,
+>(
     simd: S,
     tmp_r: &[F; 64],
     tmp_i: &[F; 64],

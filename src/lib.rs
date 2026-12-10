@@ -465,8 +465,23 @@ fn run_rfft_forward_simd<S: SimdPreferredWidth, F: FloatSimd<S>>(
     output: &mut ComplexOut<'_, F>,
     rfft_w: &[F],
 ) {
+    if state.cfft_order == 6
+        && crate::kernels::rfft_codelets::try_rfft_order_7_fwd(
+            simd,
+            S::USE_256,
+            &state.micro_w,
+            rfft_w,
+            input,
+            buf_re,
+            buf_im,
+            output,
+        )
+    {
+        return;
+    }
     let inp = ComplexIn::Interleaved(input);
-    if state.num_macro_stages != 0 {
+    let use_inplace = state.num_macro_stages != 0 || matches!(output, ComplexOut::SoA(..));
+    if use_inplace {
         execute_cfft::<true, S, F>(simd, state, &inp, output);
         if S::USE_256 {
             execute_rfft_forward_post_inplace::<S, F, F::Vec256>(
@@ -520,6 +535,20 @@ fn run_rfft_backward_simd<S: SimdPreferredWidth, F: FloatSimd<S>>(
     output: &mut [F],
     rfft_w: &[F],
 ) {
+    if state.cfft_order == 6
+        && crate::kernels::rfft_codelets::try_rfft_order_7_inv(
+            simd,
+            S::USE_256,
+            &state.micro_w,
+            rfft_w,
+            input,
+            buf_re,
+            buf_im,
+            output,
+        )
+    {
+        return;
+    }
     if S::USE_256 {
         execute_rfft_backward_pre::<S, F, F::Vec256>(
             simd,
