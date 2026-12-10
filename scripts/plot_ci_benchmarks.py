@@ -4,9 +4,9 @@
 """Render publication-grade per-architecture comparative FFT benchmark charts.
 
 Compares TimeLessFFT (Safe Rust) against C++ zldsp_fft (Google Highway),
-realfft 3.5 (rustfft), and microfft 0.6 (scalar f32) using an Okabe-Ito
-colorblind-safe palette, 300 DPI output, readable power-of-two tick labels,
-and collision-free legends.
+C PFFFT (ordered SIMD), RustFFT 6.4 / realfft 3.5, and PhastFT 0.4
+(single-threaded) using an Okabe-Ito colorblind-safe palette, 300 DPI output,
+readable power-of-two ticks, and collision-free legends.
 """
 
 from __future__ import annotations
@@ -65,19 +65,21 @@ def render_arch_charts(csv_path: Path, label: str, cpu: str, out_dir: Path) -> s
         "font.size": 10,
         "axes.titlesize": 10.8,
         "axes.labelsize": 9.5,
-        "legend.fontsize": 8.2,
+        "legend.fontsize": 8.0,
     })
 
-    # Okabe-Ito colorblind-safe palette
+    # Okabe-Ito colorblind-safe palette (5 SIMD libraries)
     styles = {
-        "timeless_fft": ("TimeLessFFT (Safe Rust)", "#0072B2", "o", "-", 2.3, 5),
-        "zldsp_cpp": ("zldsp_fft (C++ Highway)", "#D55E00", "s", "--", 1.9, 4),
+        "timeless_fft": ("TimeLessFFT (Safe Rust)", "#0072B2", "o", "-", 2.3, 6),
+        "zldsp_cpp": ("zldsp_fft (C++ Highway)", "#D55E00", "s", "--", 1.9, 5),
+        "pffft_c": ("PFFFT (C SIMD, ordered)", "#E69F00", "P", "-.", 1.9, 4),
+        "rustfft": ("RustFFT 6.4 (SIMD)", "#009E73", "^", "-.", 1.9, 3),
         "realfft": ("realfft 3.5 (rustfft)", "#009E73", "^", "-.", 1.9, 3),
-        "microfft_scalar": ("microfft 0.6 (scalar f32)", "#CC79A7", "D", ":", 1.8, 2),
+        "phastft": ("PhastFT 0.4 (Rust)", "#CC79A7", "D", ":", 1.8, 2),
     }
 
     # 1. Throughput chart (2x2: CFFT f32, CFFT f64, RFFT f32, RFFT f64)
-    fig, axes = plt.subplots(2, 2, figsize=(13.6, 8.6), constrained_layout=True)
+    fig, axes = plt.subplots(2, 2, figsize=(13.8, 8.8), constrained_layout=True)
     panels = [
         (axes[0, 0], "CFFT", "f32", "CFFT f32 Throughput"),
         (axes[0, 1], "CFFT", "f64", "CFFT f64 Throughput"),
@@ -98,18 +100,18 @@ def render_arch_charts(csv_path: Path, label: str, cpu: str, out_dir: Path) -> s
                 ax.plot(
                     xs, ys,
                     label=disp, color=color, marker=marker, linestyle=ls,
-                    linewidth=lw, markersize=5.2, markeredgecolor="white",
+                    linewidth=lw, markersize=5.0, markeredgecolor="white",
                     markeredgewidth=0.5, zorder=zo,
                 )
         apply_common_axes(ax, ns_all)
-        ax.set_ylim(0, ymax * 1.32 if ymax > 0 else 1.0)
+        ax.set_ylim(0, ymax * 1.36 if ymax > 0 else 1.0)
         ax.set_title(title, fontweight="bold", pad=8)
         ax.set_xlabel("Transform Size N")
         ax.set_ylabel("Throughput (GFLOPS)")
         ax.legend(
             loc="upper left", ncol=2, frameon=True,
             facecolor="white", framealpha=0.92, edgecolor="#CCCCCC",
-            handlelength=2.2, columnspacing=1.0,
+            handlelength=2.1, columnspacing=0.9,
         )
 
     fig.suptitle(
@@ -118,27 +120,30 @@ def render_arch_charts(csv_path: Path, label: str, cpu: str, out_dir: Path) -> s
     )
     fig.text(
         0.5, -0.022,
-        f"Source: TimeLessFFT Multi-ISA CI ({label}, 11-round median, N = {ns_all[0]}..{ns_all[-1]}). Higher is faster.",
-        ha="center", va="top", fontsize=8.5, color="#555555",
+        f"Source: TimeLessFFT Multi-ISA CI ({label}, 11 interleaved rounds, median, ordered out-of-place, N = {ns_all[0]}..{ns_all[-1]}). Higher is faster.",
+        ha="center", va="top", fontsize=8.4, color="#555555",
     )
     fig.savefig(out_dir / f"throughput_{label}.png", dpi=300, bbox_inches="tight", pad_inches=0.18)
     plt.close(fig)
 
-    # 2. Speedup chart (TimeLessFFT vs C++ zldsp_fft, vs realfft, vs microfft)
-    fig, axes = plt.subplots(1, 2, figsize=(13.6, 5.4), constrained_layout=True)
-    comparisons = [
-        ("zldsp_cpp", "f32", "vs C++ zldsp_fft (f32)", "#0072B2", "o", "-", 2.2, 5),
-        ("zldsp_cpp", "f64", "vs C++ zldsp_fft (f64)", "#E69F00", "s", "-", 2.0, 4),
-        ("realfft", "f32", "vs realfft 3.5 (f32)", "#009E73", "^", "-.", 2.0, 3),
-        ("realfft", "f64", "vs realfft 3.5 (f64)", "#56B4E9", "v", "-.", 1.9, 3),
-        ("microfft_scalar", "f32", "vs microfft 0.6 (f32)", "#CC79A7", "D", ":", 1.8, 2),
+    # 2. Speedup chart (2x2: CFFT f32, CFFT f64, RFFT f32, RFFT f64)
+    fig, axes = plt.subplots(2, 2, figsize=(13.8, 8.8), constrained_layout=True)
+    speedup_panels = [
+        (axes[0, 0], "CFFT", "f32", "CFFT f32 Speedup (TimeLessFFT / Ref)"),
+        (axes[0, 1], "CFFT", "f64", "CFFT f64 Speedup (TimeLessFFT / Ref)"),
+        (axes[1, 0], "RFFT", "f32", "RFFT f32 Speedup (TimeLessFFT / Ref)"),
+        (axes[1, 1], "RFFT", "f64", "RFFT f64 Speedup (TimeLessFFT / Ref)"),
     ]
-    for ax, domain, title in [
-        (axes[0], "CFFT", "CFFT Speedup (TimeLessFFT / Reference)"),
-        (axes[1], "RFFT", "RFFT Speedup (TimeLessFFT / Reference)"),
-    ]:
+    ref_styles = [
+        ("zldsp_cpp", "vs C++ zldsp_fft", "#D55E00", "s", "--", 2.0, 5),
+        ("pffft_c", "vs C PFFFT (ordered)", "#E69F00", "P", "-.", 2.0, 4),
+        ("rustfft", "vs RustFFT 6.4", "#009E73", "^", "-", 2.1, 3),
+        ("realfft", "vs realfft 3.5", "#009E73", "^", "-", 2.1, 3),
+        ("phastft", "vs PhastFT 0.4", "#CC79A7", "D", ":", 1.9, 2),
+    ]
+    for ax, domain, dtype, title in speedup_panels:
         ymin, ymax = 0.85, 1.15
-        for ref_impl, dtype, lbl, color, marker, ls, lw, zo in comparisons:
+        for ref_impl, lbl, color, marker, ls, lw, zo in ref_styles:
             xs, ys = [], []
             for n in ns_all:
                 rs_v = data.get(("timeless_fft", domain, dtype, n))
@@ -154,11 +159,11 @@ def render_arch_charts(csv_path: Path, label: str, cpu: str, out_dir: Path) -> s
                     xs, ys,
                     label=f"{lbl} (geo {gm:.2f}×)",
                     color=color, marker=marker, linestyle=ls,
-                    linewidth=lw, markersize=5.0, markeredgecolor="white",
+                    linewidth=lw, markersize=4.8, markeredgecolor="white",
                     markeredgewidth=0.5, zorder=zo,
                 )
-        top_lim = ymax * 1.32
-        bot_lim = max(0.0, min(0.5, ymin * 0.85))
+        top_lim = ymax * 1.36
+        bot_lim = max(0.0, min(0.55, ymin * 0.85))
         ax.axhspan(1.0, top_lim, color="#E8F5E9", alpha=0.38, zorder=0)
         ax.axhline(1.0, color="#333333", linewidth=1.15, linestyle="--", alpha=0.85, zorder=1)
         apply_common_axes(ax, ns_all)
@@ -167,19 +172,19 @@ def render_arch_charts(csv_path: Path, label: str, cpu: str, out_dir: Path) -> s
         ax.set_xlabel("Transform Size N")
         ax.set_ylabel("Speedup (>1.0× = TimeLessFFT faster)")
         ax.legend(
-            loc="upper right", ncol=1, frameon=True,
+            loc="upper left", ncol=2, frameon=True,
             facecolor="white", framealpha=0.92, edgecolor="#CCCCCC",
-            handlelength=2.2,
+            handlelength=2.0, columnspacing=0.8,
         )
 
     fig.suptitle(
         f"Relative Speedup — {label} ({cpu})",
-        fontsize=13.2, fontweight="bold", y=1.03,
+        fontsize=13.2, fontweight="bold", y=1.02,
     )
     fig.text(
-        0.5, -0.032,
-        f"Source: TimeLessFFT Multi-ISA CI ({label}, 11-round median, N = {ns_all[0]}..{ns_all[-1]}). Shaded green region (>1.0×) indicates TimeLessFFT wins.",
-        ha="center", va="top", fontsize=8.5, color="#555555",
+        0.5, -0.022,
+        f"Source: TimeLessFFT Multi-ISA CI ({label}, 11 interleaved rounds, median, ordered out-of-place, N = {ns_all[0]}..{ns_all[-1]}). Shaded green (>1.0×) = TimeLessFFT wins.",
+        ha="center", va="top", fontsize=8.4, color="#555555",
     )
     fig.savefig(out_dir / f"speedup_{label}.png", dpi=300, bbox_inches="tight", pad_inches=0.18)
     plt.close(fig)
@@ -188,10 +193,11 @@ def render_arch_charts(csv_path: Path, label: str, cpu: str, out_dir: Path) -> s
     md = [
         f"### Architecture: `{label}` ({cpu})",
         "",
-        "| Domain / Type | Peak `TimeLessFFT` | Geo Mean vs C++ `zldsp_fft` | Geo Mean vs `realfft 3.5` | Geo Mean vs `microfft 0.6` |",
-        "| :--- | ---: | ---: | ---: | ---: |",
+        "| Domain / Type | Peak `TimeLessFFT` | vs C++ `zldsp_fft` | vs C `PFFFT` (ordered) | vs `RustFFT` / `realfft` | vs `PhastFT 0.4` |",
+        "| :--- | ---: | ---: | ---: | ---: | ---: |",
     ]
     for domain in ("CFFT", "RFFT"):
+        rust_ref = "rustfft" if domain == "CFFT" else "realfft"
         for dtype in ("f32", "f64"):
             rs_mfs = [
                 data[("timeless_fft", domain, dtype, n)][1] / 1000.0
@@ -208,7 +214,9 @@ def render_arch_charts(csv_path: Path, label: str, cpu: str, out_dir: Path) -> s
                 ]
                 return f"**{geomean(ratios):.3f}×**" if ratios else "—"
 
-            md.append(f"| `{domain} {dtype}` | {peak} | {gm_vs('zldsp_cpp')} | {gm_vs('realfft')} | {gm_vs('microfft_scalar')} |")
+            md.append(
+                f"| `{domain} {dtype}` | {peak} | {gm_vs('zldsp_cpp')} | {gm_vs('pffft_c')} | {gm_vs(rust_ref)} | {gm_vs('phastft')} |"
+            )
     return "\n".join(md) + "\n"
 
 

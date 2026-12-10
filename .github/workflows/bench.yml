@@ -34,18 +34,25 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
 
-      - name: Build upstream C++ zldsp_fft (Google Highway) reference
+      - name: Build upstream C++ zldsp_fft (Highway) & C PFFFT references
         shell: bash
         run: |
           set -euo pipefail
           git clone --depth 1 https://github.com/ZL-Audio/zldsp_fft.git /tmp/zldsp_fft
           git clone --depth 1 https://github.com/google/highway.git /tmp/highway
-          g++ -O3 -std=c++20 ${{ matrix.cxxflags }} \
-            -I/tmp/zldsp_fft/src -I/tmp/highway \
-            benches/compare_cpp/cpp_bench.cpp /tmp/highway/hwy/targets.cc /tmp/highway/hwy/aligned_allocator.cc /tmp/highway/hwy/abort.cc \
-            -o /tmp/cpp_bench
+          git clone --depth 1 https://github.com/marton78/pffft.git /tmp/pffft
+          gcc -O3 -DNDEBUG ${{ matrix.cxxflags }} -c \
+            /tmp/pffft/pffft.c /tmp/pffft/pffft_double.c /tmp/pffft/pffft_common.c \
+            -I/tmp/pffft
+          g++ -O3 -DNDEBUG -std=c++20 ${{ matrix.cxxflags }} \
+            -I/tmp/zldsp_fft/src -I/tmp/highway -I/tmp/pffft \
+            benches/compare_cpp/cpp_bench.cpp \
+            pffft.o pffft_double.o pffft_common.o \
+            /tmp/highway/hwy/targets.cc /tmp/highway/hwy/aligned_allocator.cc /tmp/highway/hwy/abort.cc \
+            -lm -o /tmp/cpp_bench
+          rm -f pffft.o pffft_double.o pffft_common.o
 
-      - name: Build Rust comparative harness (TimeLessFFT, realfft 3.5, microfft 0.6)
+      - name: Build Rust comparative harness (TimeLessFFT, RustFFT 6.4, realfft 3.5, PhastFT 0.4)
         shell: bash
         env:
           RUSTFLAGS: ${{ matrix.rustflags }}
@@ -60,7 +67,7 @@ jobs:
           mkdir -p "$OUT_DIR"
           CPU_NAME="$(lscpu | awk -F: '/Model name/{gsub(/^[ \t]+|,/, "", $2); print $2; exit}')"
           CSV_PATH="$OUT_DIR/bench_${{ matrix.label }}.csv"
-          echo "impl,domain,dtype,N,median_us,p95_us,mflops,status" > "$CSV_PATH"
+          echo "impl,domain,dtype,N,median_us,iqr_us,p95_us,mflops,status" > "$CSV_PATH"
           /tmp/cpp_bench >> "$CSV_PATH"
           benches/compare_rs/target/release/compare_rs | grep -v '^impl,' >> "$CSV_PATH"
 

@@ -1,9 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 SalatielBM22
+
 [package]
 name = "compare_rs"
 version = "0.1.0"
 edition = "2024"
+publish = false
 
 [dependencies]
 timeless-fft = { path = "../.." }
-microfft = { version = "0.6.0", features = ["size-4096", "std"] }
-realfft = "3.5"
+rustfft = "=6.4.1"
+realfft = "=3.5.1"
+phastft = { version = "=0.4.1", default-features = false }
+
+[workspace]
