@@ -32,40 +32,40 @@ Designed for real-time audio DSP and scientific computing — winning **88/88** 
 
 ## Comparative Benchmarks (Separated by Architecture & ISA)
 
-Every push runs head-to-head benchmarks (`N = 64..65536`) against original C++ `ZL-Audio/zldsp_fft` (Google Highway), [`realfft 3.5`](https://docs.rs/realfft/latest/realfft/) (`rustfft` SIMD), and `microfft 0.6` (`f32`, `N <= 4096`), exporting separate CSVs and PNG charts per target in [`docs/benchmarks/`](docs/benchmarks/README.md).
+Every push runs **round-robin interleaved** head-to-head benchmarks (`N = 64..65536`, 11 rounds, median + IQR + p95, single-threaded, ordered out-of-place contract) against the full SIMD FFT ecosystem: C++ [`ZL-Audio/zldsp_fft`](https://github.com/ZL-Audio/zldsp_fft) (Google Highway), C [`PFFFT`](https://github.com/marton78/pffft) (`PFFFT_ORDERED`, `f32` & `f64`), [`RustFFT 6.4.1`](https://docs.rs/rustfft/latest/rustfft/) (`process_immutable_with_scratch`), [`realfft 3.5.1`](https://docs.rs/realfft/latest/realfft/), and [`PhastFT 0.4.1`](https://docs.rs/phastft/latest/phastft/) (`default-features = false`), exporting per-target CSVs and 300 DPI Okabe-Ito charts in [`docs/benchmarks/`](docs/benchmarks/README.md).
 
-### 1. ARM64 NEON 128-bit — Neoverse-N2 (`aarch64-neon-128bit`)
+### 1. ARM64 NEON 128-bit — Neoverse-V3 (`aarch64-neon-128bit`)
 
-![Throughput — ARM64 Neoverse-N2](docs/benchmarks/ci/aarch64-neon-128bit/throughput_aarch64-neon-128bit.png)
+![Throughput — ARM64 Neoverse-V3](docs/benchmarks/ci/aarch64-neon-128bit/throughput_aarch64-neon-128bit.png)
 
-| Domain / Type | Peak `TimeLessFFT` | Geo Mean vs C++ `zldsp_fft` | Geo Mean vs `realfft 3.5` | Geo Mean vs `microfft 0.6` |
-| :--- | ---: | ---: | ---: | ---: |
-| **CFFT `f32`** | **24.67 GFLOPS** | **0.898×** | — | **3.350×** |
-| **CFFT `f64`** | **15.38 GFLOPS** | **1.043×** | — | — |
-| **RFFT `f32`** | **25.10 GFLOPS** | **1.025×** | **1.857×** | **3.330×** |
-| **RFFT `f64`** | **13.48 GFLOPS** | **1.070×** | **1.604×** | — |
+| Domain / Type | Peak `TimeLessFFT` | vs C++ `zldsp_fft` | vs C `PFFFT` (ordered) | vs `RustFFT` / `realfft` | vs `PhastFT 0.4` |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| **CFFT `f32`** | **24.90 GFLOPS** | **0.922×** | **0.995×** | **1.432×** | **1.347×** |
+| **CFFT `f64`** | **14.72 GFLOPS** | **1.068×** | **1.068×** | **1.550×** | **1.583×** |
+| **RFFT `f32`** | **24.51 GFLOPS** | **1.071×** | **0.837×** | **1.933×** | **1.494×** |
+| **RFFT `f64`** | **13.07 GFLOPS** | **1.108×** | **0.819×** | **1.625×** | **1.522×** |
 
 ### 2. x86-64 AVX2 + FMA 256-bit — AMD EPYC 7763 (`x86_64-avx2-fma-256bit`)
 
 ![Throughput — x86-64 AVX2+FMA 256-bit](docs/benchmarks/ci/x86_64-avx2-fma-256bit/throughput_x86_64-avx2-fma-256bit.png)
 
-| Domain / Type | Peak `TimeLessFFT` | Geo Mean vs C++ `zldsp_fft` | Geo Mean vs `realfft 3.5` | Geo Mean vs `microfft 0.6` |
-| :--- | ---: | ---: | ---: | ---: |
-| **CFFT `f32`** | **44.11 GFLOPS** | **1.049×** | — | **5.528×** |
-| **CFFT `f64`** | **21.20 GFLOPS** | **1.005×** | — | — |
-| **RFFT `f32`** | **36.99 GFLOPS** | **1.001×** | **1.307×** | **4.543×** |
-| **RFFT `f64`** | **20.29 GFLOPS** | **0.998×** | **1.047×** | — |
+| Domain / Type | Peak `TimeLessFFT` | vs C++ `zldsp_fft` | vs C `PFFFT` (ordered) | vs `RustFFT` / `realfft` | vs `PhastFT 0.4` |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| **CFFT `f32`** | **44.43 GFLOPS** | **1.081×** | **1.156×** | **1.030×** | **1.515×** |
+| **CFFT `f64`** | **22.91 GFLOPS** | **0.998×** | **0.793×** | **0.962×** | **1.390×** |
+| **RFFT `f32`** | **36.35 GFLOPS** | **1.063×** | **0.918×** | **1.353×** | **1.561×** |
+| **RFFT `f64`** | **19.88 GFLOPS** | **1.039×** | **0.634×** | **1.064×** | **1.440×** |
 
-### 3. x86-64 SSE4.2 Binary + Runtime Dispatch — Intel Xeon 6975P-C (`x86_64-sse42`)
+### 3. x86-64 SSE4.2 Binary + Runtime Dispatch — AMD EPYC 9V74 (`x86_64-sse42`)
 
 ![Throughput — x86-64 SSE4.2 Runtime Dispatch](docs/benchmarks/ci/x86_64-sse42/throughput_x86_64-sse42.png)
 
-| Domain / Type | Peak `TimeLessFFT` | Geo Mean vs C++ `zldsp_fft` | Geo Mean vs `realfft 3.5` | Geo Mean vs `microfft 0.6` |
-| :--- | ---: | ---: | ---: | ---: |
-| **CFFT `f32`** | **46.96 GFLOPS** | **0.842×** | — | **4.027×** |
-| **CFFT `f64`** | **27.38 GFLOPS** | **0.902×** | — | — |
-| **RFFT `f32`** | **47.98 GFLOPS** | **0.926×** | **1.204×** | **3.918×** |
-| **RFFT `f64`** | **28.55 GFLOPS** | **1.020×** | **0.980×** | — |
+| Domain / Type | Peak `TimeLessFFT` | vs C++ `zldsp_fft` | vs C `PFFFT` (ordered) | vs `RustFFT` / `realfft` | vs `PhastFT 0.4` |
+| :--- | ---: | ---: | ---: | ---: | ---: |
+| **CFFT `f32`** | **56.27 GFLOPS** | **1.004×** | **1.097×** | **1.018×** | **1.438×** |
+| **CFFT `f64`** | **32.63 GFLOPS** | **1.085×** | **0.841×** | **1.072×** | **1.415×** |
+| **RFFT `f32`** | **49.35 GFLOPS** | **1.057×** | **0.927×** | **1.492×** | **1.561×** |
+| **RFFT `f64`** | **27.25 GFLOPS** | **1.142×** | **0.685×** | **1.246×** | **1.510×** |
 
 ### 4. Real-Time Audio `f32` Head-to-Head (`N = 64..8192`: vs `RustFFT`, `realfft`, `PhastFT`, `PFFFT`)
 

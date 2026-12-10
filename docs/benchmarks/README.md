@@ -1,12 +1,12 @@
-# Comparative Benchmarks (`TimeLessFFT` vs C++ `zldsp_fft`, `realfft 3.5`, `microfft 0.6`)
+# Comparative Benchmarks (`TimeLessFFT` vs C++ `zldsp_fft`, C `PFFFT`, `RustFFT 6.4`, `realfft 3.5`, `PhastFT 0.4`)
 
-All comparative benchmarks are separated by **architecture**, **instruction set**, and **reference library** (`N = 64..65536`, 11-round median latency in `µs`, p95 latency, and effective throughput `MFLOPS = c * N * log2(N) / t`, with `c = 5.0` for CFFT and `c = 2.5` for RFFT).
+All comparative benchmarks are separated by **architecture**, **instruction set**, and **reference library** (`N = 64..65536`, 11 round-robin interleaved rounds, median + IQR + p95 latency in `µs`, and effective throughput `MFLOPS = c * N * log2(N) / t`, with `c = 5.0` for CFFT and `c = 2.5` for RFFT).
 
 ## 1. Multi-ISA Comparative CI Artifacts (`docs/benchmarks/ci/`)
 
-Generated automatically by [`.github/workflows/bench.yml`](../../.github/workflows/bench.yml) using `benches/compare_cpp/cpp_bench.cpp` (upstream `ZL-Audio/zldsp_fft` + Google Highway), `benches/compare_rs/` (`TimeLessFFT`, `realfft 3.5`, `microfft 0.6`), and `scripts/plot_ci_benchmarks.py`.
+Generated automatically by [`.github/workflows/bench.yml`](../../.github/workflows/bench.yml) using `benches/compare_cpp/cpp_bench.cpp` (upstream C++ `ZL-Audio/zldsp_fft` + Google Highway and C `PFFFT` ordered `f32`/`f64`), `benches/compare_rs/` (`TimeLessFFT`, `RustFFT 6.4.1`, `realfft 3.5.1`, `PhastFT 0.4.1`), and `scripts/plot_ci_benchmarks.py` (Okabe-Ito 300 DPI).
 
-### 1.1 `aarch64-neon-128bit` (ARM Neoverse-N2)
+### 1.1 `aarch64-neon-128bit` (ARM Neoverse-V3)
 
 - Raw CSV: [`ci/aarch64-neon-128bit/bench_aarch64-neon-128bit.csv`](./ci/aarch64-neon-128bit/bench_aarch64-neon-128bit.csv)
 - Summary: [`ci/aarch64-neon-128bit/summary.md`](./ci/aarch64-neon-128bit/summary.md)
@@ -24,7 +24,7 @@ Generated automatically by [`.github/workflows/bench.yml`](../../.github/workflo
 
 ![Speedup — x86_64-avx2-fma-256bit](./ci/x86_64-avx2-fma-256bit/speedup_x86_64-avx2-fma-256bit.png)
 
-### 1.3 `x86_64-sse42` (Intel Xeon 6975P-C, `+sse4.2` Binary + Runtime AVX2 Dispatch)
+### 1.3 `x86_64-sse42` (AMD EPYC 9V74, `+sse4.2` Binary + Runtime AVX2 Dispatch)
 
 - Raw CSV: [`ci/x86_64-sse42/bench_x86_64-sse42.csv`](./ci/x86_64-sse42/bench_x86_64-sse42.csv)
 - Summary: [`ci/x86_64-sse42/summary.md`](./ci/x86_64-sse42/summary.md)

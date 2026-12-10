@@ -56,11 +56,11 @@ For large power-of-two orders (`N = R × C`), Bailey 4-Step executes in **2 full
 
 All three targets run head-to-head in [`.github/workflows/bench.yml`](../.github/workflows/bench.yml) with separated CSVs and 300 DPI Okabe-Ito PNG charts archived under [`docs/benchmarks/ci/`](benchmarks/README.md):
 
-| Architecture / ISA | CPU (CI Runner) | `CFFT f32` Peak / vs C++ | `CFFT f64` Peak / vs C++ | `RFFT f32` Peak / vs C++ / vs `realfft` | `RFFT f64` Peak / vs C++ / vs `realfft` |
+| Architecture / ISA | CPU (CI Runner) | `CFFT f32` Peak (vs C++ / PFFFT / RustFFT / PhastFT) | `CFFT f64` Peak (vs C++ / PFFFT / RustFFT / PhastFT) | `RFFT f32` Peak (vs C++ / PFFFT / realfft / PhastFT) | `RFFT f64` Peak (vs C++ / PFFFT / realfft / PhastFT) |
 | :--- | :--- | :---: | :---: | :---: | :---: |
-| `aarch64-neon-128bit` | ARM Neoverse-N2 | `24.67 GFLOPS` / `0.898×` | `15.38 GFLOPS` / **`1.043×`** | `25.10 GFLOPS` / **`1.025×`** / **`1.857×`** | `13.48 GFLOPS` / **`1.070×`** / **`1.604×`** |
-| `x86_64-avx2-fma-256bit` | AMD EPYC 7763 (Zen 3) | `44.11 GFLOPS` / **`1.049×`** | `21.20 GFLOPS` / **`1.005×`** | `36.99 GFLOPS` / **`1.001×`** / **`1.307×`** | `20.29 GFLOPS` / `0.998×` / **`1.047×`** |
-| `x86_64-sse42` (runtime dispatch) | Intel Xeon 6975P-C | `46.96 GFLOPS` / `0.842×` | `27.38 GFLOPS` / `0.902×` | `47.98 GFLOPS` / `0.926×` / **`1.204×`** | `28.55 GFLOPS` / **`1.020×`** / `0.980×` |
+| `aarch64-neon-128bit` | ARM Neoverse-V3 | `24.90 GFLOPS` (`0.92×` / `1.00×` / **`1.43×`** / **`1.35×`**) | `14.72 GFLOPS` (**`1.07×`** / **`1.07×`** / **`1.55×`** / **`1.58×`**) | `24.51 GFLOPS` (**`1.07×`** / `0.84×` / **`1.93×`** / **`1.49×`**) | `13.07 GFLOPS` (**`1.11×`** / `0.82×` / **`1.63×`** / **`1.52×`**) |
+| `x86_64-avx2-fma-256bit` | AMD EPYC 7763 (Zen 3) | `44.43 GFLOPS` (**`1.08×`** / **`1.16×`** / **`1.03×`** / **`1.52×`**) | `22.91 GFLOPS` (`1.00×` / `0.79×` / `0.96×` / **`1.39×`**) | `36.35 GFLOPS` (**`1.06×`** / `0.92×` / **`1.35×`** / **`1.56×`**) | `19.88 GFLOPS` (**`1.04×`** / `0.63×` / **`1.06×`** / **`1.44×`**) |
+| `x86_64-sse42` (runtime dispatch) | AMD EPYC 9V74 (Zen 4) | `56.27 GFLOPS` (**`1.00×`** / **`1.10×`** / **`1.02×`** / **`1.44×`**) | `32.63 GFLOPS` (**`1.09×`** / `0.84×` / **`1.07×`** / **`1.42×`**) | `49.35 GFLOPS` (**`1.06×`** / `0.93×` / **`1.49×`** / **`1.56×`**) | `27.25 GFLOPS` (**`1.14×`** / `0.69×` / **`1.25×`** / **`1.51×`**) |
 
 #### 2.3.1 `x86_64` AVX2 256-Bit Valley Elimination (`perf/x86-avx2-radix256`)
 
