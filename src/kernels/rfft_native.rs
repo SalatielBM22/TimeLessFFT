@@ -309,49 +309,89 @@ fn radf8_first<S: Simd, F: Float, V: SimdVec<S, F>>(
     let n = l1_out * 8;
     let src = &input[..n];
     let dst = &mut dst[..n];
+
+    let (x0_s, rest) = src.split_at(l1_out);
+    let (x1_s, rest) = rest.split_at(l1_out);
+    let (x2_s, rest) = rest.split_at(l1_out);
+    let (x3_s, rest) = rest.split_at(l1_out);
+    let (x4_s, rest) = rest.split_at(l1_out);
+    let (x5_s, rest) = rest.split_at(l1_out);
+    let (x6_s, x7_s) = rest.split_at(l1_out);
+
+    let (d0_s, rest) = dst.split_at_mut(l1_out);
+    let (d1_s, rest) = rest.split_at_mut(l1_out);
+    let (d2_s, rest) = rest.split_at_mut(l1_out);
+    let (d3_s, rest) = rest.split_at_mut(l1_out);
+    let (d4_s, rest) = rest.split_at_mut(l1_out);
+    let (d5_s, rest) = rest.split_at_mut(l1_out);
+    let (d6_s, d7_s) = rest.split_at_mut(l1_out);
+
     let w = V::LANES;
-    let mut j = 0usize;
-    while j + w <= l1_out {
-        let x0 = V::load(simd, src, j);
-        let x4 = V::load(simd, src, j + 4 * l1_out);
+    let in_a = x0_s
+        .chunks_exact(w)
+        .zip(x1_s.chunks_exact(w))
+        .zip(x2_s.chunks_exact(w))
+        .zip(x3_s.chunks_exact(w));
+    let in_b = x4_s
+        .chunks_exact(w)
+        .zip(x5_s.chunks_exact(w))
+        .zip(x6_s.chunks_exact(w))
+        .zip(x7_s.chunks_exact(w));
+    let out_a = d0_s
+        .chunks_exact_mut(w)
+        .zip(d1_s.chunks_exact_mut(w))
+        .zip(d2_s.chunks_exact_mut(w))
+        .zip(d3_s.chunks_exact_mut(w));
+    let out_b = d4_s
+        .chunks_exact_mut(w)
+        .zip(d5_s.chunks_exact_mut(w))
+        .zip(d6_s.chunks_exact_mut(w))
+        .zip(d7_s.chunks_exact_mut(w));
+
+    for ((in_a, in_b), (out_a, out_b)) in in_a.zip(in_b).zip(out_a.zip(out_b)) {
+        let (((x0c, x1c), x2c), x3c) = in_a;
+        let (((x4c, x5c), x6c), x7c) = in_b;
+        let (((d0c, d1c), d2c), d3c) = out_a;
+        let (((d4c, d5c), d6c), d7c) = out_b;
+
+        let x0 = V::load_slice(simd, x0c);
+        let x4 = V::load_slice(simd, x4c);
         let s0 = x0 + x4;
         let d0 = x0 - x4;
 
-        let x2 = V::load(simd, src, j + 2 * l1_out);
-        let x6 = V::load(simd, src, j + 6 * l1_out);
+        let x2 = V::load_slice(simd, x2c);
+        let x6 = V::load_slice(simd, x6c);
         let s2 = x2 + x6;
         let d2 = x6 - x2;
 
         let e0 = s0 + s2;
         let e2 = s0 - s2;
 
-        let x1 = V::load(simd, src, j + l1_out);
-        let x5 = V::load(simd, src, j + 5 * l1_out);
+        let x1 = V::load_slice(simd, x1c);
+        let x5 = V::load_slice(simd, x5c);
         let s1 = x1 + x5;
         let d1 = x1 - x5;
 
-        let x3 = V::load(simd, src, j + 3 * l1_out);
-        let x7 = V::load(simd, src, j + 7 * l1_out);
+        let x3 = V::load_slice(simd, x3c);
+        let x7 = V::load_slice(simd, x7c);
         let s3 = x3 + x7;
         let d3 = x7 - x3;
 
         let o0 = s1 + s3;
         let o2_neg = s3 - s1;
 
-        (e0 + o0).store(dst, j);
-        (e0 - o0).store(dst, j + 4 * l1_out);
-        e2.store(dst, j + 2 * l1_out);
-        o2_neg.store(dst, j + 6 * l1_out);
+        (e0 + o0).store_slice_at(d0c);
+        (e0 - o0).store_slice_at(d4c);
+        e2.store_slice_at(d2c);
+        o2_neg.store_slice_at(d6c);
 
         let u = (d1 + d3) * h;
         let v = (d3 - d1) * h;
 
-        (d0 + u).store(dst, j + l1_out);
-        (d2 + v).store(dst, j + 5 * l1_out);
-        (d0 - u).store(dst, j + 3 * l1_out);
-        (v - d2).store(dst, j + 7 * l1_out);
-
-        j += w;
+        (d0 + u).store_slice_at(d1c);
+        (d2 + v).store_slice_at(d5c);
+        (d0 - u).store_slice_at(d3c);
+        (v - d2).store_slice_at(d7c);
     }
 }
 
@@ -456,7 +496,6 @@ fn radf4_stage<S: Simd, F: Float, V: SimdVec<S, F>>(
         64 => radf4_stage_k_const::<S, F, V, 64>(simd, src, q0, q1, q2, q3, m, stage_w),
         256 => radf4_stage_k_const::<S, F, V, 256>(simd, src, q0, q1, q2, q3, m, stage_w),
         1024 => radf4_stage_k_const::<S, F, V, 1024>(simd, src, q0, q1, q2, q3, m, stage_w),
-        4096 => radf4_stage_k_const::<S, F, V, 4096>(simd, src, q0, q1, q2, q3, m, stage_w),
         _ => radf4_stage_k_dyn::<S, F, V>(simd, src, q0, q1, q2, q3, m, l1_out, stage_w),
     }
 }
@@ -1422,7 +1461,6 @@ fn radb4_stage<S: Simd, F: Float, V: SimdVec<S, F>>(
         64 => radb4_stage_k_const::<S, F, V, 64>(simd, q0, q1, q2, q3, dst, m_out, stage_w),
         256 => radb4_stage_k_const::<S, F, V, 256>(simd, q0, q1, q2, q3, dst, m_out, stage_w),
         1024 => radb4_stage_k_const::<S, F, V, 1024>(simd, q0, q1, q2, q3, dst, m_out, stage_w),
-        4096 => radb4_stage_k_const::<S, F, V, 4096>(simd, q0, q1, q2, q3, dst, m_out, stage_w),
         _ => radb4_stage_k_dyn::<S, F, V>(simd, q0, q1, q2, q3, dst, m_out, l1_in, stage_w),
     }
 }
@@ -1645,45 +1683,85 @@ fn radb8_last<S: Simd, F: Float, V: SimdVec<S, F>>(
     let n = l1_in * 8;
     let src = &src[..n];
     let dst = &mut output[..n];
+
+    let (p0_s, rest) = src.split_at(l1_in);
+    let (p1_s, rest) = rest.split_at(l1_in);
+    let (p2_s, rest) = rest.split_at(l1_in);
+    let (p3_s, rest) = rest.split_at(l1_in);
+    let (p4_s, rest) = rest.split_at(l1_in);
+    let (p5_s, rest) = rest.split_at(l1_in);
+    let (p6_s, p7_s) = rest.split_at(l1_in);
+
+    let (x0_s, rest) = dst.split_at_mut(l1_in);
+    let (x1_s, rest) = rest.split_at_mut(l1_in);
+    let (x2_s, rest) = rest.split_at_mut(l1_in);
+    let (x3_s, rest) = rest.split_at_mut(l1_in);
+    let (x4_s, rest) = rest.split_at_mut(l1_in);
+    let (x5_s, rest) = rest.split_at_mut(l1_in);
+    let (x6_s, x7_s) = rest.split_at_mut(l1_in);
+
     let w = V::LANES;
-    let mut j = 0usize;
-    while j + w <= l1_in {
-        let p0 = V::load(simd, src, j);
-        let p4 = V::load(simd, src, j + 4 * l1_in);
+    let in_a = p0_s
+        .chunks_exact(w)
+        .zip(p1_s.chunks_exact(w))
+        .zip(p2_s.chunks_exact(w))
+        .zip(p3_s.chunks_exact(w));
+    let in_b = p4_s
+        .chunks_exact(w)
+        .zip(p5_s.chunks_exact(w))
+        .zip(p6_s.chunks_exact(w))
+        .zip(p7_s.chunks_exact(w));
+    let out_a = x0_s
+        .chunks_exact_mut(w)
+        .zip(x1_s.chunks_exact_mut(w))
+        .zip(x2_s.chunks_exact_mut(w))
+        .zip(x3_s.chunks_exact_mut(w));
+    let out_b = x4_s
+        .chunks_exact_mut(w)
+        .zip(x5_s.chunks_exact_mut(w))
+        .zip(x6_s.chunks_exact_mut(w))
+        .zip(x7_s.chunks_exact_mut(w));
+
+    for ((in_a, in_b), (out_a, out_b)) in in_a.zip(in_b).zip(out_a.zip(out_b)) {
+        let (((p0c, p1c), p2c), p3c) = in_a;
+        let (((p4c, p5c), p6c), p7c) = in_b;
+        let (((x0c, x1c), x2c), x3c) = out_a;
+        let (((x4c, x5c), x6c), x7c) = out_b;
+
+        let p0 = V::load_slice(simd, p0c);
+        let p4 = V::load_slice(simd, p4c);
         let e0 = p0 + p4;
         let o0 = p0 - p4;
 
-        let e2 = V::load(simd, src, j + 2 * l1_in);
-        let o2_neg = V::load(simd, src, j + 6 * l1_in);
+        let e2 = V::load_slice(simd, p2c);
+        let o2_neg = V::load_slice(simd, p6c);
 
         let s0 = e0 + e2;
         let s2 = e0 - e2;
         let s1 = o0 - o2_neg;
         let s3 = o0 + o2_neg;
 
-        let p1 = V::load(simd, src, j + l1_in);
-        let p3 = V::load(simd, src, j + 3 * l1_in);
+        let p1 = V::load_slice(simd, p1c);
+        let p3 = V::load_slice(simd, p3c);
         let d0 = p1 + p3;
         let u = (p1 - p3) * h;
 
-        let p5 = V::load(simd, src, j + 5 * l1_in);
-        let p7 = V::load(simd, src, j + 7 * l1_in);
+        let p5 = V::load_slice(simd, p5c);
+        let p7 = V::load_slice(simd, p7c);
         let d2 = p5 - p7;
         let v = (p5 + p7) * h;
 
         let d1 = u - v;
         let d3 = u + v;
 
-        (s0 + d0).store(dst, j);
-        (s0 - d0).store(dst, j + 4 * l1_in);
-        (s2 - d2).store(dst, j + 2 * l1_in);
-        (s2 + d2).store(dst, j + 6 * l1_in);
-        (s1 + d1).store(dst, j + l1_in);
-        (s1 - d1).store(dst, j + 5 * l1_in);
-        (s3 - d3).store(dst, j + 3 * l1_in);
-        (s3 + d3).store(dst, j + 7 * l1_in);
-
-        j += w;
+        (s0 + d0).store_slice_at(x0c);
+        (s0 - d0).store_slice_at(x4c);
+        (s2 - d2).store_slice_at(x2c);
+        (s2 + d2).store_slice_at(x6c);
+        (s1 + d1).store_slice_at(x1c);
+        (s1 - d1).store_slice_at(x5c);
+        (s3 - d3).store_slice_at(x3c);
+        (s3 + d3).store_slice_at(x7c);
     }
 }
 
