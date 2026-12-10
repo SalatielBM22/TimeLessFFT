@@ -70,7 +70,7 @@ fn store_pair_256<S: Simd, F: Float, V: SimdVec<S, F>>(yi: (V, V), dst: &mut [F]
 }
 
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn radix8_first_256<const IS_FORWARD: bool, S: Simd, F: Float, V: SimdVec<S, F>>(
+pub(crate) fn radix8_first_256<const IS_FORWARD: bool, S: Simd, F: Float, V: SimdVec<S, F>>(
     simd: S,
     input: &ComplexIn<'_, F>,
     out_aosoa: &mut [F],
@@ -156,7 +156,7 @@ fn r8_tw_bfly_256<S: Simd, F: Float, V: SimdVec<S, F>>(
 }
 
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn radix8_stage_256<S: Simd, F: Float, V: SimdVec<S, F>>(
+pub(crate) fn radix8_stage_256<S: Simd, F: Float, V: SimdVec<S, F>>(
     simd: S,
     in_aosoa: &[F],
     out_aosoa: &mut [F],
@@ -269,7 +269,7 @@ fn radix8_stage_256<S: Simd, F: Float, V: SimdVec<S, F>>(
 }
 
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn radix4_stage_256<S: Simd, F: Float, V: SimdVec<S, F>>(
+pub(crate) fn radix4_stage_256<S: Simd, F: Float, V: SimdVec<S, F>>(
     simd: S,
     in_aosoa: &[F],
     out_aosoa: &mut [F],
@@ -350,7 +350,7 @@ fn radix4_stage_256<S: Simd, F: Float, V: SimdVec<S, F>>(
 }
 
 #[cfg_attr(not(debug_assertions), inline(always))]
-fn radix8_last_256<const IS_FORWARD: bool, S: Simd, F: Float, V: SimdVec<S, F>>(
+pub(crate) fn radix8_last_256<const IS_FORWARD: bool, S: Simd, F: Float, V: SimdVec<S, F>>(
     simd: S,
     in_aosoa: &[F],
     output: &mut ComplexOut<'_, F>,
@@ -393,7 +393,7 @@ fn radix8_last_256<const IS_FORWARD: bool, S: Simd, F: Float, V: SimdVec<S, F>>(
 }
 
 #[inline(always)]
-fn radix4_last_256<const IS_FORWARD: bool, S: Simd, F: Float, V: SimdVec<S, F>>(
+pub(crate) fn radix4_last_256<const IS_FORWARD: bool, S: Simd, F: Float, V: SimdVec<S, F>>(
     simd: S,
     in_aosoa: &[F],
     output: &mut ComplexOut<'_, F>,
