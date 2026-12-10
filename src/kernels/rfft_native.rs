@@ -43,8 +43,8 @@ pub(crate) struct NativeRfftPlan<F: Float> {
 
 impl<F: Float> NativeRfftPlan<F> {
     pub(crate) fn new(order: usize, lanes: usize) -> Option<Self> {
-        let is_f64_order6 = order == 6 && core::mem::size_of::<F>() == 8;
-        if !is_f64_order6 && !(NATIVE_RFFT_MIN_ORDER..=NATIVE_RFFT_MAX_ORDER).contains(&order) {
+        let is_order6 = order == 6;
+        if !is_order6 && !(NATIVE_RFFT_MIN_ORDER..=NATIVE_RFFT_MAX_ORDER).contains(&order) {
             return None;
         }
         let n = 1usize << order;
@@ -87,8 +87,11 @@ impl<F: Float> NativeRfftPlan<F> {
         // Final stage: l1 == 4, m == n / 4.
         let half_m = m / 2;
         let count = half_m - 1;
-        let n_vec = count / lanes;
-        let rem = count - n_vec * lanes;
+        // For N = 64 (count = 7) on 256-bit f32 (lanes = 8), clamp last_lanes to 4 (f32x4)
+        // so radf4_last / radb4_first execute 1 SIMD vector + 3 scalar bins instead of 7 scalar bins.
+        let last_lanes = if count < lanes && lanes > 4 { 4 } else { lanes };
+        let n_vec = count / last_lanes;
+        let rem = count - n_vec * last_lanes;
 
         let mut raw = vec![F::ZERO; count * 6];
         generate_radix4::<F, _>(4 * m, |r_idx, k, p| {
@@ -105,28 +108,28 @@ impl<F: Float> NativeRfftPlan<F> {
             }
         });
 
-        let mut last_w = vec![F::ZERO; n_vec * 6 * lanes + rem * 6];
+        let mut last_w = vec![F::ZERO; n_vec * 6 * last_lanes + rem * 6];
         for b in 0..n_vec {
-            let dst_base = b * 6 * lanes;
-            for l in 0..lanes {
-                let src_slot = (b * lanes + l) * 6;
+            let dst_base = b * 6 * last_lanes;
+            for l in 0..last_lanes {
+                let src_slot = (b * last_lanes + l) * 6;
                 last_w[dst_base + l] = raw[src_slot];
-                last_w[dst_base + lanes + l] = raw[src_slot + 1];
-                last_w[dst_base + 2 * lanes + l] = raw[src_slot + 2];
-                last_w[dst_base + 3 * lanes + l] = raw[src_slot + 3];
-                last_w[dst_base + 4 * lanes + l] = raw[src_slot + 4];
-                last_w[dst_base + 5 * lanes + l] = raw[src_slot + 5];
+                last_w[dst_base + last_lanes + l] = raw[src_slot + 1];
+                last_w[dst_base + 2 * last_lanes + l] = raw[src_slot + 2];
+                last_w[dst_base + 3 * last_lanes + l] = raw[src_slot + 3];
+                last_w[dst_base + 4 * last_lanes + l] = raw[src_slot + 4];
+                last_w[dst_base + 5 * last_lanes + l] = raw[src_slot + 5];
             }
         }
-        let tail_dst = n_vec * 6 * lanes;
-        let tail_src = n_vec * lanes * 6;
+        let tail_dst = n_vec * 6 * last_lanes;
+        let tail_src = n_vec * last_lanes * 6;
         last_w[tail_dst..].copy_from_slice(&raw[tail_src..]);
 
         Some(Self {
             mid_w,
             mid_offsets,
             last_w,
-            last_lanes: lanes,
+            last_lanes,
         })
     }
 }
@@ -853,8 +856,8 @@ fn radf4_stage_const<S: Simd, F: Float, V: SimdVec<S, F>, const M: usize, const 
     radf4_stage::<S, F, V>(simd, src, dst, M, L1_OUT, stage_w);
 }
 
-/// Specialized L1-resident forward RFFT for `N = 64` (`f64`) using 1 KiB stack buffers
-/// (avoids `workspace` sizing limits at `N = 64` and stays below the 4 KiB stack-probe threshold).
+/// Specialized L1-resident forward RFFT for `N = 64` (`f32` and `f64`) using `<= 1 KiB` stack buffers
+/// (avoids `workspace` sizing limits at `N = 64` and stays well below the 4 KiB stack-probe threshold).
 #[inline(always)]
 pub(crate) fn execute_rfft_native_forward_order6<S, F, V>(
     simd: S,
@@ -865,9 +868,15 @@ pub(crate) fn execute_rfft_native_forward_order6<S, F, V>(
 where
     S: Simd,
     F: FloatSimd<S>,
+    F::Vec: NativeRfftVec<S, F>,
     V: NativeRfftVec<S, F>,
 {
-    if plan.last_lanes != V::LANES {
+    let expected_last_lanes = if 7 < V::LANES {
+        F::Vec::LANES
+    } else {
+        V::LANES
+    };
+    if plan.last_lanes != expected_last_lanes {
         return false;
     }
     let mut buf0 = [F::ZERO; 64];
@@ -888,7 +897,11 @@ where
             &plan.mid_w[plan.mid_offsets[0]..],
         );
     }
-    radf4_last::<S, F, V>(simd, &buf1, output, 16, &plan.last_w);
+    if 7 < V::LANES {
+        radf4_last::<S, F, F::Vec>(simd, &buf1, output, 16, &plan.last_w);
+    } else {
+        radf4_last::<S, F, V>(simd, &buf1, output, 16, &plan.last_w);
+    }
     true
 }
 
@@ -1670,6 +1683,58 @@ fn radb8_last<S: Simd, F: Float, V: SimdVec<S, F>>(
 
         j += w;
     }
+}
+
+/// Specialized L1-resident backward RFFT for `N = 64` (`f32` and `f64`) using `<= 1 KiB` stack buffers.
+#[inline(always)]
+pub(crate) fn execute_rfft_native_backward_order6<S, F, V>(
+    simd: S,
+    plan: &NativeRfftPlan<F>,
+    input: &ComplexIn<'_, F>,
+    output: &mut [F],
+) -> bool
+where
+    S: Simd,
+    F: FloatSimd<S>,
+    F::Vec: NativeRfftVec<S, F>,
+    V: NativeRfftVec<S, F>,
+{
+    let expected_last_lanes = if 7 < V::LANES {
+        F::Vec::LANES
+    } else {
+        V::LANES
+    };
+    if plan.last_lanes != expected_last_lanes {
+        return false;
+    }
+    let mut buf0 = [F::ZERO; 64];
+    let mut buf1 = [F::ZERO; 64];
+    if 7 < V::LANES {
+        radb4_first::<S, F, F::Vec>(simd, input, &mut buf0, 16, &plan.last_w);
+    } else {
+        radb4_first::<S, F, V>(simd, input, &mut buf0, 16, &plan.last_w);
+    }
+    if 4 >= V::LANES {
+        radb4_stage::<S, F, V>(
+            simd,
+            &buf0,
+            &mut buf1,
+            4,
+            4,
+            &plan.mid_w[plan.mid_offsets[0]..],
+        );
+    } else {
+        radb4_stage::<S, F, F::Vec>(
+            simd,
+            &buf0,
+            &mut buf1,
+            4,
+            4,
+            &plan.mid_w[plan.mid_offsets[0]..],
+        );
+    }
+    radb4_last::<S, F, V>(simd, &buf1, output, 16);
+    true
 }
 
 /// Execute native backward RFFT (`N = 256..=32768`) using ping-pong buffers inside `workspace`.
