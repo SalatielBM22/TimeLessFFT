@@ -41,16 +41,15 @@ jobs:
           git clone --depth 1 https://github.com/ZL-Audio/zldsp_fft.git /tmp/zldsp_fft
           git clone --depth 1 https://github.com/google/highway.git /tmp/highway
           git clone --depth 1 https://github.com/marton78/pffft.git /tmp/pffft
-          gcc -O3 -DNDEBUG ${{ matrix.cxxflags }} -c \
-            /tmp/pffft/pffft.c /tmp/pffft/pffft_double.c /tmp/pffft/pffft_common.c \
-            -I/tmp/pffft
+          cmake -S /tmp/pffft -B /tmp/pffft/build             -DCMAKE_BUILD_TYPE=Release             -DCMAKE_C_FLAGS="${{ matrix.cxxflags }}"             -DCMAKE_CXX_FLAGS="${{ matrix.cxxflags }}"             -DUSE_BENCH_FFTW=OFF -DUSE_BENCH_GREEN=OFF -DUSE_BENCH_KISS=OFF             -DUSE_BENCH_POCKET=OFF -DUSE_BENCH_OOURA=OFF -DBUILD_TESTING=OFF
+          cmake --build /tmp/pffft/build --target pffft -j
+          PFFFT_LIB="$(find /tmp/pffft/build -name 'libpffft.a' | head -n 1)"
           g++ -O3 -DNDEBUG -std=c++20 ${{ matrix.cxxflags }} \
-            -I/tmp/zldsp_fft/src -I/tmp/highway -I/tmp/pffft \
+            -I/tmp/zldsp_fft/src -I/tmp/highway -I/tmp/pffft/include/pffft -I/tmp/pffft/include \
             benches/compare_cpp/cpp_bench.cpp \
-            pffft.o pffft_double.o pffft_common.o \
+            "$PFFFT_LIB" \
             /tmp/highway/hwy/targets.cc /tmp/highway/hwy/aligned_allocator.cc /tmp/highway/hwy/abort.cc \
             -lm -o /tmp/cpp_bench
-          rm -f pffft.o pffft_double.o pffft_common.o
 
       - name: Build Rust comparative harness (TimeLessFFT, RustFFT 6.4, realfft 3.5, PhastFT 0.4)
         shell: bash
