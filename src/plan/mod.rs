@@ -184,7 +184,7 @@ fn init_stockham_cfft_state<F: Float>(
         //   * {R8, R4} schedule (avoids 32-YMM Radix16FirstPass spills and eliminates extra R4
         //     memory passes on orders 9, 11, 12, 14).
         let mut stages = Vec::new();
-        if !use_256 && F::IS_F32 && order >= 7 {
+        if !use_256 && F::IS_F32 && order >= 7 && order != 9 {
             if order % 3 == 1 {
                 stages.push(StageType::Radix16FirstPass);
                 let mut rem = order - 4;

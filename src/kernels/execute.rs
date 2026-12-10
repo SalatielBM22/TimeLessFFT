@@ -14,6 +14,9 @@
 use fearless_simd::Simd;
 
 use crate::kernels::bailey::execute_bailey_cfft;
+use crate::kernels::l1_codelets::{
+    execute_cfft_l1_256, execute_cfft_order_6_128, execute_cfft_order_6_256,
+};
 use crate::kernels::radix128::{
     radix4_aosoa, radix4_dif_aosoa_depth_first, radix4_first_pass_aosoa,
     radix4_first_pass_dif_fused_aosoa, radix4_first_pass_fused_aosoa, radix4_last_pass_fused_aosoa,
@@ -70,7 +73,7 @@ fn execute_stockham_cfft_fixed<
             let mut w_off = 0usize;
             let mut in_is_buf0 = false;
 
-            if F::IS_F32 && ORDER >= 7 {
+            if F::IS_F32 && ORDER >= 7 && ORDER != 9 {
                 if ORDER % 3 == 1 {
                     radix16_first_pass_fused_aosoa::<IS_FORWARD, S, F>(simd, input, buf1, n);
                     let mut width = 16usize;
@@ -240,7 +243,11 @@ fn execute_stockham_cfft<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
             execute_cfft_order_5::<IS_FORWARD, S, F>(simd, input, output, w_r, w_i);
         }
         6 => {
-            execute_stockham_cfft_fixed::<6, IS_FORWARD, S, F>(simd, state, input, output);
+            if F::IS_F32 {
+                execute_cfft_order_6_128::<IS_FORWARD, S, F>(simd, &state.micro_w, input, output);
+            } else {
+                execute_stockham_cfft_fixed::<6, IS_FORWARD, S, F>(simd, state, input, output);
+            }
         }
         7 => {
             execute_stockham_cfft_fixed::<7, IS_FORWARD, S, F>(simd, state, input, output);
@@ -395,7 +402,7 @@ fn execute_stockham_micro_fixed<const ORDER: usize, S: Simd, F: FloatSimd<S>>(
     let mut w_off = 0usize;
     let mut in_is_leaf = false;
 
-    if F::IS_F32 && ORDER >= 7 {
+    if F::IS_F32 && ORDER >= 7 && ORDER != 9 {
         if ORDER % 3 == 1 {
             radix16_first_pass_aosoa::<S, F>(simd, macro_leaf, micro_workspace, n);
             let mut width = 16usize;
@@ -789,7 +796,36 @@ pub(crate) fn execute_cfft<const IS_FORWARD: bool, S: SimdPreferredWidth, F: Flo
     }
     if state.num_macro_stages == 0 {
         if S::USE_256 && state.micro_order >= 6 {
-            execute_stockham_cfft_256::<IS_FORWARD, S, F, F::Vec256>(simd, state, input, output);
+            match state.micro_order {
+                6 if F::Vec256::LANES == 8 => {
+                    execute_cfft_order_6_256::<IS_FORWARD, S, F, F::Vec256>(
+                        simd,
+                        &state.micro_w,
+                        input,
+                        output,
+                    );
+                }
+                7 => {
+                    execute_cfft_l1_256::<7, IS_FORWARD, S, F, F::Vec256>(
+                        simd, state, input, output,
+                    );
+                }
+                8 => {
+                    execute_cfft_l1_256::<8, IS_FORWARD, S, F, F::Vec256>(
+                        simd, state, input, output,
+                    );
+                }
+                9 => {
+                    execute_cfft_l1_256::<9, IS_FORWARD, S, F, F::Vec256>(
+                        simd, state, input, output,
+                    );
+                }
+                _ => {
+                    execute_stockham_cfft_256::<IS_FORWARD, S, F, F::Vec256>(
+                        simd, state, input, output,
+                    );
+                }
+            }
         } else {
             execute_stockham_cfft::<IS_FORWARD, S, F>(simd, state, input, output);
         }

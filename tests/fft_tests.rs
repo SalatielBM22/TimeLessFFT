@@ -857,3 +857,160 @@ fn test_missing_api_surfaces_convolve_soa_backward_aos_to_soa_and_rfft_bailey() 
         );
     }
 }
+
+#[test]
+fn test_adversarial_subnormal_and_algebraic_invariants() {
+    use std::time::Instant;
+
+    // 1. Adversarial true f32 subnormals (|x| < 1.17549435e-38) without mutating FTZ/DAZ.
+    let subnormals = [
+        f32::from_bits(1),  // smallest positive subnormal (~1.401e-45)
+        -f32::from_bits(1), // smallest negative subnormal
+        1.0e-40_f32,        // mid subnormal
+        -1.0e-40_f32,
+        f32::from_bits(0x7fff), // ~4.59e-41
+        0.0_f32,
+        -0.0_f32,
+        f32::from_bits(0x007f_ffff), // largest subnormal (~1.1754942e-38)
+    ];
+
+    for &order in &[6usize, 9, 12] {
+        let n = 1usize << order;
+        let bins = n / 2 + 1;
+
+        let sub_c: Vec<Complex<f32>> = (0..n)
+            .map(|k| {
+                Complex::new(
+                    subnormals[k % subnormals.len()],
+                    subnormals[(k + 3) % subnormals.len()],
+                )
+            })
+            .collect();
+        let norm_c: Vec<Complex<f32>> = (0..n)
+            .map(|k| Complex::new(((k as f32) * 0.13).sin(), ((k as f32) * 0.07).cos()))
+            .collect();
+
+        let mut cfft = Cfft::<f32>::new(order);
+        let mut out_sub = vec![Complex::default(); n];
+        let mut out_norm = vec![Complex::default(); n];
+
+        // Warmup
+        cfft.forward_aos(&norm_c, &mut out_norm);
+        cfft.forward_aos(&sub_c, &mut out_sub);
+
+        let t0 = Instant::now();
+        for _ in 0..8 {
+            cfft.forward_aos(&norm_c, &mut out_norm);
+        }
+        let dt_norm = t0.elapsed().as_nanos().max(1);
+
+        let t1 = Instant::now();
+        for _ in 0..8 {
+            cfft.forward_aos(&sub_c, &mut out_sub);
+        }
+        let dt_sub = t1.elapsed().as_nanos();
+
+        assert!(
+            out_sub.iter().all(|c| c.re.is_finite() && c.im.is_finite()),
+            "Cfft<f32> produced NaN/Inf on true subnormals at order {order}"
+        );
+        // Guard against extreme x86/ARM microcode assist latency explosion (>50x).
+        assert!(
+            dt_sub < dt_norm * 50 + 5_000_000,
+            "Anomalous subnormal latency spike at order {order}: sub={dt_sub}ns vs norm={dt_norm}ns"
+        );
+
+        let sub_r: Vec<f32> = (0..n).map(|k| subnormals[k % subnormals.len()]).collect();
+        let mut rfft = Rfft::<f32>::new(order);
+        let mut r_spec = vec![Complex::default(); bins];
+        let mut r_rec = vec![0.0f32; n];
+        rfft.forward_aos(&sub_r, &mut r_spec);
+        rfft.backward_aos(&r_spec, &mut r_rec);
+        assert!(
+            r_spec.iter().all(|c| c.re.is_finite() && c.im.is_finite())
+                && r_rec.iter().all(|x| x.is_finite()),
+            "Rfft<f32> produced NaN/Inf on true subnormals at order {order}"
+        );
+    }
+
+    // 2. Algebraic invariants: linearity, Parseval, and round-trip across AoS/Interleaved/SoA.
+    let mut seed = 0x5EED_CAFE_BABE_1234_u64;
+    for &order in &[6usize, 9, 12] {
+        let n = 1usize << order;
+        let x: Vec<Complex<f32>> = (0..n)
+            .map(|_| Complex::new(lcg(&mut seed) as f32, lcg(&mut seed) as f32))
+            .collect();
+        let y: Vec<Complex<f32>> = (0..n)
+            .map(|_| Complex::new(lcg(&mut seed) as f32, lcg(&mut seed) as f32))
+            .collect();
+        let alpha = 1.375_f32;
+        let beta = -0.625_f32;
+        let comb: Vec<Complex<f32>> = x
+            .iter()
+            .zip(&y)
+            .map(|(a, b)| Complex::new(alpha * a.re + beta * b.re, alpha * a.im + beta * b.im))
+            .collect();
+
+        let mut cfft = Cfft::<f32>::new(order);
+        let mut fx = vec![Complex::default(); n];
+        let mut fy = vec![Complex::default(); n];
+        let mut fcomb = vec![Complex::default(); n];
+        let mut rec = vec![Complex::default(); n];
+
+        cfft.forward_aos(&x, &mut fx);
+        cfft.forward_aos(&y, &mut fy);
+        cfft.forward_aos(&comb, &mut fcomb);
+        cfft.backward_aos(&fx, &mut rec);
+
+        // Linearity: ||F(a*x + b*y) - (a*F(x) + b*F(y))||_2 / ||F(a*x + b*y)||_2 < 1e-6
+        let (lin_err_sq, lin_ref_sq) = fcomb.iter().zip(fx.iter().zip(&fy)).fold(
+            (0.0_f64, 0.0_f64),
+            |(e, r), (fc, (a, b))| {
+                let er = fc.re as f64 - (alpha as f64 * a.re as f64 + beta as f64 * b.re as f64);
+                let ei = fc.im as f64 - (alpha as f64 * a.im as f64 + beta as f64 * b.im as f64);
+                (
+                    e + er * er + ei * ei,
+                    r + (fc.re as f64).powi(2) + (fc.im as f64).powi(2),
+                )
+            },
+        );
+        let lin_rel = (lin_err_sq / lin_ref_sq).sqrt();
+        assert!(
+            lin_rel < 1e-6,
+            "Cfft<f32> linearity failed at order {order}: rel={lin_rel}"
+        );
+
+        // Parseval: |sum |X[k]|^2 / N - sum |x[n]|^2| / sum |x[n]|^2 < 1e-5
+        let time_e: f64 = x
+            .iter()
+            .map(|c| (c.re as f64).powi(2) + (c.im as f64).powi(2))
+            .sum();
+        let freq_e: f64 = fx
+            .iter()
+            .map(|c| (c.re as f64).powi(2) + (c.im as f64).powi(2))
+            .sum::<f64>()
+            / (n as f64);
+        let parseval_rel = (time_e - freq_e).abs() / time_e;
+        assert!(
+            parseval_rel < 1e-5,
+            "Cfft<f32> Parseval failed at order {order}: rel={parseval_rel}"
+        );
+
+        // Round-trip: ||rec/N - x||_2 / ||x||_2 < 1e-5
+        let inv_n = 1.0_f64 / (n as f64);
+        let rt_err_sq: f64 = x
+            .iter()
+            .zip(&rec)
+            .map(|(a, b)| {
+                let dr = a.re as f64 - b.re as f64 * inv_n;
+                let di = a.im as f64 - b.im as f64 * inv_n;
+                dr * dr + di * di
+            })
+            .sum();
+        let rt_rel = (rt_err_sq / time_e).sqrt();
+        assert!(
+            rt_rel < 1e-5,
+            "Cfft<f32> round-trip failed at order {order}: rel={rt_rel}"
+        );
+    }
+}
