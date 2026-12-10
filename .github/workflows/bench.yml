@@ -41,9 +41,14 @@ jobs:
           git clone --depth 1 https://github.com/ZL-Audio/zldsp_fft.git /tmp/zldsp_fft
           git clone --depth 1 https://github.com/google/highway.git /tmp/highway
           git clone --depth 1 https://github.com/marton78/pffft.git /tmp/pffft
-          cmake -S /tmp/pffft -B /tmp/pffft/build             -DCMAKE_BUILD_TYPE=Release             -DCMAKE_C_FLAGS="${{ matrix.cxxflags }}"             -DCMAKE_CXX_FLAGS="${{ matrix.cxxflags }}"             -DUSE_BENCH_FFTW=OFF -DUSE_BENCH_GREEN=OFF -DUSE_BENCH_KISS=OFF             -DUSE_BENCH_POCKET=OFF -DUSE_BENCH_OOURA=OFF -DBUILD_TESTING=OFF
-          cmake --build /tmp/pffft/build --target pffft -j
-          PFFFT_LIB="$(find /tmp/pffft/build -name 'libpffft.a' | head -n 1)"
+          cmake -S /tmp/pffft -B /tmp/pffft/build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_FLAGS="${{ matrix.cxxflags }}" \
+            -DCMAKE_CXX_FLAGS="${{ matrix.cxxflags }}" \
+            -DPFFFT_USE_TYPE_FLOAT=ON -DPFFFT_USE_TYPE_DOUBLE=ON \
+            -DPFFFT_BUILD_TESTS=OFF -DPFFFT_BUILD_BENCHMARKS=OFF -DPFFFT_BUILD_EXAMPLES=OFF
+          cmake --build /tmp/pffft/build --target PFFFT -j
+          PFFFT_LIB="$(find /tmp/pffft/build -iname 'libpffft*.a' | head -n 1)"
           g++ -O3 -DNDEBUG -std=c++20 ${{ matrix.cxxflags }} \
             -I/tmp/zldsp_fft/src -I/tmp/highway -I/tmp/pffft/include/pffft -I/tmp/pffft/include \
             benches/compare_cpp/cpp_bench.cpp \
