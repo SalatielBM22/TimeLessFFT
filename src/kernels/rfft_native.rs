@@ -647,21 +647,22 @@ fn radf4_last<S: Simd, F: Float, V: NativeRfftVec<S, F>>(
                 let t2r = c2i.madd(w2i, c2r * w2r);
                 let t2i = c2r.nmadd(w2i, c2i * w2r);
 
+                // Pair (y0, y3) re+im first so LLVM consumes t1i/t3i/t2i immediately (0 YMM spills)
                 let ar = c0r + t2r;
-                let br = c0r - t2r;
-                let m_neg = m - k - (w - 1);
+                let ai = c0i + t2i;
                 let m2_neg = 2 * m - k - (w - 1);
                 (ar + cr).store(out_re, k);
-                (ar - cr).reverse(simd).store(out_re, m2_neg);
-                (br - di).reverse(simd).store(out_re, m_neg);
-                (br + di).store(out_re, m + k);
-
-                let ai = c0i + t2i;
                 (ai + ci).store(out_im, k);
+                (ar - cr).reverse(simd).store(out_re, m2_neg);
                 (ci - ai).reverse(simd).store(out_im, m2_neg);
+
+                let br = c0r - t2r;
                 let bi = c0i - t2i;
                 let bi_neg = t2i - c0i;
+                let m_neg = m - k - (w - 1);
+                (br - di).reverse(simd).store(out_re, m_neg);
                 (bi_neg - dr).reverse(simd).store(out_im, m_neg);
+                (br + di).store(out_re, m + k);
                 (bi - dr).store(out_im, m + k);
             }
 
