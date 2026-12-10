@@ -2,7 +2,7 @@
 
 | Domain / Type | Peak `TimeLessFFT` | Geo Mean vs C++ `zldsp_fft` | Geo Mean vs `realfft 3.5` | Geo Mean vs `microfft 0.6` |
 | :--- | ---: | ---: | ---: | ---: |
-| `CFFT f32` | 24.65 GFLOPS | **0.887x** | — | **3.259x** |
-| `CFFT f64` | 15.37 GFLOPS | **1.047x** | — | — |
-| `RFFT f32` | 25.13 GFLOPS | **1.014x** | **1.833x** | **3.287x** |
-| `RFFT f64` | 13.55 GFLOPS | **1.074x** | **1.607x** | — |
+| `CFFT f32` | 24.67 GFLOPS | **0.898×** | — | **3.350×** |
+| `CFFT f64` | 15.38 GFLOPS | **1.043×** | — | — |
+| `RFFT f32` | 25.10 GFLOPS | **1.025×** | **1.857×** | **3.330×** |
+| `RFFT f64` | 13.48 GFLOPS | **1.070×** | **1.604×** | — |
