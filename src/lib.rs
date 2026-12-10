@@ -25,7 +25,9 @@ pub use fearless_simd::Level;
 use fearless_simd::dispatch;
 
 mod kernels;
-use crate::kernels::rfft_native::{NativeRfftPlan, NativeRfftVec, execute_rfft_native_forward};
+use crate::kernels::rfft_native::{
+    NativeRfftPlan, NativeRfftVec, execute_rfft_native_backward, execute_rfft_native_forward,
+};
 mod plan;
 mod simd;
 mod types;
@@ -316,8 +318,20 @@ where
     /// Backward RFFT: AoS complex spectrum (`size / 2 + 1`) -> real output (`size`).
     pub fn backward_aos(&mut self, input: &[Complex<F>], output: &mut [F]) {
         assert!(input.len() >= self.spectrum_size() && output.len() >= self.rfft_size);
-        let cfft_size = self.state.cfft_size;
         let inp = ComplexIn::AoS(input);
+        if let Some(ref native) = self.native_plan
+            && F::dispatch_rfft_native_backward(
+                self.level,
+                self.state.cfft_order + 1,
+                native,
+                &mut self.state.workspace,
+                &inp,
+                output,
+            )
+        {
+            return;
+        }
+        let cfft_size = self.state.cfft_size;
         F::dispatch_rfft_backward(
             self.level,
             &mut self.state,
@@ -336,8 +350,20 @@ where
                 && in_im.len() >= self.spectrum_size()
                 && output.len() >= self.rfft_size
         );
-        let cfft_size = self.state.cfft_size;
         let inp = ComplexIn::SoA(in_re, in_im);
+        if let Some(ref native) = self.native_plan
+            && F::dispatch_rfft_native_backward(
+                self.level,
+                self.state.cfft_order + 1,
+                native,
+                &mut self.state.workspace,
+                &inp,
+                output,
+            )
+        {
+            return;
+        }
+        let cfft_size = self.state.cfft_size;
         F::dispatch_rfft_backward(
             self.level,
             &mut self.state,
@@ -448,6 +474,14 @@ pub trait FloatSimdSealed: Float {
         input: &[Self],
         output: &mut ComplexOut<'_, Self>,
     ) -> bool;
+    fn dispatch_rfft_native_backward(
+        level: Level,
+        order: usize,
+        plan: &NativeRfftPlan<Self>,
+        workspace: &mut [Self],
+        input: &ComplexIn<'_, Self>,
+        output: &mut [Self],
+    ) -> bool;
     fn dispatch_rfft_forward(
         level: Level,
         state: &mut CfftState<Self>,
@@ -508,6 +542,26 @@ where
         execute_rfft_native_forward::<S, F, F::Vec256>(simd, order, plan, workspace, input, output)
     } else {
         execute_rfft_native_forward::<S, F, F::Vec>(simd, order, plan, workspace, input, output)
+    }
+}
+
+#[inline(always)]
+fn run_rfft_native_backward_simd<S: SimdPreferredWidth, F: FloatSimd<S>>(
+    simd: S,
+    order: usize,
+    plan: &NativeRfftPlan<F>,
+    workspace: &mut [F],
+    input: &ComplexIn<'_, F>,
+    output: &mut [F],
+) -> bool
+where
+    F::Vec: NativeRfftVec<S, F>,
+    F::Vec256: NativeRfftVec<S, F>,
+{
+    if S::USE_256 {
+        execute_rfft_native_backward::<S, F, F::Vec256>(simd, order, plan, workspace, input, output)
+    } else {
+        execute_rfft_native_backward::<S, F, F::Vec>(simd, order, plan, workspace, input, output)
     }
 }
 
@@ -728,6 +782,17 @@ macro_rules! impl_float_simd_dispatch {
                 output: &mut ComplexOut<'_, Self>,
             ) -> bool {
                 dispatch!(level, simd => run_rfft_native_forward_simd::<_, $ty>(simd, order, plan, workspace, input, output))
+            }
+
+            fn dispatch_rfft_native_backward(
+                level: Level,
+                order: usize,
+                plan: &NativeRfftPlan<Self>,
+                workspace: &mut [Self],
+                input: &ComplexIn<'_, Self>,
+                output: &mut [Self],
+            ) -> bool {
+                dispatch!(level, simd => run_rfft_native_backward_simd::<_, $ty>(simd, order, plan, workspace, input, output))
             }
 
             fn dispatch_rfft_forward(

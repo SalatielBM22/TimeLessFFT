@@ -17,12 +17,12 @@
 
 use alloc::vec;
 use alloc::vec::Vec;
-use fearless_simd::{Simd, SimdBase, SimdCombine, f32x4, f32x8, f64x2, f64x4};
+use fearless_simd::{Simd, SimdBase, SimdCombine, SimdSplit, f32x4, f32x8, f64x2, f64x4};
 
 use crate::plan::get_cfft_stride;
 use crate::plan::twiddle::generate_radix4;
 use crate::simd::{FloatSimd, SimdVec};
-use crate::types::{Complex, ComplexOut, Float};
+use crate::types::{Complex, ComplexIn, ComplexOut, Float};
 
 pub(crate) const NATIVE_RFFT_MIN_ORDER: usize = 8; // N = 256
 pub(crate) const NATIVE_RFFT_MAX_ORDER: usize = 15; // N = 32768
@@ -133,6 +133,7 @@ impl<F: Float> NativeRfftPlan<F> {
 /// Extension trait for transposing `V::LANES` adjacent 4-element planes in `radf4_last`.
 pub(crate) trait NativeRfftVec<S: Simd, F: Float>: SimdVec<S, F> {
     fn load_4x_transposed(simd: S, planes: &[F]) -> (Self, Self, Self, Self);
+    fn store_4x_transposed(simd: S, c0: Self, c1: Self, c2: Self, c3: Self, planes: &mut [F]);
 }
 
 impl<S: Simd> NativeRfftVec<S, f32> for f32x4<S> {
@@ -148,6 +149,18 @@ impl<S: Simd> NativeRfftVec<S, f32> for f32x4<S> {
             f32x4::from_slice(simd, p2),
             f32x4::from_slice(simd, p3),
         )
+    }
+
+    #[inline(always)]
+    fn store_4x_transposed(simd: S, c0: Self, c1: Self, c2: Self, c3: Self, planes: &mut [f32]) {
+        let (r0, r1, r2, r3) = Self::transpose_4x4(simd, c0, c1, c2, c3);
+        let (p0, rest) = planes.split_at_mut(4);
+        let (p1, rest) = rest.split_at_mut(4);
+        let (p2, p3) = rest.split_at_mut(4);
+        r0.store_slice_at(p0);
+        r1.store_slice_at(p1);
+        r2.store_slice_at(p2);
+        r3.store_slice_at(p3);
     }
 }
 
@@ -168,6 +181,17 @@ impl<S: Simd> NativeRfftVec<S, f64> for f64x2<S> {
             a1.interleave_high(b1),
         )
     }
+
+    #[inline(always)]
+    fn store_4x_transposed(_simd: S, c0: Self, c1: Self, c2: Self, c3: Self, planes: &mut [f64]) {
+        let (p0, rest) = planes.split_at_mut(2);
+        let (p1, rest) = rest.split_at_mut(2);
+        let (p2, p3) = rest.split_at_mut(2);
+        c0.interleave_low(c1).store_slice_at(p0);
+        c2.interleave_low(c3).store_slice_at(p1);
+        c0.interleave_high(c1).store_slice_at(p2);
+        c2.interleave_high(c3).store_slice_at(p3);
+    }
 }
 
 impl<S: Simd> NativeRfftVec<S, f32> for f32x8<S> {
@@ -182,6 +206,17 @@ impl<S: Simd> NativeRfftVec<S, f32> for f32x8<S> {
             a2.combine(b2),
             a3.combine(b3),
         )
+    }
+
+    #[inline(always)]
+    fn store_4x_transposed(simd: S, c0: Self, c1: Self, c2: Self, c3: Self, planes: &mut [f32]) {
+        let (l0, h0) = c0.split();
+        let (l1, h1) = c1.split();
+        let (l2, h2) = c2.split();
+        let (l3, h3) = c3.split();
+        let (lo, hi) = planes.split_at_mut(16);
+        f32x4::store_4x_transposed(simd, l0, l1, l2, l3, lo);
+        f32x4::store_4x_transposed(simd, h0, h1, h2, h3, hi);
     }
 }
 
@@ -198,6 +233,18 @@ impl<S: Simd> NativeRfftVec<S, f64> for f64x4<S> {
             f64x4::from_slice(simd, p2),
             f64x4::from_slice(simd, p3),
         )
+    }
+
+    #[inline(always)]
+    fn store_4x_transposed(simd: S, c0: Self, c1: Self, c2: Self, c3: Self, planes: &mut [f64]) {
+        let (r0, r1, r2, r3) = Self::transpose_4x4(simd, c0, c1, c2, c3);
+        let (p0, rest) = planes.split_at_mut(4);
+        let (p1, rest) = rest.split_at_mut(4);
+        let (p2, p3) = rest.split_at_mut(4);
+        r0.store_slice_at(p0);
+        r1.store_slice_at(p1);
+        r2.store_slice_at(p2);
+        r3.store_slice_at(p3);
     }
 }
 
@@ -743,5 +790,598 @@ where
 
     let last_src = if in_buf0 { &buf0[..] } else { &buf1[..] };
     radf4_last::<S, F, V>(simd, last_src, output, m, &plan.last_w);
+    true
+}
+
+// ============================================================================
+// Clean-room native Complex-to-Real Inverse RFFT (Stockham DIF radb4 / radb8)
+// Exact linear adjoint of radf4 / radf8 with 0.5 scaling on DC & Nyquist only,
+// yielding backward(forward(x)) == (N / 2) * x.
+// ============================================================================
+
+/// Scalar helper for `radb4_first` tail bins (`k in 1 + n_vec * W .. m / 2`).
+#[inline(always)]
+fn radb4_first_scalar_bin<F: Float>(
+    y: [Complex<F>; 4],
+    tw: &[F],
+    dst: &mut [F],
+    m: usize,
+    k: usize,
+) {
+    let [y0, y1, y2, y3] = y;
+    let half_m = m / 2;
+    let (c1, s1, c3, s3, c2, s2) = (tw[0], tw[1], tw[2], tw[3], tw[4], tw[5]);
+
+    let ar = y0.re + y3.re;
+    let cr = y0.re - y3.re;
+    let br = y2.re + y1.re;
+    let di = y2.re - y1.re;
+
+    let ai = y0.im - y3.im;
+    let ci = y0.im + y3.im;
+    let bi = y2.im - y1.im;
+    let dr_neg = y1.im + y2.im;
+
+    let c0r = ar + br;
+    let t2r = ar - br;
+    let c0i = ai + bi;
+    let t2i = ai - bi;
+    let t1r = cr - dr_neg;
+    let t3r = cr + dr_neg;
+    let t1i = ci + di;
+    let t3i = ci - di;
+
+    let re = &mut dst[4 * k..4 * k + 4];
+    re[0] = c0r;
+    re[1] = t1r * c1 - t1i * s1;
+    re[2] = t2r * c2 - t2i * s2;
+    re[3] = t3r * c3 - t3i * s3;
+
+    let im = &mut dst[4 * (half_m + k)..4 * (half_m + k) + 4];
+    im[0] = c0i;
+    im[1] = t1r * s1 + t1i * c1;
+    im[2] = t2r * s2 + t2i * c2;
+    im[3] = t3r * s3 + t3i * c3;
+}
+
+/// First backward stage (`l1 = 1 -> 4`, `m = n / 4`) reading Hermitian spectrum from `ComplexIn`.
+/// Peak live SIMD registers: 10. Zero `fneg`.
+#[inline(always)]
+fn radb4_first<S: Simd, F: Float, V: NativeRfftVec<S, F>>(
+    simd: S,
+    input: &ComplexIn<'_, F>,
+    dst: &mut [F],
+    m: usize,
+    last_w: &[F],
+) {
+    let half_m = m / 2;
+    let w = V::LANES;
+    let count = half_m - 1;
+    let n_vec = count / w;
+    let tail_w_off = n_vec * 6 * w;
+    let dst = &mut dst[..4 * m];
+
+    let half = F::from_f64(0.5);
+    let h = F::from_f64(core::f64::consts::FRAC_1_SQRT_2);
+    let neg_h = F::from_f64(-core::f64::consts::FRAC_1_SQRT_2);
+
+    match input {
+        ComplexIn::AoS(inp) => {
+            let inp = &inp[..=2 * m];
+
+            // k = 0 (DC, Nyquist scaled by 0.5; Q1 unscaled)
+            {
+                let dc = inp[0].re * half;
+                let nyq = inp[2 * m].re * half;
+                let q1 = inp[m];
+                let s = dc + nyq;
+                let d = dc - nyq;
+                dst[0] = s + q1.re;
+                dst[2] = s - q1.re;
+                dst[1] = d - q1.im;
+                dst[3] = d + q1.im;
+            }
+            // k = m / 2
+            {
+                let m0 = inp[half_m];
+                let m1 = inp[m + half_m];
+                let u = (m0.re - m1.re) * h;
+                let v = (m0.im + m1.im) * neg_h;
+                let p = &mut dst[4 * half_m..4 * half_m + 4];
+                p[0] = m0.re + m1.re;
+                p[2] = m1.im - m0.im;
+                p[1] = v + u;
+                p[3] = v - u;
+            }
+
+            let (dst_re, dst_im) = dst.split_at_mut(4 * half_m);
+            let vec_end = 4 * (1 + n_vec * w);
+            for (b, ((tw, out_re_blk), out_im_blk)) in last_w[..n_vec * 6 * w]
+                .chunks_exact(6 * w)
+                .zip(dst_re[4..vec_end].chunks_exact_mut(4 * w))
+                .zip(dst_im[4..vec_end].chunks_exact_mut(4 * w))
+                .enumerate()
+            {
+                let k = 1 + b * w;
+                let m_neg = m - k - (w - 1);
+                let m2_neg = 2 * m - k - (w - 1);
+
+                let (y0r, y0i) = V::load_aos_slice::<true>(simd, &inp[k..k + w]);
+                let (y3r_raw, y3i_raw) = V::load_aos_slice::<true>(simd, &inp[m2_neg..m2_neg + w]);
+                let y3r = y3r_raw.reverse(simd);
+                let y3i = y3i_raw.reverse(simd);
+
+                let ar = y0r + y3r;
+                let cr = y0r - y3r;
+                let ai = y0i - y3i;
+                let ci = y0i + y3i;
+
+                let (y1r_raw, y1i_raw) = V::load_aos_slice::<true>(simd, &inp[m_neg..m_neg + w]);
+                let y1r = y1r_raw.reverse(simd);
+                let y1i = y1i_raw.reverse(simd);
+                let (y2r, y2i) = V::load_aos_slice::<true>(simd, &inp[m + k..m + k + w]);
+
+                let br = y2r + y1r;
+                let di = y2r - y1r;
+                let bi = y2i - y1i;
+                let dr_neg = y1i + y2i;
+
+                let c0r = ar + br;
+                let t2r = ar - br;
+                let c0i = ai + bi;
+                let t2i = ai - bi;
+                let t1r = cr - dr_neg;
+                let t3r = cr + dr_neg;
+                let t1i = ci + di;
+                let t3i = ci - di;
+
+                let w1r = V::load(simd, tw, 0);
+                let w1i = V::load(simd, tw, w);
+                let c1r = t1i.nmadd(w1i, t1r * w1r);
+                let c1i = t1r.madd(w1i, t1i * w1r);
+
+                let w3r = V::load(simd, tw, 2 * w);
+                let w3i = V::load(simd, tw, 3 * w);
+                let c3r = t3i.nmadd(w3i, t3r * w3r);
+                let c3i = t3r.madd(w3i, t3i * w3r);
+
+                let w2r = V::load(simd, tw, 4 * w);
+                let w2i = V::load(simd, tw, 5 * w);
+                let c2r = t2i.nmadd(w2i, t2r * w2r);
+                let c2i = t2r.madd(w2i, t2i * w2r);
+
+                V::store_4x_transposed(simd, c0r, c1r, c2r, c3r, out_re_blk);
+                V::store_4x_transposed(simd, c0i, c1i, c2i, c3i, out_im_blk);
+            }
+
+            for (t_idx, k) in (1 + n_vec * w..half_m).enumerate() {
+                let tw = &last_w[tail_w_off + t_idx * 6..tail_w_off + t_idx * 6 + 6];
+                radb4_first_scalar_bin(
+                    [inp[k], inp[m - k], inp[m + k], inp[2 * m - k]],
+                    tw,
+                    dst,
+                    m,
+                    k,
+                );
+            }
+        }
+        ComplexIn::SoA(in_re, in_im) => {
+            let in_re = &in_re[..=2 * m];
+            let in_im = &in_im[..=2 * m];
+
+            // k = 0
+            {
+                let dc = in_re[0] * half;
+                let nyq = in_re[2 * m] * half;
+                let q1r = in_re[m];
+                let q1i = in_im[m];
+                let s = dc + nyq;
+                let d = dc - nyq;
+                dst[0] = s + q1r;
+                dst[2] = s - q1r;
+                dst[1] = d - q1i;
+                dst[3] = d + q1i;
+            }
+            // k = m / 2
+            {
+                let m0r = in_re[half_m];
+                let m0i = in_im[half_m];
+                let m1r = in_re[m + half_m];
+                let m1i = in_im[m + half_m];
+                let u = (m0r - m1r) * h;
+                let v = (m0i + m1i) * neg_h;
+                let p = &mut dst[4 * half_m..4 * half_m + 4];
+                p[0] = m0r + m1r;
+                p[2] = m1i - m0i;
+                p[1] = v + u;
+                p[3] = v - u;
+            }
+
+            let (dst_re, dst_im) = dst.split_at_mut(4 * half_m);
+            let vec_end = 4 * (1 + n_vec * w);
+            for (b, ((tw, out_re_blk), out_im_blk)) in last_w[..n_vec * 6 * w]
+                .chunks_exact(6 * w)
+                .zip(dst_re[4..vec_end].chunks_exact_mut(4 * w))
+                .zip(dst_im[4..vec_end].chunks_exact_mut(4 * w))
+                .enumerate()
+            {
+                let k = 1 + b * w;
+                let m_neg = m - k - (w - 1);
+                let m2_neg = 2 * m - k - (w - 1);
+
+                let y0r = V::load(simd, in_re, k);
+                let y3r = V::load(simd, in_re, m2_neg).reverse(simd);
+                let ar = y0r + y3r;
+                let cr = y0r - y3r;
+
+                let y0i = V::load(simd, in_im, k);
+                let y3i = V::load(simd, in_im, m2_neg).reverse(simd);
+                let ai = y0i - y3i;
+                let ci = y0i + y3i;
+
+                let y1r = V::load(simd, in_re, m_neg).reverse(simd);
+                let y2r = V::load(simd, in_re, m + k);
+                let br = y2r + y1r;
+                let di = y2r - y1r;
+
+                let y1i = V::load(simd, in_im, m_neg).reverse(simd);
+                let y2i = V::load(simd, in_im, m + k);
+                let bi = y2i - y1i;
+                let dr_neg = y1i + y2i;
+
+                let c0r = ar + br;
+                let t2r = ar - br;
+                let c0i = ai + bi;
+                let t2i = ai - bi;
+                let t1r = cr - dr_neg;
+                let t3r = cr + dr_neg;
+                let t1i = ci + di;
+                let t3i = ci - di;
+
+                let w1r = V::load(simd, tw, 0);
+                let w1i = V::load(simd, tw, w);
+                let c1r = t1i.nmadd(w1i, t1r * w1r);
+                let c1i = t1r.madd(w1i, t1i * w1r);
+
+                let w3r = V::load(simd, tw, 2 * w);
+                let w3i = V::load(simd, tw, 3 * w);
+                let c3r = t3i.nmadd(w3i, t3r * w3r);
+                let c3i = t3r.madd(w3i, t3i * w3r);
+
+                let w2r = V::load(simd, tw, 4 * w);
+                let w2i = V::load(simd, tw, 5 * w);
+                let c2r = t2i.nmadd(w2i, t2r * w2r);
+                let c2i = t2r.madd(w2i, t2i * w2r);
+
+                V::store_4x_transposed(simd, c0r, c1r, c2r, c3r, out_re_blk);
+                V::store_4x_transposed(simd, c0i, c1i, c2i, c3i, out_im_blk);
+            }
+
+            for (t_idx, k) in (1 + n_vec * w..half_m).enumerate() {
+                let tw = &last_w[tail_w_off + t_idx * 6..tail_w_off + t_idx * 6 + 6];
+                radb4_first_scalar_bin(
+                    [
+                        Complex::new(in_re[k], in_im[k]),
+                        Complex::new(in_re[m - k], in_im[m - k]),
+                        Complex::new(in_re[m + k], in_im[m + k]),
+                        Complex::new(in_re[2 * m - k], in_im[2 * m - k]),
+                    ],
+                    tw,
+                    dst,
+                    m,
+                    k,
+                );
+            }
+        }
+        ComplexIn::Interleaved(_) => unreachable!("Rfft::backward only accepts AoS or SoA"),
+    }
+}
+
+/// Intermediate `radb4` stage (`m_out >= 4`, `l1_in >= V::LANES`, `l1_out = 4 * l1_in`).
+/// Peak live SIMD registers: 11. Zero `fneg`.
+#[inline(always)]
+fn radb4_stage<S: Simd, F: Float, V: SimdVec<S, F>>(
+    simd: S,
+    src: &[F],
+    dst: &mut [F],
+    m_out: usize,
+    l1_in: usize,
+    stage_w: &[F],
+) {
+    let l1_out = l1_in * 4;
+    let half_m = m_out / 2;
+    let q = m_out * l1_in; // n / 4
+    let n = q * 4;
+    let dst = &mut dst[..n];
+    let (q0, rest) = src[..n].split_at(q);
+    let (q1, rest) = rest.split_at(q);
+    let (q2, q3) = rest.split_at(q);
+    let w = V::LANES;
+
+    // 1. k = 0 (planes 0, m, 2m, 3m -> DC plane 0 of length 4*l1_in)
+    {
+        let p0 = &mut dst[..l1_out];
+        let (r0, rest) = p0.split_at_mut(l1_in);
+        let (r1, rest) = rest.split_at_mut(l1_in);
+        let (r2, r3) = rest.split_at_mut(l1_in);
+        let s0 = &q0[..l1_in];
+        let s1 = &q1[..l1_in];
+        let s2 = &q2[..l1_in];
+        let s3 = &q3[..l1_in];
+        for (((((((i0c, i1c), i2c), i3c), d0c), d1c), d2c), d3c) in s0
+            .chunks_exact(w)
+            .zip(s1.chunks_exact(w))
+            .zip(s2.chunks_exact(w))
+            .zip(s3.chunks_exact(w))
+            .zip(r0.chunks_exact_mut(w))
+            .zip(r1.chunks_exact_mut(w))
+            .zip(r2.chunks_exact_mut(w))
+            .zip(r3.chunks_exact_mut(w))
+        {
+            let o0 = V::load_slice(simd, i0c);
+            let o2 = V::load_slice(simd, i2c);
+            let s = o0 + o2;
+            let d = o0 - o2;
+            let o1 = V::load_slice(simd, i1c);
+            let o3 = V::load_slice(simd, i3c);
+            (s + o1).store_slice_at(d0c);
+            (s - o1).store_slice_at(d2c);
+            (d - o3).store_slice_at(d1c);
+            (d + o3).store_slice_at(d3c);
+        }
+    }
+
+    // 2. k = m_out / 2
+    {
+        let h = V::splat(simd, F::from_f64(core::f64::consts::FRAC_1_SQRT_2));
+        let neg_h = V::splat(simd, F::from_f64(-core::f64::consts::FRAC_1_SQRT_2));
+        let pm = &mut dst[half_m * l1_out..(half_m + 1) * l1_out];
+        let (r0, rest) = pm.split_at_mut(l1_in);
+        let (r1, rest) = rest.split_at_mut(l1_in);
+        let (r2, r3) = rest.split_at_mut(l1_in);
+        let off = half_m * l1_in;
+        let s0 = &q0[off..off + l1_in];
+        let s1 = &q1[off..off + l1_in];
+        let s2 = &q2[off..off + l1_in];
+        let s3 = &q3[off..off + l1_in];
+        for (((((((i0c, i1c), i2c), i3c), d0c), d1c), d2c), d3c) in s0
+            .chunks_exact(w)
+            .zip(s1.chunks_exact(w))
+            .zip(s2.chunks_exact(w))
+            .zip(s3.chunks_exact(w))
+            .zip(r0.chunks_exact_mut(w))
+            .zip(r1.chunks_exact_mut(w))
+            .zip(r2.chunks_exact_mut(w))
+            .zip(r3.chunks_exact_mut(w))
+        {
+            let o0 = V::load_slice(simd, i0c);
+            let o1 = V::load_slice(simd, i1c);
+            let o2 = V::load_slice(simd, i2c);
+            let o3 = V::load_slice(simd, i3c);
+            let u = (o0 - o1) * h;
+            let v = (o2 + o3) * neg_h;
+            (o0 + o1).store_slice_at(d0c);
+            (o3 - o2).store_slice_at(d2c);
+            (v + u).store_slice_at(d1c);
+            (v - u).store_slice_at(d3c);
+        }
+    }
+
+    // 3. 1 <= k < m_out / 2 (general complex planes)
+    let n_blocks = l1_in / w;
+    for k in 1..half_m {
+        let tw = &stage_w[(k - 1) * 6..(k - 1) * 6 + 6];
+        let w1r = V::splat(simd, tw[0]);
+        let w1i = V::splat(simd, tw[1]);
+        let w3r = V::splat(simd, tw[2]);
+        let w3i = V::splat(simd, tw[3]);
+        let w2r = V::splat(simd, tw[4]);
+        let w2i = V::splat(simd, tw[5]);
+
+        let off_pos = k * l1_in;
+        let off_neg = (m_out - k) * l1_in;
+        assert!(off_pos + l1_in <= q && off_neg + l1_in <= q);
+
+        let (lo_dst, hi_dst) = dst.split_at_mut(half_m * l1_out);
+        let re_out = &mut lo_dst[k * l1_out..(k + 1) * l1_out];
+        let im_out = &mut hi_dst[k * l1_out..(k + 1) * l1_out];
+
+        for bi in 0..n_blocks {
+            let j = bi * w;
+
+            // Real inputs -> store c0r immediately, keep cr, di, t2r (3 data regs)
+            let y0r = V::load(simd, q0, off_pos + j);
+            let y3r = V::load(simd, q1, off_neg + j);
+            let ar = y0r + y3r;
+            let cr = y0r - y3r;
+            let y1r = V::load(simd, q0, off_neg + j);
+            let y2r = V::load(simd, q1, off_pos + j);
+            let br = y2r + y1r;
+            let di = y2r - y1r;
+            (ar + br).store(re_out, j);
+            let t2r = ar - br;
+
+            // Imag inputs -> store c0i immediately, finish t2*w2 immediately (kills t2r, t2i)
+            let y0i = V::load(simd, q2, off_pos + j);
+            let y3i = V::load(simd, q3, off_neg + j);
+            let ai = y0i - y3i;
+            let ci = y0i + y3i;
+            let y1i = V::load(simd, q2, off_neg + j);
+            let y2i = V::load(simd, q3, off_pos + j);
+            let bi_v = y2i - y1i;
+            let dr_neg = y1i + y2i;
+            (ai + bi_v).store(im_out, j);
+            let t2i = ai - bi_v;
+
+            t2i.nmadd(w2i, t2r * w2r).store(re_out, 2 * l1_in + j);
+            t2r.madd(w2i, t2i * w2r).store(im_out, 2 * l1_in + j);
+
+            // Finish t1*w1 and t3*w3 (only cr, ci, di, dr_neg live -> peak <= 11 YMM)
+            let t1r = cr - dr_neg;
+            let t1i = ci + di;
+            t1i.nmadd(w1i, t1r * w1r).store(re_out, l1_in + j);
+            t1r.madd(w1i, t1i * w1r).store(im_out, l1_in + j);
+
+            let t3r = cr + dr_neg;
+            let t3i = ci - di;
+            t3i.nmadd(w3i, t3r * w3r).store(re_out, 3 * l1_in + j);
+            t3r.madd(w3i, t3i * w3r).store(im_out, 3 * l1_in + j);
+        }
+    }
+}
+
+/// Final backward stage for even orders (`m = 4 -> 1`, `l1_in = n / 4`).
+/// Peak live SIMD registers: 6. Zero `fneg`.
+#[inline(always)]
+fn radb4_last<S: Simd, F: Float, V: SimdVec<S, F>>(
+    simd: S,
+    src: &[F],
+    output: &mut [F],
+    l1_in: usize,
+) {
+    let (d0_s, rest) = src.split_at(l1_in);
+    let (d1_s, rest) = rest.split_at(l1_in);
+    let (d2_s, d3_s) = rest.split_at(l1_in);
+
+    let (x0_s, rest) = output.split_at_mut(l1_in);
+    let (x1_s, rest) = rest.split_at_mut(l1_in);
+    let (x2_s, x3_s) = rest.split_at_mut(l1_in);
+
+    let w = V::LANES;
+    for (((((((d0c, d1c), d2c), d3c), x0c), x1c), x2c), x3c) in d0_s
+        .chunks_exact(w)
+        .zip(d1_s.chunks_exact(w))
+        .zip(d2_s.chunks_exact(w))
+        .zip(d3_s.chunks_exact(w))
+        .zip(x0_s.chunks_exact_mut(w))
+        .zip(x1_s.chunks_exact_mut(w))
+        .zip(x2_s.chunks_exact_mut(w))
+        .zip(x3_s.chunks_exact_mut(w))
+    {
+        let d0 = V::load_slice(simd, d0c);
+        let d2 = V::load_slice(simd, d2c);
+        let t0 = d0 + d2;
+        let t2 = d0 - d2;
+        let d1 = V::load_slice(simd, d1c);
+        let d3 = V::load_slice(simd, d3c);
+
+        (t0 + d1).store_slice_at(x0c);
+        (t0 - d1).store_slice_at(x2c);
+        (t2 - d3).store_slice_at(x1c);
+        (t2 + d3).store_slice_at(x3c);
+    }
+}
+
+/// Final backward stage for odd orders (`m = 8 -> 1`, `l1_in = n / 8`).
+/// Exact adjoint of `radf8_first`. Peak live SIMD registers: 10. Zero `fneg`.
+#[inline(always)]
+fn radb8_last<S: Simd, F: Float, V: SimdVec<S, F>>(
+    simd: S,
+    src: &[F],
+    output: &mut [F],
+    l1_in: usize,
+) {
+    let h = V::splat(simd, F::from_f64(core::f64::consts::FRAC_1_SQRT_2));
+    let n = l1_in * 8;
+    let src = &src[..n];
+    let dst = &mut output[..n];
+    let w = V::LANES;
+    let mut j = 0usize;
+    while j + w <= l1_in {
+        let p0 = V::load(simd, src, j);
+        let p4 = V::load(simd, src, j + 4 * l1_in);
+        let e0 = p0 + p4;
+        let o0 = p0 - p4;
+
+        let e2 = V::load(simd, src, j + 2 * l1_in);
+        let o2_neg = V::load(simd, src, j + 6 * l1_in);
+
+        let s0 = e0 + e2;
+        let s2 = e0 - e2;
+        let s1 = o0 - o2_neg;
+        let s3 = o0 + o2_neg;
+
+        let p1 = V::load(simd, src, j + l1_in);
+        let p3 = V::load(simd, src, j + 3 * l1_in);
+        let d0 = p1 + p3;
+        let u = (p1 - p3) * h;
+
+        let p5 = V::load(simd, src, j + 5 * l1_in);
+        let p7 = V::load(simd, src, j + 7 * l1_in);
+        let d2 = p5 - p7;
+        let v = (p5 + p7) * h;
+
+        let d1 = u - v;
+        let d3 = u + v;
+
+        (s0 + d0).store(dst, j);
+        (s0 - d0).store(dst, j + 4 * l1_in);
+        (s2 - d2).store(dst, j + 2 * l1_in);
+        (s2 + d2).store(dst, j + 6 * l1_in);
+        (s1 + d1).store(dst, j + l1_in);
+        (s1 - d1).store(dst, j + 5 * l1_in);
+        (s3 - d3).store(dst, j + 3 * l1_in);
+        (s3 + d3).store(dst, j + 7 * l1_in);
+
+        j += w;
+    }
+}
+
+/// Execute native backward RFFT (`N = 256..=32768`) using ping-pong buffers inside `workspace`.
+#[inline(always)]
+pub(crate) fn execute_rfft_native_backward<S, F, V>(
+    simd: S,
+    order: usize,
+    plan: &NativeRfftPlan<F>,
+    workspace: &mut [F],
+    input: &ComplexIn<'_, F>,
+    output: &mut [F],
+) -> bool
+where
+    S: Simd,
+    F: FloatSimd<S>,
+    V: NativeRfftVec<S, F>,
+{
+    let n = 1usize << order;
+    let stride = get_cfft_stride::<F>(n);
+    if workspace.len() < 2 * stride || plan.last_lanes != V::LANES {
+        return false;
+    }
+
+    let (buf0, rest) = workspace.split_at_mut(stride);
+    let buf0 = &mut buf0[..n];
+    let buf1 = &mut rest[..n];
+
+    let mut m = n / 4;
+    radb4_first::<S, F, V>(simd, input, buf0, m, &plan.last_w);
+    let mut l1 = 4usize;
+    let mut in_buf0 = true;
+
+    for &w_off in plan.mid_offsets.iter().rev() {
+        m /= 4;
+        let stage_w = &plan.mid_w[w_off..];
+        let (src, dst) = if in_buf0 {
+            (&buf0[..], &mut buf1[..])
+        } else {
+            (&buf1[..], &mut buf0[..])
+        };
+
+        if l1 >= V::LANES {
+            radb4_stage::<S, F, V>(simd, src, dst, m, l1, stage_w);
+        } else {
+            // l1 == 4 on f32x8 (V::LANES == 8): execute exact-width 128-bit f32x4 stage.
+            radb4_stage::<S, F, F::Vec>(simd, src, dst, m, l1, stage_w);
+        }
+
+        l1 *= 4;
+        in_buf0 = !in_buf0;
+    }
+
+    let last_src = if in_buf0 { &buf0[..] } else { &buf1[..] };
+    if order.is_multiple_of(2) {
+        radb4_last::<S, F, V>(simd, last_src, output, l1);
+    } else {
+        radb8_last::<S, F, V>(simd, last_src, output, l1);
+    }
     true
 }
