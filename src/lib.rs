@@ -27,6 +27,8 @@ use fearless_simd::dispatch;
 mod kernels;
 use crate::kernels::rfft_native::{
     NativeRfftPlan, NativeRfftVec, execute_rfft_native_backward, execute_rfft_native_forward,
+    execute_rfft_native_forward_order6, execute_rfft_native_forward_order8,
+    execute_rfft_native_forward_order9,
 };
 mod plan;
 mod simd;
@@ -546,6 +548,62 @@ where
 }
 
 #[inline(always)]
+fn run_rfft_native_forward_order6_simd<S: SimdPreferredWidth, F: FloatSimd<S>>(
+    simd: S,
+    plan: &NativeRfftPlan<F>,
+    input: &[F],
+    output: &mut ComplexOut<'_, F>,
+) -> bool
+where
+    F::Vec: NativeRfftVec<S, F>,
+    F::Vec256: NativeRfftVec<S, F>,
+{
+    if S::USE_256 {
+        execute_rfft_native_forward_order6::<S, F, F::Vec256>(simd, plan, input, output)
+    } else {
+        execute_rfft_native_forward_order6::<S, F, F::Vec>(simd, plan, input, output)
+    }
+}
+
+#[inline(always)]
+fn run_rfft_native_forward_order8_simd<S: SimdPreferredWidth, F: FloatSimd<S>>(
+    simd: S,
+    plan: &NativeRfftPlan<F>,
+    workspace: &mut [F],
+    input: &[F],
+    output: &mut ComplexOut<'_, F>,
+) -> bool
+where
+    F::Vec: NativeRfftVec<S, F>,
+    F::Vec256: NativeRfftVec<S, F>,
+{
+    if S::USE_256 {
+        execute_rfft_native_forward_order8::<S, F, F::Vec256>(simd, plan, workspace, input, output)
+    } else {
+        execute_rfft_native_forward_order8::<S, F, F::Vec>(simd, plan, workspace, input, output)
+    }
+}
+
+#[inline(always)]
+fn run_rfft_native_forward_order9_simd<S: SimdPreferredWidth, F: FloatSimd<S>>(
+    simd: S,
+    plan: &NativeRfftPlan<F>,
+    workspace: &mut [F],
+    input: &[F],
+    output: &mut ComplexOut<'_, F>,
+) -> bool
+where
+    F::Vec: NativeRfftVec<S, F>,
+    F::Vec256: NativeRfftVec<S, F>,
+{
+    if S::USE_256 {
+        execute_rfft_native_forward_order9::<S, F, F::Vec256>(simd, plan, workspace, input, output)
+    } else {
+        execute_rfft_native_forward_order9::<S, F, F::Vec>(simd, plan, workspace, input, output)
+    }
+}
+
+#[inline(always)]
 fn run_rfft_native_backward_simd<S: SimdPreferredWidth, F: FloatSimd<S>>(
     simd: S,
     order: usize,
@@ -781,7 +839,52 @@ macro_rules! impl_float_simd_dispatch {
                 input: &[Self],
                 output: &mut ComplexOut<'_, Self>,
             ) -> bool {
-                dispatch!(level, simd => run_rfft_native_forward_simd::<_, $ty>(simd, order, plan, workspace, input, output))
+                #[inline(never)]
+                fn run_order6(
+                    level: Level,
+                    plan: &NativeRfftPlan<$ty>,
+                    input: &[$ty],
+                    output: &mut ComplexOut<'_, $ty>,
+                ) -> bool {
+                    dispatch!(level, simd => run_rfft_native_forward_order6_simd::<_, $ty>(simd, plan, input, output))
+                }
+                #[inline(never)]
+                fn run_order8(
+                    level: Level,
+                    plan: &NativeRfftPlan<$ty>,
+                    workspace: &mut [$ty],
+                    input: &[$ty],
+                    output: &mut ComplexOut<'_, $ty>,
+                ) -> bool {
+                    dispatch!(level, simd => run_rfft_native_forward_order8_simd::<_, $ty>(simd, plan, workspace, input, output))
+                }
+                #[inline(never)]
+                fn run_order9(
+                    level: Level,
+                    plan: &NativeRfftPlan<$ty>,
+                    workspace: &mut [$ty],
+                    input: &[$ty],
+                    output: &mut ComplexOut<'_, $ty>,
+                ) -> bool {
+                    dispatch!(level, simd => run_rfft_native_forward_order9_simd::<_, $ty>(simd, plan, workspace, input, output))
+                }
+                #[inline(never)]
+                fn run_generic(
+                    level: Level,
+                    order: usize,
+                    plan: &NativeRfftPlan<$ty>,
+                    workspace: &mut [$ty],
+                    input: &[$ty],
+                    output: &mut ComplexOut<'_, $ty>,
+                ) -> bool {
+                    dispatch!(level, simd => run_rfft_native_forward_simd::<_, $ty>(simd, order, plan, workspace, input, output))
+                }
+                match order {
+                    6 => run_order6(level, plan, input, output),
+                    8 => run_order8(level, plan, workspace, input, output),
+                    9 => run_order9(level, plan, workspace, input, output),
+                    _ => run_generic(level, order, plan, workspace, input, output),
+                }
             }
 
             fn dispatch_rfft_native_backward(
