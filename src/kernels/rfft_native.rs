@@ -43,7 +43,8 @@ pub(crate) struct NativeRfftPlan<F: Float> {
 
 impl<F: Float> NativeRfftPlan<F> {
     pub(crate) fn new(order: usize, lanes: usize) -> Option<Self> {
-        if !(NATIVE_RFFT_MIN_ORDER..=NATIVE_RFFT_MAX_ORDER).contains(&order) {
+        let is_f64_order6 = order == 6 && core::mem::size_of::<F>() == 8;
+        if !is_f64_order6 && !(NATIVE_RFFT_MIN_ORDER..=NATIVE_RFFT_MAX_ORDER).contains(&order) {
             return None;
         }
         let n = 1usize << order;
@@ -444,6 +445,122 @@ fn radf4_stage<S: Simd, F: Float, V: SimdVec<S, F>>(
     }
 
     // 3. 1 <= k < m / 2 (general complex planes)
+    // Specialize power-of-4 compile-time L1_OUT and split q0..q3 into disjoint lo/hi halves
+    // so 1*L1_OUT..3*L1_OUT fold into immediate displacements with 0 GPR spills.
+    match l1_out {
+        4 => radf4_stage_k_const::<S, F, V, 4>(simd, src, q0, q1, q2, q3, m, stage_w),
+        16 => radf4_stage_k_const::<S, F, V, 16>(simd, src, q0, q1, q2, q3, m, stage_w),
+        64 => radf4_stage_k_const::<S, F, V, 64>(simd, src, q0, q1, q2, q3, m, stage_w),
+        256 => radf4_stage_k_const::<S, F, V, 256>(simd, src, q0, q1, q2, q3, m, stage_w),
+        1024 => radf4_stage_k_const::<S, F, V, 1024>(simd, src, q0, q1, q2, q3, m, stage_w),
+        _ => radf4_stage_k_dyn::<S, F, V>(simd, src, q0, q1, q2, q3, m, l1_out, stage_w),
+    }
+}
+
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn radf4_stage_k_const<S: Simd, F: Float, V: SimdVec<S, F>, const L1_OUT: usize>(
+    simd: S,
+    src: &[F],
+    q0: &mut [F],
+    q1: &mut [F],
+    q2: &mut [F],
+    q3: &mut [F],
+    m: usize,
+    stage_w: &[F],
+) {
+    let l1 = L1_OUT * 4;
+    let half_m = m / 2;
+    let half_q = half_m * L1_OUT;
+    let w = V::LANES;
+    let n_blocks = L1_OUT / w;
+    let (q0_lo, q0_hi) = q0.split_at_mut(half_q);
+    let (q1_lo, q1_hi) = q1.split_at_mut(half_q);
+    let (q2_lo, q2_hi) = q2.split_at_mut(half_q);
+    let (q3_lo, q3_hi) = q3.split_at_mut(half_q);
+
+    for k in 1..half_m {
+        let tw = &stage_w[(k - 1) * 6..(k - 1) * 6 + 6];
+        let w1r = V::splat(simd, tw[0]);
+        let w1i = V::splat(simd, tw[1]);
+        let w3r = V::splat(simd, tw[2]);
+        let w3i = V::splat(simd, tw[3]);
+        let w2r = V::splat(simd, tw[4]);
+        let w2i = V::splat(simd, tw[5]);
+
+        let re_in = &src[k * l1..(k + 1) * l1];
+        let im_in = &src[(half_m + k) * l1..(half_m + k + 1) * l1];
+
+        let off_pos = k * L1_OUT;
+        let off_neg = (half_m - k) * L1_OUT;
+        let d0p = &mut q0_lo[off_pos..off_pos + L1_OUT];
+        let d0n = &mut q0_hi[off_neg..off_neg + L1_OUT];
+        let d1p = &mut q1_lo[off_pos..off_pos + L1_OUT];
+        let d1n = &mut q1_hi[off_neg..off_neg + L1_OUT];
+        let d2p = &mut q2_lo[off_pos..off_pos + L1_OUT];
+        let d2n = &mut q2_hi[off_neg..off_neg + L1_OUT];
+        let d3p = &mut q3_lo[off_pos..off_pos + L1_OUT];
+        let d3n = &mut q3_hi[off_neg..off_neg + L1_OUT];
+
+        for bi in 0..n_blocks {
+            let j = bi * w;
+            let c1r = V::load(simd, re_in, L1_OUT + j);
+            let c1i = V::load(simd, im_in, L1_OUT + j);
+            let t1r = c1i.madd(w1i, c1r * w1r);
+            let t1i = c1r.nmadd(w1i, c1i * w1r);
+
+            let c3r = V::load(simd, re_in, 3 * L1_OUT + j);
+            let c3i = V::load(simd, im_in, 3 * L1_OUT + j);
+            let t3r = c3i.madd(w3i, c3r * w3r);
+            let t3i = c3r.nmadd(w3i, c3i * w3r);
+
+            let cr = t1r + t3r;
+            let ci = t1i + t3i;
+            let dr = t1r - t3r;
+            let di = t1i - t3i;
+
+            let c2r = V::load(simd, re_in, 2 * L1_OUT + j);
+            let c2i = V::load(simd, im_in, 2 * L1_OUT + j);
+            let t2r = c2i.madd(w2i, c2r * w2r);
+            let t2i = c2r.nmadd(w2i, c2i * w2r);
+
+            let c0r = V::load(simd, re_in, j);
+            let ar = c0r + t2r;
+            let br = c0r - t2r;
+            (ar + cr).store(d0p, j);
+            (ar - cr).store(d1n, j);
+            (br - di).store(d0n, j);
+            (br + di).store(d1p, j);
+
+            let c0i = V::load(simd, im_in, j);
+            let ai = c0i + t2i;
+            (ai + ci).store(d2p, j);
+            (ci - ai).store(d3n, j);
+            let bi_v = c0i - t2i;
+            let bi_neg = t2i - c0i;
+            (bi_neg - dr).store(d2n, j);
+            (bi_v - dr).store(d3p, j);
+        }
+    }
+}
+
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn radf4_stage_k_dyn<S: Simd, F: Float, V: SimdVec<S, F>>(
+    simd: S,
+    src: &[F],
+    q0: &mut [F],
+    q1: &mut [F],
+    q2: &mut [F],
+    q3: &mut [F],
+    m: usize,
+    l1_out: usize,
+    stage_w: &[F],
+) {
+    let l1 = l1_out * 4;
+    let half_m = m / 2;
+    let q = m * l1_out;
+    let w = V::LANES;
     let n_blocks = l1_out / w;
     for k in 1..half_m {
         let tw = &stage_w[(k - 1) * 6..(k - 1) * 6 + 6];
@@ -463,31 +580,26 @@ fn radf4_stage<S: Simd, F: Float, V: SimdVec<S, F>>(
 
         for bi in 0..n_blocks {
             let j = bi * w;
-            // 1) c1 * w1
             let c1r = V::load(simd, re_in, l1_out + j);
             let c1i = V::load(simd, im_in, l1_out + j);
             let t1r = c1i.madd(w1i, c1r * w1r);
             let t1i = c1r.nmadd(w1i, c1i * w1r);
 
-            // 2) c3 * w3
             let c3r = V::load(simd, re_in, 3 * l1_out + j);
             let c3i = V::load(simd, im_in, 3 * l1_out + j);
             let t3r = c3i.madd(w3i, c3r * w3r);
             let t3i = c3r.nmadd(w3i, c3i * w3r);
 
-            // 3) Combine t1, t3 immediately -> cr, ci, dr, di (4 data + 6 tw = 10 YMM)
             let cr = t1r + t3r;
             let ci = t1i + t3i;
             let dr = t1r - t3r;
             let di = t1i - t3i;
 
-            // 4) c2 * w2 (peak: 6 tw + 8 data = 14 YMM)
             let c2r = V::load(simd, re_in, 2 * l1_out + j);
             let c2i = V::load(simd, im_in, 2 * l1_out + j);
             let t2r = c2i.madd(w2i, c2r * w2r);
             let t2i = c2r.nmadd(w2i, c2i * w2r);
 
-            // 5) Real outputs first -> kills c0r, t2r, cr, di before loading c0i (peak <= 14 YMM)
             let c0r = V::load(simd, re_in, j);
             let ar = c0r + t2r;
             let br = c0r - t2r;
@@ -496,15 +608,14 @@ fn radf4_stage<S: Simd, F: Float, V: SimdVec<S, F>>(
             (br - di).store(q0, off_neg + j);
             (br + di).store(q1, off_pos + j);
 
-            // 6) Imag outputs -> only ci, dr, t2i, c0i live (peak <= 12 YMM)
             let c0i = V::load(simd, im_in, j);
             let ai = c0i + t2i;
             (ai + ci).store(q2, off_pos + j);
             (ci - ai).store(q3, off_neg + j);
-            let bi = c0i - t2i;
+            let bi_v = c0i - t2i;
             let bi_neg = t2i - c0i;
             (bi_neg - dr).store(q2, off_neg + j);
-            (bi - dr).store(q3, off_pos + j);
+            (bi_v - dr).store(q3, off_pos + j);
         }
     }
 }
@@ -730,7 +841,130 @@ fn radf4_last<S: Simd, F: Float, V: NativeRfftVec<S, F>>(
     }
 }
 
-/// Execute native forward RFFT (`N = 256..=32768`) using ping-pong buffers inside `workspace`.
+/// Const-generic `radf4_stage` for L1-resident small sizes (`N = 64, 256, 512`).
+/// Eliminates runtime stride/bound GPRs and enables full inner-loop unrolling with `0` spills.
+#[inline(always)]
+fn radf4_stage_const<S: Simd, F: Float, V: SimdVec<S, F>, const M: usize, const L1_OUT: usize>(
+    simd: S,
+    src: &[F],
+    dst: &mut [F],
+    stage_w: &[F],
+) {
+    radf4_stage::<S, F, V>(simd, src, dst, M, L1_OUT, stage_w);
+}
+
+/// Specialized L1-resident forward RFFT for `N = 64` (`f64`) using 1 KiB stack buffers
+/// (avoids `workspace` sizing limits at `N = 64` and stays below the 4 KiB stack-probe threshold).
+#[inline(always)]
+pub(crate) fn execute_rfft_native_forward_order6<S, F, V>(
+    simd: S,
+    plan: &NativeRfftPlan<F>,
+    input: &[F],
+    output: &mut ComplexOut<'_, F>,
+) -> bool
+where
+    S: Simd,
+    F: FloatSimd<S>,
+    V: NativeRfftVec<S, F>,
+{
+    if plan.last_lanes != V::LANES {
+        return false;
+    }
+    let mut buf0 = [F::ZERO; 64];
+    let mut buf1 = [F::ZERO; 64];
+    radf4_first::<S, F, V>(simd, input, &mut buf0, 16);
+    if 4 >= V::LANES {
+        radf4_stage_const::<S, F, V, 4, 4>(
+            simd,
+            &buf0,
+            &mut buf1,
+            &plan.mid_w[plan.mid_offsets[0]..],
+        );
+    } else {
+        radf4_stage_const::<S, F, F::Vec, 4, 4>(
+            simd,
+            &buf0,
+            &mut buf1,
+            &plan.mid_w[plan.mid_offsets[0]..],
+        );
+    }
+    radf4_last::<S, F, V>(simd, &buf1, output, 16, &plan.last_w);
+    true
+}
+
+/// Specialized L1-resident forward RFFT for `N = 256` (`f32` and `f64`), zero-init-free via workspace `[F; 256]`.
+#[inline(always)]
+pub(crate) fn execute_rfft_native_forward_order8<S, F, V>(
+    simd: S,
+    plan: &NativeRfftPlan<F>,
+    workspace: &mut [F],
+    input: &[F],
+    output: &mut ComplexOut<'_, F>,
+) -> bool
+where
+    S: Simd,
+    F: FloatSimd<S>,
+    V: NativeRfftVec<S, F>,
+{
+    let stride = get_cfft_stride::<F>(256);
+    if workspace.len() < 2 * stride || plan.last_lanes != V::LANES {
+        return false;
+    }
+    let (buf0, rest) = workspace.split_at_mut(stride);
+    let (Ok(b0), Ok(b1)) = (
+        <&mut [F; 256]>::try_from(&mut buf0[..256]),
+        <&mut [F; 256]>::try_from(&mut rest[..256]),
+    ) else {
+        return false;
+    };
+    radf4_first::<S, F, V>(simd, input, b0, 64);
+    radf4_stage_const::<S, F, V, 4, 16>(simd, b0, b1, &plan.mid_w[plan.mid_offsets[0]..]);
+    if 4 >= V::LANES {
+        radf4_stage_const::<S, F, V, 16, 4>(simd, b1, b0, &plan.mid_w[plan.mid_offsets[1]..]);
+    } else {
+        radf4_stage_const::<S, F, F::Vec, 16, 4>(simd, b1, b0, &plan.mid_w[plan.mid_offsets[1]..]);
+    }
+    radf4_last::<S, F, V>(simd, b0, output, 64, &plan.last_w);
+    true
+}
+
+/// Specialized L1-resident forward RFFT for `N = 512` (`f32` and `f64`), zero-init-free via workspace `[F; 512]`.
+#[inline(always)]
+pub(crate) fn execute_rfft_native_forward_order9<S, F, V>(
+    simd: S,
+    plan: &NativeRfftPlan<F>,
+    workspace: &mut [F],
+    input: &[F],
+    output: &mut ComplexOut<'_, F>,
+) -> bool
+where
+    S: Simd,
+    F: FloatSimd<S>,
+    V: NativeRfftVec<S, F>,
+{
+    let stride = get_cfft_stride::<F>(512);
+    if workspace.len() < 2 * stride || plan.last_lanes != V::LANES {
+        return false;
+    }
+    let (buf0, rest) = workspace.split_at_mut(stride);
+    let (Ok(b0), Ok(b1)) = (
+        <&mut [F; 512]>::try_from(&mut buf0[..512]),
+        <&mut [F; 512]>::try_from(&mut rest[..512]),
+    ) else {
+        return false;
+    };
+    radf8_first::<S, F, V>(simd, input, b0, 64);
+    radf4_stage_const::<S, F, V, 8, 16>(simd, b0, b1, &plan.mid_w[plan.mid_offsets[0]..]);
+    if 4 >= V::LANES {
+        radf4_stage_const::<S, F, V, 32, 4>(simd, b1, b0, &plan.mid_w[plan.mid_offsets[1]..]);
+    } else {
+        radf4_stage_const::<S, F, F::Vec, 32, 4>(simd, b1, b0, &plan.mid_w[plan.mid_offsets[1]..]);
+    }
+    radf4_last::<S, F, V>(simd, b0, output, 128, &plan.last_w);
+    true
+}
+
+/// Execute generic native forward RFFT (`N = 1024..=32768`) using ping-pong buffers inside `workspace`.
 #[inline(always)]
 pub(crate) fn execute_rfft_native_forward<S, F, V>(
     simd: S,
@@ -1168,6 +1402,120 @@ fn radb4_stage<S: Simd, F: Float, V: SimdVec<S, F>>(
     }
 
     // 3. 1 <= k < m_out / 2 (general complex planes)
+    match l1_in {
+        4 => radb4_stage_k_const::<S, F, V, 4>(simd, q0, q1, q2, q3, dst, m_out, stage_w),
+        16 => radb4_stage_k_const::<S, F, V, 16>(simd, q0, q1, q2, q3, dst, m_out, stage_w),
+        64 => radb4_stage_k_const::<S, F, V, 64>(simd, q0, q1, q2, q3, dst, m_out, stage_w),
+        256 => radb4_stage_k_const::<S, F, V, 256>(simd, q0, q1, q2, q3, dst, m_out, stage_w),
+        1024 => radb4_stage_k_const::<S, F, V, 1024>(simd, q0, q1, q2, q3, dst, m_out, stage_w),
+        _ => radb4_stage_k_dyn::<S, F, V>(simd, q0, q1, q2, q3, dst, m_out, l1_in, stage_w),
+    }
+}
+
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn radb4_stage_k_const<S: Simd, F: Float, V: SimdVec<S, F>, const L1_IN: usize>(
+    simd: S,
+    q0: &[F],
+    q1: &[F],
+    q2: &[F],
+    q3: &[F],
+    dst: &mut [F],
+    m_out: usize,
+    stage_w: &[F],
+) {
+    let l1_out = L1_IN * 4;
+    let half_m = m_out / 2;
+    let half_q = half_m * L1_IN;
+    let w = V::LANES;
+    let n_blocks = L1_IN / w;
+    let (q0_lo, q0_hi) = q0.split_at(half_q);
+    let (q1_lo, q1_hi) = q1.split_at(half_q);
+    let (q2_lo, q2_hi) = q2.split_at(half_q);
+    let (q3_lo, q3_hi) = q3.split_at(half_q);
+    let (lo_dst, hi_dst) = dst.split_at_mut(half_m * l1_out);
+
+    for k in 1..half_m {
+        let tw = &stage_w[(k - 1) * 6..(k - 1) * 6 + 6];
+        let w1r = V::splat(simd, tw[0]);
+        let w1i = V::splat(simd, tw[1]);
+        let w3r = V::splat(simd, tw[2]);
+        let w3i = V::splat(simd, tw[3]);
+        let w2r = V::splat(simd, tw[4]);
+        let w2i = V::splat(simd, tw[5]);
+
+        let off_pos = k * L1_IN;
+        let off_neg = (half_m - k) * L1_IN;
+        let s0p = &q0_lo[off_pos..off_pos + L1_IN];
+        let s0n = &q0_hi[off_neg..off_neg + L1_IN];
+        let s1p = &q1_lo[off_pos..off_pos + L1_IN];
+        let s1n = &q1_hi[off_neg..off_neg + L1_IN];
+        let s2p = &q2_lo[off_pos..off_pos + L1_IN];
+        let s2n = &q2_hi[off_neg..off_neg + L1_IN];
+        let s3p = &q3_lo[off_pos..off_pos + L1_IN];
+        let s3n = &q3_hi[off_neg..off_neg + L1_IN];
+
+        let re_out = &mut lo_dst[k * l1_out..(k + 1) * l1_out];
+        let im_out = &mut hi_dst[k * l1_out..(k + 1) * l1_out];
+
+        for bi in 0..n_blocks {
+            let j = bi * w;
+
+            let y0r = V::load(simd, s0p, j);
+            let y3r = V::load(simd, s1n, j);
+            let ar = y0r + y3r;
+            let cr = y0r - y3r;
+            let y1r = V::load(simd, s0n, j);
+            let y2r = V::load(simd, s1p, j);
+            let br = y2r + y1r;
+            let di = y2r - y1r;
+            (ar + br).store(re_out, j);
+            let t2r = ar - br;
+
+            let y0i = V::load(simd, s2p, j);
+            let y3i = V::load(simd, s3n, j);
+            let ai = y0i - y3i;
+            let ci = y0i + y3i;
+            let y1i = V::load(simd, s2n, j);
+            let y2i = V::load(simd, s3p, j);
+            let bi_v = y2i - y1i;
+            let dr_neg = y1i + y2i;
+            (ai + bi_v).store(im_out, j);
+            let t2i = ai - bi_v;
+
+            t2i.nmadd(w2i, t2r * w2r).store(re_out, 2 * L1_IN + j);
+            t2r.madd(w2i, t2i * w2r).store(im_out, 2 * L1_IN + j);
+
+            let t1r = cr - dr_neg;
+            let t1i = ci + di;
+            t1i.nmadd(w1i, t1r * w1r).store(re_out, L1_IN + j);
+            t1r.madd(w1i, t1i * w1r).store(im_out, L1_IN + j);
+
+            let t3r = cr + dr_neg;
+            let t3i = ci - di;
+            t3i.nmadd(w3i, t3r * w3r).store(re_out, 3 * L1_IN + j);
+            t3r.madd(w3i, t3i * w3r).store(im_out, 3 * L1_IN + j);
+        }
+    }
+}
+
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+fn radb4_stage_k_dyn<S: Simd, F: Float, V: SimdVec<S, F>>(
+    simd: S,
+    q0: &[F],
+    q1: &[F],
+    q2: &[F],
+    q3: &[F],
+    dst: &mut [F],
+    m_out: usize,
+    l1_in: usize,
+    stage_w: &[F],
+) {
+    let l1_out = l1_in * 4;
+    let half_m = m_out / 2;
+    let q = m_out * l1_in;
+    let w = V::LANES;
     let n_blocks = l1_in / w;
     for k in 1..half_m {
         let tw = &stage_w[(k - 1) * 6..(k - 1) * 6 + 6];
@@ -1189,7 +1537,6 @@ fn radb4_stage<S: Simd, F: Float, V: SimdVec<S, F>>(
         for bi in 0..n_blocks {
             let j = bi * w;
 
-            // Real inputs -> store c0r immediately, keep cr, di, t2r (3 data regs)
             let y0r = V::load(simd, q0, off_pos + j);
             let y3r = V::load(simd, q1, off_neg + j);
             let ar = y0r + y3r;
@@ -1201,7 +1548,6 @@ fn radb4_stage<S: Simd, F: Float, V: SimdVec<S, F>>(
             (ar + br).store(re_out, j);
             let t2r = ar - br;
 
-            // Imag inputs -> store c0i immediately, finish t2*w2 immediately (kills t2r, t2i)
             let y0i = V::load(simd, q2, off_pos + j);
             let y3i = V::load(simd, q3, off_neg + j);
             let ai = y0i - y3i;
@@ -1216,7 +1562,6 @@ fn radb4_stage<S: Simd, F: Float, V: SimdVec<S, F>>(
             t2i.nmadd(w2i, t2r * w2r).store(re_out, 2 * l1_in + j);
             t2r.madd(w2i, t2i * w2r).store(im_out, 2 * l1_in + j);
 
-            // Finish t1*w1 and t3*w3 (only cr, ci, di, dr_neg live -> peak <= 11 YMM)
             let t1r = cr - dr_neg;
             let t1i = ci + di;
             t1i.nmadd(w1i, t1r * w1r).store(re_out, l1_in + j);
