@@ -40,32 +40,32 @@ Every push runs head-to-head benchmarks (`N = 64..65536`) against original C++ `
 
 | Domain / Type | Peak `TimeLessFFT` | Geo Mean vs C++ `zldsp_fft` | Geo Mean vs `realfft 3.5` | Geo Mean vs `microfft 0.6` |
 | :--- | ---: | ---: | ---: | ---: |
-| **CFFT `f32`** | **24.65 GFLOPS** | **0.887×** | — | **3.259×** |
-| **CFFT `f64`** | **15.37 GFLOPS** | **1.047×** (`1.126×` at `N=4096`) | — | — |
-| **RFFT `f32`** | **25.13 GFLOPS** | **1.014×** | **1.833×** | **3.287×** |
-| **RFFT `f64`** | **13.55 GFLOPS** | **1.074×** (`1.07×` at `N=65536`) | **1.607×** | — |
+| **CFFT `f32`** | **24.67 GFLOPS** | **0.898×** | — | **3.350×** |
+| **CFFT `f64`** | **15.38 GFLOPS** | **1.043×** | — | — |
+| **RFFT `f32`** | **25.10 GFLOPS** | **1.025×** | **1.857×** | **3.330×** |
+| **RFFT `f64`** | **13.48 GFLOPS** | **1.070×** | **1.604×** | — |
 
-### 2. x86-64 AVX2 + FMA 256-bit — AMD EPYC 9V45 (`x86_64-avx2-fma-256bit`)
+### 2. x86-64 AVX2 + FMA 256-bit — AMD EPYC 7763 (`x86_64-avx2-fma-256bit`)
 
 ![Throughput — x86-64 AVX2+FMA 256-bit](docs/benchmarks/ci/x86_64-avx2-fma-256bit/throughput_x86_64-avx2-fma-256bit.png)
 
 | Domain / Type | Peak `TimeLessFFT` | Geo Mean vs C++ `zldsp_fft` | Geo Mean vs `realfft 3.5` | Geo Mean vs `microfft 0.6` |
 | :--- | ---: | ---: | ---: | ---: |
-| **CFFT `f32`** | **64.83 GFLOPS** | **1.084×** (`1.19×` at `N=4096`) | — | **5.609×** |
-| **CFFT `f64`** | **37.27 GFLOPS** | **1.100×** (`1.20×` at `N=4096`) | — | — |
-| **RFFT `f32`** | **61.12 GFLOPS** | **1.048×** | **1.439×** | **4.566×** |
-| **RFFT `f64`** | **33.91 GFLOPS** | **1.203×** (`1.28×` at `N=65536`) | **1.260×** | — |
+| **CFFT `f32`** | **44.11 GFLOPS** | **1.049×** | — | **5.528×** |
+| **CFFT `f64`** | **21.20 GFLOPS** | **1.005×** | — | — |
+| **RFFT `f32`** | **36.99 GFLOPS** | **1.001×** | **1.307×** | **4.543×** |
+| **RFFT `f64`** | **20.29 GFLOPS** | **0.998×** | **1.047×** | — |
 
-### 3. x86-64 SSE4.2 Binary + Runtime Dispatch — AMD EPYC 9V74 (`x86_64-sse42`)
+### 3. x86-64 SSE4.2 Binary + Runtime Dispatch — Intel Xeon 6975P-C (`x86_64-sse42`)
 
 ![Throughput — x86-64 SSE4.2 Runtime Dispatch](docs/benchmarks/ci/x86_64-sse42/throughput_x86_64-sse42.png)
 
 | Domain / Type | Peak `TimeLessFFT` | Geo Mean vs C++ `zldsp_fft` | Geo Mean vs `realfft 3.5` | Geo Mean vs `microfft 0.6` |
 | :--- | ---: | ---: | ---: | ---: |
-| **CFFT `f32`** | **46.62 GFLOPS** | **0.958×** (`0.96×` at `N=4096`, `1.00×` at `N=65536`) | — | **4.778×** |
-| **CFFT `f64`** | **30.25 GFLOPS** | **1.045×** (`1.00×` at `N=4096`, `1.10×` at `N=32768`) | — | — |
-| **RFFT `f32`** | **48.24 GFLOPS** | **0.880×** | **1.280×** (`1.07×` at `N=65536`) | **3.831×** |
-| **RFFT `f64`** | **27.24 GFLOPS** | **1.051×** (`1.07×` at `N=65536`) | **1.163×** | — |
+| **CFFT `f32`** | **46.96 GFLOPS** | **0.842×** | — | **4.027×** |
+| **CFFT `f64`** | **27.38 GFLOPS** | **0.902×** | — | — |
+| **RFFT `f32`** | **47.98 GFLOPS** | **0.926×** | **1.204×** | **3.918×** |
+| **RFFT `f64`** | **28.55 GFLOPS** | **1.020×** | **0.980×** | — |
 
 ### 4. Real-Time Audio `f32` Head-to-Head (`N = 64..8192`: vs `RustFFT`, `realfft`, `PhastFT`, `PFFFT`)
 

@@ -15,7 +15,7 @@ Generated automatically by [`.github/workflows/bench.yml`](../../.github/workflo
 
 ![Speedup — aarch64-neon-128bit](./ci/aarch64-neon-128bit/speedup_aarch64-neon-128bit.png)
 
-### 1.2 `x86_64-avx2-fma-256bit` (AMD EPYC 9V45, `x86-64-v3`)
+### 1.2 `x86_64-avx2-fma-256bit` (AMD EPYC 7763, `x86-64-v3`)
 
 - Raw CSV: [`ci/x86_64-avx2-fma-256bit/bench_x86_64-avx2-fma-256bit.csv`](./ci/x86_64-avx2-fma-256bit/bench_x86_64-avx2-fma-256bit.csv)
 - Summary: [`ci/x86_64-avx2-fma-256bit/summary.md`](./ci/x86_64-avx2-fma-256bit/summary.md)
@@ -24,7 +24,7 @@ Generated automatically by [`.github/workflows/bench.yml`](../../.github/workflo
 
 ![Speedup — x86_64-avx2-fma-256bit](./ci/x86_64-avx2-fma-256bit/speedup_x86_64-avx2-fma-256bit.png)
 
-### 1.3 `x86_64-sse42` (AMD EPYC 9V74, `+sse4.2` Binary + Runtime AVX2 Dispatch)
+### 1.3 `x86_64-sse42` (Intel Xeon 6975P-C, `+sse4.2` Binary + Runtime AVX2 Dispatch)
 
 - Raw CSV: [`ci/x86_64-sse42/bench_x86_64-sse42.csv`](./ci/x86_64-sse42/bench_x86_64-sse42.csv)
 - Summary: [`ci/x86_64-sse42/summary.md`](./ci/x86_64-sse42/summary.md)
