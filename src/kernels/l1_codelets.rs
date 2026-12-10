@@ -120,10 +120,16 @@ fn load_aos_r8<const IS_FORWARD: bool, const OFFSET: usize, S: Simd, F: Float, V
     s: &[crate::Complex<F>; 64],
 ) -> [(V, V); 8] {
     let lanes = V::LANES;
-    let ld = |k: usize| {
-        V::load_aos_slice::<IS_FORWARD>(simd, &s[k * 8 + OFFSET..k * 8 + OFFSET + lanes])
-    };
-    [ld(0), ld(1), ld(2), ld(3), ld(4), ld(5), ld(6), ld(7)]
+    [
+        V::load_aos_slice::<IS_FORWARD>(simd, &s[OFFSET..OFFSET + lanes]),
+        V::load_aos_slice::<IS_FORWARD>(simd, &s[8 + OFFSET..8 + OFFSET + lanes]),
+        V::load_aos_slice::<IS_FORWARD>(simd, &s[16 + OFFSET..16 + OFFSET + lanes]),
+        V::load_aos_slice::<IS_FORWARD>(simd, &s[24 + OFFSET..24 + OFFSET + lanes]),
+        V::load_aos_slice::<IS_FORWARD>(simd, &s[32 + OFFSET..32 + OFFSET + lanes]),
+        V::load_aos_slice::<IS_FORWARD>(simd, &s[40 + OFFSET..40 + OFFSET + lanes]),
+        V::load_aos_slice::<IS_FORWARD>(simd, &s[48 + OFFSET..48 + OFFSET + lanes]),
+        V::load_aos_slice::<IS_FORWARD>(simd, &s[56 + OFFSET..56 + OFFSET + lanes]),
+    ]
 }
 
 #[inline(always)]
@@ -138,17 +144,22 @@ fn store_aos_r8<
     z: [(V, V); 8],
 ) {
     let lanes = V::LANES;
-    let mut st = |k: usize, r: V, i: V| {
-        r.store_aos_slice::<IS_FORWARD>(i, &mut s[k * 8 + OFFSET..k * 8 + OFFSET + lanes]);
-    };
-    st(0, z[0].0, z[0].1);
-    st(1, z[1].0, z[1].1);
-    st(2, z[2].0, z[2].1);
-    st(3, z[3].0, z[3].1);
-    st(4, z[4].0, z[4].1);
-    st(5, z[5].0, z[5].1);
-    st(6, z[6].0, z[6].1);
-    st(7, z[7].0, z[7].1);
+    z[0].0
+        .store_aos_slice::<IS_FORWARD>(z[0].1, &mut s[OFFSET..OFFSET + lanes]);
+    z[1].0
+        .store_aos_slice::<IS_FORWARD>(z[1].1, &mut s[8 + OFFSET..8 + OFFSET + lanes]);
+    z[2].0
+        .store_aos_slice::<IS_FORWARD>(z[2].1, &mut s[16 + OFFSET..16 + OFFSET + lanes]);
+    z[3].0
+        .store_aos_slice::<IS_FORWARD>(z[3].1, &mut s[24 + OFFSET..24 + OFFSET + lanes]);
+    z[4].0
+        .store_aos_slice::<IS_FORWARD>(z[4].1, &mut s[32 + OFFSET..32 + OFFSET + lanes]);
+    z[5].0
+        .store_aos_slice::<IS_FORWARD>(z[5].1, &mut s[40 + OFFSET..40 + OFFSET + lanes]);
+    z[6].0
+        .store_aos_slice::<IS_FORWARD>(z[6].1, &mut s[48 + OFFSET..48 + OFFSET + lanes]);
+    z[7].0
+        .store_aos_slice::<IS_FORWARD>(z[7].1, &mut s[56 + OFFSET..56 + OFFSET + lanes]);
 }
 
 #[inline(always)]
