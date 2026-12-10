@@ -217,7 +217,7 @@ where
         assert!(order >= 1, "Rfft requires order >= 1 (size >= 2)");
         let rfft_size = 1usize << order;
         let cfft_order = order - 1;
-        let state = CfftState::new(cfft_order, level);
+        let mut state = CfftState::new(cfft_order, level);
         let pad = get_cache_color_padding::<F>();
         let buf_len = state.cfft_size + pad;
         let max_lanes = if level_uses_256(level) {
@@ -227,6 +227,12 @@ where
         };
         let rfft_w = generate_rfft_pre_post_w::<F>(cfft_order, max_lanes);
         let native_plan = NativeRfftPlan::new(order, max_lanes);
+        if native_plan.is_some() && order >= crate::kernels::rfft_native::NATIVE_RFFT_MIN_ORDER {
+            let need = 2 * crate::plan::get_cfft_stride::<F>(rfft_size);
+            if state.workspace.len() < need {
+                state.workspace.resize(need, F::ZERO);
+            }
+        }
         Self {
             state,
             rfft_size,

@@ -25,7 +25,7 @@ use crate::simd::{FloatSimd, SimdVec};
 use crate::types::{Complex, ComplexIn, ComplexOut, Float};
 
 pub(crate) const NATIVE_RFFT_MIN_ORDER: usize = 8; // N = 256
-pub(crate) const NATIVE_RFFT_MAX_ORDER: usize = 15; // N = 32768
+pub(crate) const NATIVE_RFFT_MAX_ORDER: usize = 16; // N = 65536
 
 /// Precomputed twiddle tables for native Stockham DIT `radf4` / `radf8` forward RFFT.
 pub(crate) struct NativeRfftPlan<F: Float> {
@@ -456,6 +456,7 @@ fn radf4_stage<S: Simd, F: Float, V: SimdVec<S, F>>(
         64 => radf4_stage_k_const::<S, F, V, 64>(simd, src, q0, q1, q2, q3, m, stage_w),
         256 => radf4_stage_k_const::<S, F, V, 256>(simd, src, q0, q1, q2, q3, m, stage_w),
         1024 => radf4_stage_k_const::<S, F, V, 1024>(simd, src, q0, q1, q2, q3, m, stage_w),
+        4096 => radf4_stage_k_const::<S, F, V, 4096>(simd, src, q0, q1, q2, q3, m, stage_w),
         _ => radf4_stage_k_dyn::<S, F, V>(simd, src, q0, q1, q2, q3, m, l1_out, stage_w),
     }
 }
@@ -1421,6 +1422,7 @@ fn radb4_stage<S: Simd, F: Float, V: SimdVec<S, F>>(
         64 => radb4_stage_k_const::<S, F, V, 64>(simd, q0, q1, q2, q3, dst, m_out, stage_w),
         256 => radb4_stage_k_const::<S, F, V, 256>(simd, q0, q1, q2, q3, dst, m_out, stage_w),
         1024 => radb4_stage_k_const::<S, F, V, 1024>(simd, q0, q1, q2, q3, dst, m_out, stage_w),
+        4096 => radb4_stage_k_const::<S, F, V, 4096>(simd, q0, q1, q2, q3, dst, m_out, stage_w),
         _ => radb4_stage_k_dyn::<S, F, V>(simd, q0, q1, q2, q3, dst, m_out, l1_in, stage_w),
     }
 }
