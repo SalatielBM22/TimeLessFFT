@@ -674,36 +674,55 @@ impl<S: Simd> SimdVec<S, f32> for f32x8<S> {
 
     #[inline(always)]
     fn load_aos_slice<const IS_FORWARD: bool>(simd: S, s: &[Complex<f32>]) -> (Self, Self) {
-        let (lo_s, hi_s) = s.split_at(4);
-        let (r0, i0) = f32x4::load_aos_slice::<IS_FORWARD>(simd, lo_s);
-        let (r1, i1) = f32x4::load_aos_slice::<IS_FORWARD>(simd, hi_s);
-        (r0.combine(r1), i0.combine(i1))
+        let s = &s[..8];
+        let lo = f32x8::from_slice(
+            simd,
+            &[
+                s[0].re, s[0].im, s[1].re, s[1].im, s[2].re, s[2].im, s[3].re, s[3].im,
+            ],
+        );
+        let hi = f32x8::from_slice(
+            simd,
+            &[
+                s[4].re, s[4].im, s[5].re, s[5].im, s[6].re, s[6].im, s[7].re, s[7].im,
+            ],
+        );
+        let (re, im) = lo.deinterleave(hi);
+        if IS_FORWARD { (re, im) } else { (im, re) }
     }
 
     #[inline(always)]
     fn store_aos_slice<const IS_FORWARD: bool>(self, i: Self, s: &mut [Complex<f32>]) {
-        let (lo_s, hi_s) = s.split_at_mut(4);
-        let (r0, r1) = self.split();
-        let (i0, i1) = i.split();
-        r0.store_aos_slice::<IS_FORWARD>(i0, lo_s);
-        r1.store_aos_slice::<IS_FORWARD>(i1, hi_s);
+        let (a, b) = if IS_FORWARD { (self, i) } else { (i, self) };
+        let (lo, hi) = a.interleave(b);
+        let lo = lo.to_array();
+        let hi = hi.to_array();
+        s[0] = Complex::new(lo[0], lo[1]);
+        s[1] = Complex::new(lo[2], lo[3]);
+        s[2] = Complex::new(lo[4], lo[5]);
+        s[3] = Complex::new(lo[6], lo[7]);
+        s[4] = Complex::new(hi[0], hi[1]);
+        s[5] = Complex::new(hi[2], hi[3]);
+        s[6] = Complex::new(hi[4], hi[5]);
+        s[7] = Complex::new(hi[6], hi[7]);
     }
 
     #[inline(always)]
     fn load_interleaved_slice<const IS_FORWARD: bool>(simd: S, s: &[f32]) -> (Self, Self) {
         let (lo_s, hi_s) = s.split_at(8);
-        let (r0, i0) = f32x4::load_interleaved_slice::<IS_FORWARD>(simd, lo_s);
-        let (r1, i1) = f32x4::load_interleaved_slice::<IS_FORWARD>(simd, hi_s);
-        (r0.combine(r1), i0.combine(i1))
+        let lo = f32x8::from_slice(simd, lo_s);
+        let hi = f32x8::from_slice(simd, hi_s);
+        let (re, im) = lo.deinterleave(hi);
+        if IS_FORWARD { (re, im) } else { (im, re) }
     }
 
     #[inline(always)]
     fn store_interleaved_slice<const IS_FORWARD: bool>(self, i: Self, s: &mut [f32]) {
+        let (a, b) = if IS_FORWARD { (self, i) } else { (i, self) };
+        let (lo, hi) = a.interleave(b);
         let (lo_s, hi_s) = s.split_at_mut(8);
-        let (r0, r1) = self.split();
-        let (i0, i1) = i.split();
-        r0.store_interleaved_slice::<IS_FORWARD>(i0, lo_s);
-        r1.store_interleaved_slice::<IS_FORWARD>(i1, hi_s);
+        lo.store_slice(lo_s);
+        hi.store_slice(hi_s);
     }
 
     #[inline(always)]
