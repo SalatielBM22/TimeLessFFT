@@ -12,7 +12,7 @@ use fearless_simd::Simd;
 
 use crate::kernels::codelets::radix8_butterfly_fwd_symbolic;
 use crate::kernels::radix256::{
-    radix4_last_256, radix4_stage_256, radix8_first_256, radix8_last_256, radix8_stage_256,
+    radix4_first_256, radix4_last_256, radix4_stage_256, radix8_first_256, radix8_stage_256,
 };
 use crate::plan::CfftState;
 use crate::simd::{FloatSimd, SimdVec};
@@ -303,7 +303,103 @@ fn execute_cfft_order_6_256_generic<const IS_FORWARD: bool, S: Simd, F: Float, V
     )
 }
 
-/// Closed `N = 64` (`8x8`) CFFT codelet for 256-bit `f32x8` (`V::LANES == 8`).
+#[inline(never)]
+fn execute_cfft_order_6_256_lane4_soa<
+    const IS_FORWARD: bool,
+    S: Simd,
+    F: Float,
+    V: SimdVec<S, F>,
+>(
+    simd: S,
+    w: &[F; 112],
+    re_in: &[F; 64],
+    im_in: &[F; 64],
+    re_out: &mut [F; 64],
+    im_out: &mut [F; 64],
+) {
+    simd.vectorize(
+        #[inline(always)]
+        || {
+            let mut tmp_r = [F::ZERO; 64];
+            let mut tmp_i = [F::ZERO; 64];
+
+            let x0 = load_soa_r8::<IS_FORWARD, 0, S, F, V>(simd, re_in, im_in);
+            order6_lane4_pass1_store::<0, S, F, V>(simd, x0, &mut tmp_r, &mut tmp_i);
+            let x1 = load_soa_r8::<IS_FORWARD, 4, S, F, V>(simd, re_in, im_in);
+            order6_lane4_pass1_store::<4, S, F, V>(simd, x1, &mut tmp_r, &mut tmp_i);
+
+            let z0 = order6_lane4_pass2_compute::<0, 0, S, F, V>(simd, &tmp_r, &tmp_i, w);
+            store_soa_r8::<IS_FORWARD, 0, S, F, V>(re_out, im_out, z0);
+            let z1 = order6_lane4_pass2_compute::<4, 56, S, F, V>(simd, &tmp_r, &tmp_i, w);
+            store_soa_r8::<IS_FORWARD, 4, S, F, V>(re_out, im_out, z1);
+        },
+    )
+}
+
+#[inline(never)]
+fn execute_cfft_order_6_256_lane4_aos<
+    const IS_FORWARD: bool,
+    S: Simd,
+    F: Float,
+    V: SimdVec<S, F>,
+>(
+    simd: S,
+    w: &[F; 112],
+    input: &[crate::Complex<F>; 64],
+    output: &mut [crate::Complex<F>; 64],
+) {
+    simd.vectorize(
+        #[inline(always)]
+        || {
+            let mut tmp_r = [F::ZERO; 64];
+            let mut tmp_i = [F::ZERO; 64];
+
+            let x0 = load_aos_r8::<IS_FORWARD, 0, S, F, V>(simd, input);
+            order6_lane4_pass1_store::<0, S, F, V>(simd, x0, &mut tmp_r, &mut tmp_i);
+            let x1 = load_aos_r8::<IS_FORWARD, 4, S, F, V>(simd, input);
+            order6_lane4_pass1_store::<4, S, F, V>(simd, x1, &mut tmp_r, &mut tmp_i);
+
+            let z0 = order6_lane4_pass2_compute::<0, 0, S, F, V>(simd, &tmp_r, &tmp_i, w);
+            store_aos_r8::<IS_FORWARD, 0, S, F, V>(output, z0);
+            let z1 = order6_lane4_pass2_compute::<4, 56, S, F, V>(simd, &tmp_r, &tmp_i, w);
+            store_aos_r8::<IS_FORWARD, 4, S, F, V>(output, z1);
+        },
+    )
+}
+
+#[inline(never)]
+fn execute_cfft_order_6_256_lane4_generic<
+    const IS_FORWARD: bool,
+    S: Simd,
+    F: Float,
+    V: SimdVec<S, F>,
+>(
+    simd: S,
+    w: &[F; 112],
+    input: &ComplexIn<'_, F>,
+    output: &mut ComplexOut<'_, F>,
+) {
+    simd.vectorize(
+        #[inline(always)]
+        || {
+            let mut tmp_r = [F::ZERO; 64];
+            let mut tmp_i = [F::ZERO; 64];
+
+            let x0 = load_any_r8::<IS_FORWARD, 0, S, F, V>(simd, input);
+            order6_lane4_pass1_store::<0, S, F, V>(simd, x0, &mut tmp_r, &mut tmp_i);
+            let x1 = load_any_r8::<IS_FORWARD, 4, S, F, V>(simd, input);
+            order6_lane4_pass1_store::<4, S, F, V>(simd, x1, &mut tmp_r, &mut tmp_i);
+
+            let z0 = order6_lane4_pass2_compute::<0, 0, S, F, V>(simd, &tmp_r, &tmp_i, w);
+            store_any_r8::<IS_FORWARD, 0, S, F, V>(output, z0);
+            let z1 = order6_lane4_pass2_compute::<4, 56, S, F, V>(simd, &tmp_r, &tmp_i, w);
+            store_any_r8::<IS_FORWARD, 4, S, F, V>(output, z1);
+        },
+    )
+}
+
+/// Closed `N = 64` (`8x8`) CFFT codelet for 256-bit `f32x8` (`V::LANES == 8`)
+/// and 256-bit `f64x4` (`V::LANES == 4`).
 ///
 /// Dispatches directly to branchless `SoA->SoA` and `AoS->AoS` kernels with
 /// zero `state.workspace` traffic and zero inner layout switches.
@@ -320,38 +416,58 @@ pub(crate) fn execute_cfft_order_6_256<
     output: &mut ComplexOut<'_, F>,
 ) {
     let w: &[F; 112] = (&w[..112]).try_into().unwrap();
-    match (input, output) {
-        (ComplexIn::SoA(ri, ii), ComplexOut::SoA(ro, io)) => {
-            let ri: &[F; 64] = (&ri[..64]).try_into().unwrap();
-            let ii: &[F; 64] = (&ii[..64]).try_into().unwrap();
-            let ro: &mut [F; 64] = (&mut ro[..64]).try_into().unwrap();
-            let io: &mut [F; 64] = (&mut io[..64]).try_into().unwrap();
-            execute_cfft_order_6_256_soa::<IS_FORWARD, S, F, V>(simd, w, ri, ii, ro, io);
+    if V::LANES == 8 {
+        match (input, output) {
+            (ComplexIn::SoA(ri, ii), ComplexOut::SoA(ro, io)) => {
+                let ri: &[F; 64] = (&ri[..64]).try_into().unwrap();
+                let ii: &[F; 64] = (&ii[..64]).try_into().unwrap();
+                let ro: &mut [F; 64] = (&mut ro[..64]).try_into().unwrap();
+                let io: &mut [F; 64] = (&mut io[..64]).try_into().unwrap();
+                execute_cfft_order_6_256_soa::<IS_FORWARD, S, F, V>(simd, w, ri, ii, ro, io);
+            }
+            (ComplexIn::AoS(inp), ComplexOut::AoS(out)) => {
+                let inp: &[crate::Complex<F>; 64] = (&inp[..64]).try_into().unwrap();
+                let out: &mut [crate::Complex<F>; 64] = (&mut out[..64]).try_into().unwrap();
+                execute_cfft_order_6_256_aos::<IS_FORWARD, S, F, V>(simd, w, inp, out);
+            }
+            (inp, out) => {
+                execute_cfft_order_6_256_generic::<IS_FORWARD, S, F, V>(simd, w, inp, out);
+            }
         }
-        (ComplexIn::AoS(inp), ComplexOut::AoS(out)) => {
-            let inp: &[crate::Complex<F>; 64] = (&inp[..64]).try_into().unwrap();
-            let out: &mut [crate::Complex<F>; 64] = (&mut out[..64]).try_into().unwrap();
-            execute_cfft_order_6_256_aos::<IS_FORWARD, S, F, V>(simd, w, inp, out);
-        }
-        (inp, out) => {
-            execute_cfft_order_6_256_generic::<IS_FORWARD, S, F, V>(simd, w, inp, out);
+    } else {
+        match (input, output) {
+            (ComplexIn::SoA(ri, ii), ComplexOut::SoA(ro, io)) => {
+                let ri: &[F; 64] = (&ri[..64]).try_into().unwrap();
+                let ii: &[F; 64] = (&ii[..64]).try_into().unwrap();
+                let ro: &mut [F; 64] = (&mut ro[..64]).try_into().unwrap();
+                let io: &mut [F; 64] = (&mut io[..64]).try_into().unwrap();
+                execute_cfft_order_6_256_lane4_soa::<IS_FORWARD, S, F, V>(simd, w, ri, ii, ro, io);
+            }
+            (ComplexIn::AoS(inp), ComplexOut::AoS(out)) => {
+                let inp: &[crate::Complex<F>; 64] = (&inp[..64]).try_into().unwrap();
+                let out: &mut [crate::Complex<F>; 64] = (&mut out[..64]).try_into().unwrap();
+                execute_cfft_order_6_256_lane4_aos::<IS_FORWARD, S, F, V>(simd, w, inp, out);
+            }
+            (inp, out) => {
+                execute_cfft_order_6_256_lane4_generic::<IS_FORWARD, S, F, V>(simd, w, inp, out);
+            }
         }
     }
 }
 
 #[inline(always)]
-pub(super) fn order6_128_pass1_store<const J: usize, S: Simd, F: FloatSimd<S>>(
+pub(super) fn order6_lane4_pass1_store<const J: usize, S: Simd, F: Float, V: SimdVec<S, F>>(
     simd: S,
-    x: [(F::Vec, F::Vec); 8],
+    x: [(V, V); 8],
     tmp_r: &mut [F; 64],
     tmp_i: &mut [F; 64],
 ) {
-    let y = radix8_butterfly_fwd_symbolic::<S, F, F::Vec>(simd, x);
+    let y = radix8_butterfly_fwd_symbolic::<S, F, V>(simd, x);
 
-    let (r0, r1, r2, r3) = F::Vec::transpose_4x4(simd, y[0].0, y[1].0, y[2].0, y[3].0);
-    let (r4, r5, r6, r7) = F::Vec::transpose_4x4(simd, y[4].0, y[5].0, y[6].0, y[7].0);
-    let (i0, i1, i2, i3) = F::Vec::transpose_4x4(simd, y[0].1, y[1].1, y[2].1, y[3].1);
-    let (i4, i5, i6, i7) = F::Vec::transpose_4x4(simd, y[4].1, y[5].1, y[6].1, y[7].1);
+    let (r0, r1, r2, r3) = V::transpose_4x4(simd, y[0].0, y[1].0, y[2].0, y[3].0);
+    let (r4, r5, r6, r7) = V::transpose_4x4(simd, y[4].0, y[5].0, y[6].0, y[7].0);
+    let (i0, i1, i2, i3) = V::transpose_4x4(simd, y[0].1, y[1].1, y[2].1, y[3].1);
+    let (i4, i5, i6, i7) = V::transpose_4x4(simd, y[4].1, y[5].1, y[6].1, y[7].1);
 
     let base = J * 8;
     r0.store_slice_at(&mut tmp_r[base..base + 4]);
@@ -374,6 +490,53 @@ pub(super) fn order6_128_pass1_store<const J: usize, S: Simd, F: FloatSimd<S>>(
 }
 
 #[inline(always)]
+pub(super) fn order6_lane4_pass2_compute<
+    const Q: usize,
+    const W_OFF: usize,
+    S: Simd,
+    F: Float,
+    V: SimdVec<S, F>,
+>(
+    simd: S,
+    tmp_r: &[F; 64],
+    tmp_i: &[F; 64],
+    w: &[F; 112],
+) -> [(V, V); 8] {
+    let yr = [
+        V::load_slice(simd, &tmp_r[Q..Q + 4]),
+        V::load_slice(simd, &tmp_r[8 + Q..12 + Q]),
+        V::load_slice(simd, &tmp_r[16 + Q..20 + Q]),
+        V::load_slice(simd, &tmp_r[24 + Q..28 + Q]),
+        V::load_slice(simd, &tmp_r[32 + Q..36 + Q]),
+        V::load_slice(simd, &tmp_r[40 + Q..44 + Q]),
+        V::load_slice(simd, &tmp_r[48 + Q..52 + Q]),
+        V::load_slice(simd, &tmp_r[56 + Q..60 + Q]),
+    ];
+    let yi = [
+        V::load_slice(simd, &tmp_i[Q..Q + 4]),
+        V::load_slice(simd, &tmp_i[8 + Q..12 + Q]),
+        V::load_slice(simd, &tmp_i[16 + Q..20 + Q]),
+        V::load_slice(simd, &tmp_i[24 + Q..28 + Q]),
+        V::load_slice(simd, &tmp_i[32 + Q..36 + Q]),
+        V::load_slice(simd, &tmp_i[40 + Q..44 + Q]),
+        V::load_slice(simd, &tmp_i[48 + Q..52 + Q]),
+        V::load_slice(simd, &tmp_i[56 + Q..60 + Q]),
+    ];
+    let t = twiddle_mul_r8::<S, F, V>(simd, yr, yi, &w[W_OFF..W_OFF + 56]);
+    radix8_butterfly_fwd_symbolic::<S, F, V>(simd, t)
+}
+
+#[inline(always)]
+pub(super) fn order6_128_pass1_store<const J: usize, S: Simd, F: FloatSimd<S>>(
+    simd: S,
+    x: [(F::Vec, F::Vec); 8],
+    tmp_r: &mut [F; 64],
+    tmp_i: &mut [F; 64],
+) {
+    order6_lane4_pass1_store::<J, S, F, F::Vec>(simd, x, tmp_r, tmp_i);
+}
+
+#[inline(always)]
 pub(super) fn order6_128_pass2_compute<
     const Q: usize,
     const W_OFF: usize,
@@ -385,28 +548,7 @@ pub(super) fn order6_128_pass2_compute<
     tmp_i: &[F; 64],
     w: &[F; 112],
 ) -> [(F::Vec, F::Vec); 8] {
-    let yr = [
-        F::Vec::load_slice(simd, &tmp_r[Q..Q + 4]),
-        F::Vec::load_slice(simd, &tmp_r[8 + Q..12 + Q]),
-        F::Vec::load_slice(simd, &tmp_r[16 + Q..20 + Q]),
-        F::Vec::load_slice(simd, &tmp_r[24 + Q..28 + Q]),
-        F::Vec::load_slice(simd, &tmp_r[32 + Q..36 + Q]),
-        F::Vec::load_slice(simd, &tmp_r[40 + Q..44 + Q]),
-        F::Vec::load_slice(simd, &tmp_r[48 + Q..52 + Q]),
-        F::Vec::load_slice(simd, &tmp_r[56 + Q..60 + Q]),
-    ];
-    let yi = [
-        F::Vec::load_slice(simd, &tmp_i[Q..Q + 4]),
-        F::Vec::load_slice(simd, &tmp_i[8 + Q..12 + Q]),
-        F::Vec::load_slice(simd, &tmp_i[16 + Q..20 + Q]),
-        F::Vec::load_slice(simd, &tmp_i[24 + Q..28 + Q]),
-        F::Vec::load_slice(simd, &tmp_i[32 + Q..36 + Q]),
-        F::Vec::load_slice(simd, &tmp_i[40 + Q..44 + Q]),
-        F::Vec::load_slice(simd, &tmp_i[48 + Q..52 + Q]),
-        F::Vec::load_slice(simd, &tmp_i[56 + Q..60 + Q]),
-    ];
-    let t = twiddle_mul_r8::<S, F, F::Vec>(simd, yr, yi, &w[W_OFF..W_OFF + 56]);
-    radix8_butterfly_fwd_symbolic::<S, F, F::Vec>(simd, t)
+    order6_lane4_pass2_compute::<Q, W_OFF, S, F, F::Vec>(simd, tmp_r, tmp_i, w)
 }
 
 #[inline(never)]
@@ -545,16 +687,34 @@ pub(crate) fn execute_cfft_l1_256<
             let w = &state.micro_w;
             let w1_stride = state.micro_w_strides[1];
 
-            radix8_first_256::<IS_FORWARD, S, F, V>(simd, input, buf1, n);
             if ORDER == 7 {
+                radix8_first_256::<IS_FORWARD, S, F, V>(simd, input, buf1, n);
                 radix4_stage_256::<S, F, V>(simd, buf1, buf0, 128, 8, w);
                 radix4_last_256::<IS_FORWARD, S, F, V>(simd, buf0, output, 128, &w[w1_stride..]);
             } else if ORDER == 8 {
-                radix8_stage_256::<S, F, V>(simd, buf1, buf0, 256, 8, w);
-                radix4_last_256::<IS_FORWARD, S, F, V>(simd, buf0, output, 256, &w[w1_stride..]);
+                if V::LANES == 4 {
+                    let w2_off = w1_stride + state.micro_w_strides[2];
+                    radix4_first_256::<IS_FORWARD, S, F, V>(simd, input, buf1, 256);
+                    radix4_stage_256::<S, F, V>(simd, buf1, buf0, 256, 4, w);
+                    radix4_stage_256::<S, F, V>(simd, buf0, buf1, 256, 16, &w[w1_stride..]);
+                    radix4_last_256::<IS_FORWARD, S, F, V>(simd, buf1, output, 256, &w[w2_off..]);
+                } else {
+                    radix8_first_256::<IS_FORWARD, S, F, V>(simd, input, buf1, 256);
+                    radix8_stage_256::<S, F, V>(simd, buf1, buf0, 256, 8, w);
+                    radix4_last_256::<IS_FORWARD, S, F, V>(
+                        simd,
+                        buf0,
+                        output,
+                        256,
+                        &w[w1_stride..],
+                    );
+                }
             } else {
-                radix8_stage_256::<S, F, V>(simd, buf1, buf0, 512, 8, w);
-                radix8_last_256::<IS_FORWARD, S, F, V>(simd, buf0, output, 512, &w[w1_stride..]);
+                let w2_off = w1_stride + state.micro_w_strides[2];
+                radix8_first_256::<IS_FORWARD, S, F, V>(simd, input, buf1, 512);
+                radix4_stage_256::<S, F, V>(simd, buf1, buf0, 512, 8, w);
+                radix4_stage_256::<S, F, V>(simd, buf0, buf1, 512, 32, &w[w1_stride..]);
+                radix4_last_256::<IS_FORWARD, S, F, V>(simd, buf1, output, 512, &w[w2_off..]);
             }
         },
     )

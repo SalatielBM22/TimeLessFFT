@@ -210,6 +210,34 @@ fn init_stockham_cfft_state<F: Float>(
                 }
                 stages.push(StageType::Radix4LastPass);
             }
+        } else if use_256 {
+            // 256-bit x86-64 (16 YMM): prefer zero-spill Radix4 intermediate/last stages
+            // over 16-YMM-exhausting Radix8 stages.
+            if !F::IS_F32 && order >= 8 && order.is_multiple_of(2) {
+                stages.push(StageType::Radix4FirstPass);
+                let mut rem = order - 2;
+                while rem > 2 {
+                    stages.push(StageType::Radix4);
+                    rem -= 2;
+                }
+                stages.push(StageType::Radix4LastPass);
+            } else {
+                stages.push(StageType::Radix8FirstPass);
+                let mut rem = order - 3;
+                if rem == 3 {
+                    stages.push(StageType::Radix8LastPass);
+                } else {
+                    if !rem.is_multiple_of(2) {
+                        stages.push(StageType::Radix8);
+                        rem -= 3;
+                    }
+                    while rem > 2 {
+                        stages.push(StageType::Radix4);
+                        rem -= 2;
+                    }
+                    stages.push(StageType::Radix4LastPass);
+                }
+            }
         } else {
             stages.push(StageType::Radix8FirstPass);
             let mut rem = order - 3;
@@ -224,14 +252,6 @@ fn init_stockham_cfft_state<F: Float>(
                         rem = 0;
                     }
                     4 => {
-                        stages.push(StageType::Radix4);
-                        stages.push(StageType::Radix4LastPass);
-                        rem = 0;
-                    }
-                    // On 256-bit x86-64 at order >= 12 (N >= 4096), avoid ending in Radix8LastPass
-                    // whose 8 input + 8 output streams at >= 4 KiB stride thrash 8-way 32 KiB L1D (Zen 4).
-                    6 if use_256 && order >= 12 => {
-                        stages.push(StageType::Radix4);
                         stages.push(StageType::Radix4);
                         stages.push(StageType::Radix4LastPass);
                         rem = 0;

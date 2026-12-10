@@ -8,7 +8,8 @@
 use fearless_simd::Simd;
 
 use crate::kernels::l1_codelets::{
-    load_soa_r8, order6_128_pass1_store, order6_128_pass2_compute, order6_256_core, store_soa_r8,
+    load_soa_r8, order6_128_pass1_store, order6_128_pass2_compute, order6_256_core,
+    order6_lane4_pass1_store, order6_lane4_pass2_compute, store_soa_r8,
 };
 use crate::simd::{FloatSimd, SimdVec};
 use crate::types::{Complex, ComplexIn, ComplexOut, Float};
@@ -492,7 +493,133 @@ fn rfft_order_7_inv_256_aos<S: Simd, F: Float, V: SimdVec<S, F>>(
     )
 }
 
-/// Dispatch fused `RFFT N = 128` forward (`f32`). Returns `true` if handled.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn rfft_order_7_fwd_256_lane4_soa<S: Simd, F: Float, V: SimdVec<S, F>>(
+    simd: S,
+    cfft_w: &[F; 112],
+    rfft_w: &[F; 64],
+    input: &[F; 128],
+    buf_re: &mut [F; 64],
+    buf_im: &mut [F; 64],
+    out_re: &mut [F; 65],
+    out_im: &mut [F; 65],
+) {
+    simd.vectorize(
+        #[inline(always)]
+        || {
+            let mut tmp_r = [F::ZERO; 64];
+            let mut tmp_i = [F::ZERO; 64];
+
+            let x0 = load_interleaved_r8::<true, 0, S, F, V>(simd, input);
+            order6_lane4_pass1_store::<0, S, F, V>(simd, x0, &mut tmp_r, &mut tmp_i);
+            let x1 = load_interleaved_r8::<true, 4, S, F, V>(simd, input);
+            order6_lane4_pass1_store::<4, S, F, V>(simd, x1, &mut tmp_r, &mut tmp_i);
+
+            let z0 = order6_lane4_pass2_compute::<0, 0, S, F, V>(simd, &tmp_r, &tmp_i, cfft_w);
+            store_soa_r8::<true, 0, S, F, V>(buf_re, buf_im, z0);
+            let z1 = order6_lane4_pass2_compute::<4, 56, S, F, V>(simd, &tmp_r, &tmp_i, cfft_w);
+            store_soa_r8::<true, 4, S, F, V>(buf_re, buf_im, z1);
+
+            post_soa_to_soa_64::<S, F, V>(simd, buf_re, buf_im, out_re, out_im, rfft_w);
+        },
+    )
+}
+
+#[inline(never)]
+fn rfft_order_7_fwd_256_lane4_aos<S: Simd, F: Float, V: SimdVec<S, F>>(
+    simd: S,
+    cfft_w: &[F; 112],
+    rfft_w: &[F; 64],
+    input: &[F; 128],
+    buf_re: &mut [F; 64],
+    buf_im: &mut [F; 64],
+    out: &mut [Complex<F>; 65],
+) {
+    simd.vectorize(
+        #[inline(always)]
+        || {
+            let mut tmp_r = [F::ZERO; 64];
+            let mut tmp_i = [F::ZERO; 64];
+
+            let x0 = load_interleaved_r8::<true, 0, S, F, V>(simd, input);
+            order6_lane4_pass1_store::<0, S, F, V>(simd, x0, &mut tmp_r, &mut tmp_i);
+            let x1 = load_interleaved_r8::<true, 4, S, F, V>(simd, input);
+            order6_lane4_pass1_store::<4, S, F, V>(simd, x1, &mut tmp_r, &mut tmp_i);
+
+            let z0 = order6_lane4_pass2_compute::<0, 0, S, F, V>(simd, &tmp_r, &tmp_i, cfft_w);
+            store_soa_r8::<true, 0, S, F, V>(buf_re, buf_im, z0);
+            let z1 = order6_lane4_pass2_compute::<4, 56, S, F, V>(simd, &tmp_r, &tmp_i, cfft_w);
+            store_soa_r8::<true, 4, S, F, V>(buf_re, buf_im, z1);
+
+            post_soa_to_aos_64::<S, F, V>(simd, buf_re, buf_im, out, rfft_w);
+        },
+    )
+}
+
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+fn rfft_order_7_inv_256_lane4_soa<S: Simd, F: Float, V: SimdVec<S, F>>(
+    simd: S,
+    cfft_w: &[F; 112],
+    rfft_w: &[F; 64],
+    in_re: &[F; 65],
+    in_im: &[F; 65],
+    buf_re: &mut [F; 64],
+    buf_im: &mut [F; 64],
+    output: &mut [F; 128],
+) {
+    simd.vectorize(
+        #[inline(always)]
+        || {
+            let mut tmp_r = [F::ZERO; 64];
+            let mut tmp_i = [F::ZERO; 64];
+
+            pre_soa_to_soa_64::<S, F, V>(simd, in_re, in_im, buf_re, buf_im, rfft_w);
+            let x0 = load_soa_r8::<false, 0, S, F, V>(simd, buf_re, buf_im);
+            order6_lane4_pass1_store::<0, S, F, V>(simd, x0, &mut tmp_r, &mut tmp_i);
+            let x1 = load_soa_r8::<false, 4, S, F, V>(simd, buf_re, buf_im);
+            order6_lane4_pass1_store::<4, S, F, V>(simd, x1, &mut tmp_r, &mut tmp_i);
+
+            let z0 = order6_lane4_pass2_compute::<0, 0, S, F, V>(simd, &tmp_r, &tmp_i, cfft_w);
+            store_interleaved_r8::<false, 0, S, F, V>(output, z0);
+            let z1 = order6_lane4_pass2_compute::<4, 56, S, F, V>(simd, &tmp_r, &tmp_i, cfft_w);
+            store_interleaved_r8::<false, 4, S, F, V>(output, z1);
+        },
+    )
+}
+
+#[inline(never)]
+fn rfft_order_7_inv_256_lane4_aos<S: Simd, F: Float, V: SimdVec<S, F>>(
+    simd: S,
+    cfft_w: &[F; 112],
+    rfft_w: &[F; 64],
+    input: &[Complex<F>; 65],
+    buf_re: &mut [F; 64],
+    buf_im: &mut [F; 64],
+    output: &mut [F; 128],
+) {
+    simd.vectorize(
+        #[inline(always)]
+        || {
+            let mut tmp_r = [F::ZERO; 64];
+            let mut tmp_i = [F::ZERO; 64];
+
+            pre_aos_to_soa_64::<S, F, V>(simd, input, buf_re, buf_im, rfft_w);
+            let x0 = load_soa_r8::<false, 0, S, F, V>(simd, buf_re, buf_im);
+            order6_lane4_pass1_store::<0, S, F, V>(simd, x0, &mut tmp_r, &mut tmp_i);
+            let x1 = load_soa_r8::<false, 4, S, F, V>(simd, buf_re, buf_im);
+            order6_lane4_pass1_store::<4, S, F, V>(simd, x1, &mut tmp_r, &mut tmp_i);
+
+            let z0 = order6_lane4_pass2_compute::<0, 0, S, F, V>(simd, &tmp_r, &tmp_i, cfft_w);
+            store_interleaved_r8::<false, 0, S, F, V>(output, z0);
+            let z1 = order6_lane4_pass2_compute::<4, 56, S, F, V>(simd, &tmp_r, &tmp_i, cfft_w);
+            store_interleaved_r8::<false, 4, S, F, V>(output, z1);
+        },
+    )
+}
+
+/// Dispatch fused `RFFT N = 128` forward (`f32` 128/256-bit and `f64` 256-bit). Returns `true` if handled.
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn try_rfft_order_7_fwd<S: Simd, F: FloatSimd<S>>(
@@ -505,7 +632,10 @@ pub(crate) fn try_rfft_order_7_fwd<S: Simd, F: FloatSimd<S>>(
     buf_im: &mut [F],
     output: &mut ComplexOut<'_, F>,
 ) -> bool {
-    if core::mem::size_of::<F>() != 4 {
+    let can_256_8 = use_256 && <F::Vec256 as SimdVec<S, F>>::LANES == 8;
+    let can_256_4 = use_256 && <F::Vec256 as SimdVec<S, F>>::LANES == 4;
+    let can_128_4 = !use_256 && <F::Vec as SimdVec<S, F>>::LANES == 4;
+    if !(can_256_8 || can_256_4 || can_128_4) {
         return false;
     }
     let cfft_w: &[F; 112] = (&cfft_w[..112]).try_into().unwrap();
@@ -517,25 +647,29 @@ pub(crate) fn try_rfft_order_7_fwd<S: Simd, F: FloatSimd<S>>(
         ComplexOut::SoA(ro, io) => {
             let ro: &mut [F; 65] = (&mut ro[..65]).try_into().unwrap();
             let io: &mut [F; 65] = (&mut io[..65]).try_into().unwrap();
-            if use_256 && <F::Vec256 as SimdVec<S, F>>::LANES == 8 {
+            if can_256_8 {
                 rfft_order_7_fwd_256_soa::<S, F, F::Vec256>(
                     simd, cfft_w, rfft_w, inp, br, bi, ro, io,
                 );
-            } else if <F::Vec as SimdVec<S, F>>::LANES == 4 {
-                rfft_order_7_fwd_128_soa::<S, F>(simd, cfft_w, rfft_w, inp, br, bi, ro, io);
+            } else if can_256_4 {
+                rfft_order_7_fwd_256_lane4_soa::<S, F, F::Vec256>(
+                    simd, cfft_w, rfft_w, inp, br, bi, ro, io,
+                );
             } else {
-                return false;
+                rfft_order_7_fwd_128_soa::<S, F>(simd, cfft_w, rfft_w, inp, br, bi, ro, io);
             }
             true
         }
         ComplexOut::AoS(out) => {
             let out: &mut [Complex<F>; 65] = (&mut out[..65]).try_into().unwrap();
-            if use_256 && <F::Vec256 as SimdVec<S, F>>::LANES == 8 {
+            if can_256_8 {
                 rfft_order_7_fwd_256_aos::<S, F, F::Vec256>(simd, cfft_w, rfft_w, inp, br, bi, out);
-            } else if <F::Vec as SimdVec<S, F>>::LANES == 4 {
-                rfft_order_7_fwd_128_aos::<S, F>(simd, cfft_w, rfft_w, inp, br, bi, out);
+            } else if can_256_4 {
+                rfft_order_7_fwd_256_lane4_aos::<S, F, F::Vec256>(
+                    simd, cfft_w, rfft_w, inp, br, bi, out,
+                );
             } else {
-                return false;
+                rfft_order_7_fwd_128_aos::<S, F>(simd, cfft_w, rfft_w, inp, br, bi, out);
             }
             true
         }
@@ -543,7 +677,7 @@ pub(crate) fn try_rfft_order_7_fwd<S: Simd, F: FloatSimd<S>>(
     }
 }
 
-/// Dispatch fused `RFFT N = 128` backward (`f32`). Returns `true` if handled.
+/// Dispatch fused `RFFT N = 128` backward (`f32` 128/256-bit and `f64` 256-bit). Returns `true` if handled.
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn try_rfft_order_7_inv<S: Simd, F: FloatSimd<S>>(
@@ -556,7 +690,10 @@ pub(crate) fn try_rfft_order_7_inv<S: Simd, F: FloatSimd<S>>(
     buf_im: &mut [F],
     output: &mut [F],
 ) -> bool {
-    if core::mem::size_of::<F>() != 4 {
+    let can_256_8 = use_256 && <F::Vec256 as SimdVec<S, F>>::LANES == 8;
+    let can_256_4 = use_256 && <F::Vec256 as SimdVec<S, F>>::LANES == 4;
+    let can_128_4 = !use_256 && <F::Vec as SimdVec<S, F>>::LANES == 4;
+    if !(can_256_8 || can_256_4 || can_128_4) {
         return false;
     }
     let cfft_w: &[F; 112] = (&cfft_w[..112]).try_into().unwrap();
@@ -568,25 +705,29 @@ pub(crate) fn try_rfft_order_7_inv<S: Simd, F: FloatSimd<S>>(
         ComplexIn::SoA(ri, ii) => {
             let ri: &[F; 65] = (&ri[..65]).try_into().unwrap();
             let ii: &[F; 65] = (&ii[..65]).try_into().unwrap();
-            if use_256 && <F::Vec256 as SimdVec<S, F>>::LANES == 8 {
+            if can_256_8 {
                 rfft_order_7_inv_256_soa::<S, F, F::Vec256>(
                     simd, cfft_w, rfft_w, ri, ii, br, bi, out,
                 );
-            } else if <F::Vec as SimdVec<S, F>>::LANES == 4 {
-                rfft_order_7_inv_128_soa::<S, F>(simd, cfft_w, rfft_w, ri, ii, br, bi, out);
+            } else if can_256_4 {
+                rfft_order_7_inv_256_lane4_soa::<S, F, F::Vec256>(
+                    simd, cfft_w, rfft_w, ri, ii, br, bi, out,
+                );
             } else {
-                return false;
+                rfft_order_7_inv_128_soa::<S, F>(simd, cfft_w, rfft_w, ri, ii, br, bi, out);
             }
             true
         }
         ComplexIn::AoS(inp) => {
             let inp: &[Complex<F>; 65] = (&inp[..65]).try_into().unwrap();
-            if use_256 && <F::Vec256 as SimdVec<S, F>>::LANES == 8 {
+            if can_256_8 {
                 rfft_order_7_inv_256_aos::<S, F, F::Vec256>(simd, cfft_w, rfft_w, inp, br, bi, out);
-            } else if <F::Vec as SimdVec<S, F>>::LANES == 4 {
-                rfft_order_7_inv_128_aos::<S, F>(simd, cfft_w, rfft_w, inp, br, bi, out);
+            } else if can_256_4 {
+                rfft_order_7_inv_256_lane4_aos::<S, F, F::Vec256>(
+                    simd, cfft_w, rfft_w, inp, br, bi, out,
+                );
             } else {
-                return false;
+                rfft_order_7_inv_128_aos::<S, F>(simd, cfft_w, rfft_w, inp, br, bi, out);
             }
             true
         }

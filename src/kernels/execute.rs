@@ -797,7 +797,7 @@ pub(crate) fn execute_cfft<const IS_FORWARD: bool, S: SimdPreferredWidth, F: Flo
     if state.num_macro_stages == 0 {
         if S::USE_256 && state.micro_order >= 6 {
             match state.micro_order {
-                6 if F::Vec256::LANES == 8 => {
+                6 => {
                     execute_cfft_order_6_256::<IS_FORWARD, S, F, F::Vec256>(
                         simd,
                         &state.micro_w,
