@@ -82,33 +82,37 @@
 //! }
 //! ```
 //!
-//! ## Fast Circular Convolution (`forward_unordered` + `zconvolve_accumulate`)
+//! ## Fast Circular Convolution (`UnorderedSpectrum` + Fallible API)
 //!
 //! ```rust
-//! use timeless_fft::Rfft;
+//! use timeless_fft::{FftError, Rfft};
 //!
-//! let mut rfft = Rfft::<f32>::new(8); // N = 256
-//! let n = rfft.size();
-//! let a: Vec<f32> = (0..n).map(|i| if i < 16 { 1.0 } else { 0.0 }).collect();
-//! let mut b = vec![0.0f32; n];
-//! b[0] = 0.5;
-//! b[4] = 0.5;
+//! fn run() -> Result<(), FftError> {
+//!     let mut rfft = Rfft::<f32>::try_new(8)?; // N = 256
+//!     let n = rfft.size();
+//!     let a: Vec<f32> = (0..n).map(|i| if i < 16 { 1.0 } else { 0.0 }).collect();
+//!     let mut b = vec![0.0f32; n];
+//!     b[0] = 0.5;
+//!     b[4] = 0.5;
 //!
-//! let mut dft_a = vec![0.0f32; n];
-//! let mut dft_b = vec![0.0f32; n];
-//! let mut dft_ab = vec![0.0f32; n];
-//! let mut out = vec![0.0f32; n];
+//!     let mut dft_a = rfft.alloc_unordered_spectrum();
+//!     let mut dft_b = rfft.alloc_unordered_spectrum();
+//!     let mut dft_ab = rfft.alloc_unordered_spectrum();
+//!     let mut out = vec![0.0f32; n];
 //!
-//! rfft.forward_unordered(&a, &mut dft_a);
-//! rfft.forward_unordered(&b, &mut dft_b);
-//! rfft.zconvolve_accumulate(&dft_a, &dft_b, &mut dft_ab, 2.0 / n as f32);
-//! rfft.backward_unordered(&dft_ab, &mut out);
+//!     rfft.try_forward_unordered_into(&a, &mut dft_a)?;
+//!     rfft.try_forward_unordered_into(&b, &mut dft_b)?;
+//!     rfft.try_zconvolve_accumulate_typed(&dft_a, &dft_b, &mut dft_ab, 2.0 / n as f32)?;
+//!     rfft.try_backward_unordered_from(&dft_ab, &mut out)?;
 //!
-//! // Circular convolution of a 16-sample box with 0.5*delta[0] + 0.5*delta[4]:
-//! assert!((out[0] - 0.5).abs() < 1e-5);
-//! assert!((out[4] - 1.0).abs() < 1e-5);
-//! assert!((out[16] - 0.5).abs() < 1e-5);
-//! assert!(out[20].abs() < 1e-5);
+//!     // Circular convolution of a 16-sample box with 0.5*delta[0] + 0.5*delta[4]:
+//!     assert!((out[0] - 0.5).abs() < 1e-5);
+//!     assert!((out[4] - 1.0).abs() < 1e-5);
+//!     assert!((out[16] - 0.5).abs() < 1e-5);
+//!     assert!(out[20].abs() < 1e-5);
+//!     Ok(())
+//! }
+//! run().unwrap();
 //! ```
 
 #![no_std]
@@ -139,9 +143,11 @@ use crate::kernels::rfft_native::{
 };
 mod plan;
 mod simd;
+mod spectrum;
 mod types;
 
 pub use error::{FftError, MAX_FFT_ORDER};
+pub use spectrum::UnorderedSpectrum;
 pub use types::{Complex, Float};
 
 use error::{check_len, check_order, panic_fft_error};
@@ -966,6 +972,77 @@ where
     pub fn zconvolve_accumulate(&self, dft_a: &[F], dft_b: &[F], dft_ab: &mut [F], scaling: F) {
         self.try_zconvolve_accumulate(dft_a, dft_b, dft_ab, scaling)
             .unwrap_or_else(|e| panic_fft_error(e));
+    }
+
+    #[inline]
+    fn unordered_layout_id(&self) -> u8 {
+        match self.native_plan {
+            None => 0,
+            Some(ref plan) => {
+                let lanes_bits = (plan.last_lanes as u8) & 0x1F;
+                let wide_bit = u8::from(level_uses_256(self.level)) << 5;
+                let fallback_bit = u8::from(self.level.is_fallback()) << 6;
+                0x80 | fallback_bit | wide_bit | lanes_bits
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn check_spectrum(&self, spec: &UnorderedSpectrum<F>) -> Result<(), FftError> {
+        let expected_order = self.order();
+        let expected_layout = self.unordered_layout_id();
+        if spec.order != expected_order || spec.layout_id != expected_layout {
+            return Err(FftError::IncompatibleSpectrum {
+                expected_order,
+                actual_order: spec.order,
+                expected_layout,
+                actual_layout: spec.layout_id,
+            });
+        }
+        Ok(())
+    }
+
+    /// Pre-allocate a plan-tagged [`UnorderedSpectrum<F>`] zeroed to length `self.size()`.
+    ///
+    /// Call outside real-time audio callbacks and reuse across blocks via
+    /// [`UnorderedSpectrum::clear`].
+    pub fn alloc_unordered_spectrum(&self) -> UnorderedSpectrum<F> {
+        UnorderedSpectrum::new(self.order(), self.unordered_layout_id())
+    }
+
+    /// Plan-checked forward unordered RFFT into a typed [`UnorderedSpectrum<F>`].
+    pub fn try_forward_unordered_into(
+        &mut self,
+        input: &[F],
+        spectrum: &mut UnorderedSpectrum<F>,
+    ) -> Result<(), FftError> {
+        self.check_spectrum(spectrum)?;
+        self.try_forward_unordered(input, &mut spectrum.data)
+    }
+
+    /// Plan-checked backward unordered RFFT from a typed [`UnorderedSpectrum<F>`].
+    pub fn try_backward_unordered_from(
+        &mut self,
+        spectrum: &UnorderedSpectrum<F>,
+        output: &mut [F],
+    ) -> Result<(), FftError> {
+        self.check_spectrum(spectrum)?;
+        self.try_backward_unordered(&spectrum.data, output)
+    }
+
+    /// Plan-checked unordered frequency-domain complex multiply-accumulate:
+    /// `acc += (a * b) * scaling`.
+    pub fn try_zconvolve_accumulate_typed(
+        &self,
+        a: &UnorderedSpectrum<F>,
+        b: &UnorderedSpectrum<F>,
+        acc: &mut UnorderedSpectrum<F>,
+        scaling: F,
+    ) -> Result<(), FftError> {
+        self.check_spectrum(a)?;
+        self.check_spectrum(b)?;
+        self.check_spectrum(acc)?;
+        self.try_zconvolve_accumulate(&a.data, &b.data, &mut acc.data, scaling)
     }
 }
 

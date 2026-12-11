@@ -2,14 +2,16 @@
 // Copyright (c) 2026 SalatielBM22
 
 //! Real-time Uniformly Partitioned Overlap-Save (UPOLS / FDL) convolution using
-//! `Rfft::forward_unordered`, `Rfft::zconvolve_accumulate`, and `Rfft::backward_unordered`.
+//! the fallible, plan-tagged [`UnorderedSpectrum`] API:
+//! `Rfft::alloc_unordered_spectrum`, `try_forward_unordered_into`,
+//! `try_zconvolve_accumulate_typed`, and `try_backward_unordered_from`.
 //!
 //! Zero heap allocations occur inside the block-processing loop.
 
 use core::f32::consts::TAU;
-use timeless_fft::Rfft;
+use timeless_fft::{FftError, Rfft};
 
-fn main() {
+fn main() -> Result<(), FftError> {
     let block_size = 256;
     let fft_order = 9; // N = 512 = 2 * block_size
     let fft_size = 1usize << fft_order;
@@ -18,7 +20,7 @@ fn main() {
     let num_blocks = 16;
     let signal_len = block_size * num_blocks;
 
-    let mut rfft = Rfft::<f32>::new(fft_order);
+    let mut rfft = Rfft::<f32>::try_new(fft_order)?;
     let scaling = 2.0 / fft_size as f32; // backward_unordered(forward_unordered(x)) == (N/2) * x
 
     // Synthetic exponentially decaying impulse response (reverb-like tail)
@@ -38,20 +40,24 @@ fn main() {
         })
         .collect();
 
-    // Pre-transform each IR partition once into unordered frequency-domain spectra
-    let mut ir_spectra = vec![vec![0.0_f32; fft_size]; num_partitions];
+    // Pre-transform each IR partition once into plan-tagged unordered spectra
+    let mut ir_spectra: Vec<_> = (0..num_partitions)
+        .map(|_| rfft.alloc_unordered_spectrum())
+        .collect();
     let mut pad_buf = vec![0.0_f32; fft_size];
     for (p, ir_spec) in ir_spectra.iter_mut().enumerate() {
         pad_buf.fill(0.0);
         pad_buf[..block_size].copy_from_slice(&ir[p * block_size..(p + 1) * block_size]);
-        rfft.forward_unordered(&pad_buf, ir_spec);
+        rfft.try_forward_unordered_into(&pad_buf, ir_spec)?;
     }
 
     // Pre-allocate real-time state (Frequency-Domain Delay Line + scratch buffers)
-    let mut fdl = vec![vec![0.0_f32; fft_size]; num_partitions];
+    let mut fdl: Vec<_> = (0..num_partitions)
+        .map(|_| rfft.alloc_unordered_spectrum())
+        .collect();
     let mut fdl_head = 0usize;
     let mut overlap_in = vec![0.0_f32; fft_size];
-    let mut accum = vec![0.0_f32; fft_size];
+    let mut accum = rfft.alloc_unordered_spectrum();
     let mut time_out = vec![0.0_f32; fft_size];
     let mut output = vec![0.0_f32; signal_len];
 
@@ -63,17 +69,17 @@ fn main() {
         overlap_in[block_size..fft_size].copy_from_slice(&input[blk_start..blk_start + block_size]);
 
         // Forward unordered RFFT directly into current FDL slot
-        rfft.forward_unordered(&overlap_in, &mut fdl[fdl_head]);
+        rfft.try_forward_unordered_into(&overlap_in, &mut fdl[fdl_head])?;
 
-        // Multiply-accumulate across all partitions in unordered layout
-        accum.fill(0.0);
+        // Multiply-accumulate across all partitions in plan-checked unordered layout
+        accum.clear();
         for (p, ir_spec) in ir_spectra.iter().enumerate() {
             let slot = (fdl_head + num_partitions - p) % num_partitions;
-            rfft.zconvolve_accumulate(&fdl[slot], ir_spec, &mut accum, scaling);
+            rfft.try_zconvolve_accumulate_typed(&fdl[slot], ir_spec, &mut accum, scaling)?;
         }
 
         // Inverse unordered RFFT; second half [B..2B] is alias-free linear convolution
-        rfft.backward_unordered(&accum, &mut time_out);
+        rfft.try_backward_unordered_from(&accum, &mut time_out)?;
         output[blk_start..blk_start + block_size].copy_from_slice(&time_out[block_size..fft_size]);
 
         fdl_head = (fdl_head + 1) % num_partitions;
@@ -111,4 +117,5 @@ fn main() {
 
     assert!(rms_err < 1e-5);
     assert!(snr_db > 115.0);
+    Ok(())
 }

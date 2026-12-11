@@ -83,22 +83,29 @@ let mut rfft_spec = vec![Complex::default(); rfft.spectrum_size()];
 rfft.forward_aos(&signal, &mut rfft_spec);
 ```
 
-### 3. Fast Circular / Partitioned Convolution (`zconvolve_accumulate`)
+### 3. Fast Circular / Partitioned Convolution (`UnorderedSpectrum` + Fallible API)
 
 ```rust
-use timeless_fft::Rfft;
+use timeless_fft::{FftError, Rfft};
 
-let mut rfft = Rfft::<f32>::new(9); // N = 512
-let n = rfft.size();
-let (a, b) = (vec![1.0f32; n], vec![0.5f32; n]);
-let (mut dft_a, mut dft_b, mut acc, mut out) =
-    (vec![0.0; n], vec![0.0; n], vec![0.0; n], vec![0.0; n]);
+fn convolve_block() -> Result<(), FftError> {
+    let mut rfft = Rfft::<f32>::try_new(9)?; // N = 512
+    let n = rfft.size();
+    let (a, b) = (vec![1.0f32; n], vec![0.5f32; n]);
 
-rfft.forward_unordered(&a, &mut dft_a);
-rfft.forward_unordered(&b, &mut dft_b);
-// backward_unordered(forward_unordered(x)) == (N / 2) * x -> scaling = 2.0 / N
-rfft.zconvolve_accumulate(&dft_a, &dft_b, &mut acc, 2.0 / n as f32);
-rfft.backward_unordered(&acc, &mut out);
+    // Pre-allocate plan-tagged unordered spectra outside audio callbacks
+    let mut dft_a = rfft.alloc_unordered_spectrum();
+    let mut dft_b = rfft.alloc_unordered_spectrum();
+    let mut acc = rfft.alloc_unordered_spectrum();
+    let mut out = vec![0.0f32; n];
+
+    rfft.try_forward_unordered_into(&a, &mut dft_a)?;
+    rfft.try_forward_unordered_into(&b, &mut dft_b)?;
+    // backward_unordered(forward_unordered(x)) == (N / 2) * x -> scaling = 2.0 / N
+    rfft.try_zconvolve_accumulate_typed(&dft_a, &dft_b, &mut acc, 2.0 / n as f32)?;
+    rfft.try_backward_unordered_from(&acc, &mut out)?;
+    Ok(())
+}
 ```
 
 ### Runnable Examples

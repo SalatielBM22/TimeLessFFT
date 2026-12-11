@@ -314,3 +314,120 @@ fn test_error_display_and_core_error_trait() {
     assert_core_error(&err);
     assert!(format!("{err}").contains("invalid FFT order 99"));
 }
+
+#[test]
+fn test_unordered_spectrum_roundtrip_and_circular_convolution() {
+    let mut rfft = Rfft::<f32>::try_new(8).expect("valid order");
+    let n = rfft.size();
+
+    let mut dft_a = rfft.alloc_unordered_spectrum();
+    let mut dft_b = rfft.alloc_unordered_spectrum();
+    let mut acc = rfft.alloc_unordered_spectrum();
+
+    assert_eq!(dft_a.order(), 8);
+    assert_eq!(dft_a.size(), n);
+    assert_eq!(dft_a.len(), n);
+    assert!(!dft_a.is_empty());
+    assert_eq!(dft_a.as_slice().len(), n);
+    assert_eq!(dft_a.as_mut_slice().len(), n);
+
+    let a: Vec<f32> = (0..n).map(|i| if i < 16 { 1.0 } else { 0.0 }).collect();
+    let mut b = vec![0.0f32; n];
+    b[0] = 0.5;
+    b[4] = 0.5;
+    let mut out = vec![0.0f32; n];
+
+    rfft.try_forward_unordered_into(&a, &mut dft_a).unwrap();
+    rfft.try_forward_unordered_into(&b, &mut dft_b).unwrap();
+    acc.clear();
+    rfft.try_zconvolve_accumulate_typed(&dft_a, &dft_b, &mut acc, 2.0 / n as f32)
+        .unwrap();
+    rfft.try_backward_unordered_from(&acc, &mut out).unwrap();
+
+    assert!((out[0] - 0.5).abs() < 1e-5);
+    assert!((out[4] - 1.0).abs() < 1e-5);
+    assert!((out[16] - 0.5).abs() < 1e-5);
+    assert!(out[20].abs() < 1e-5);
+
+    // f64 round-trip check
+    let mut rfft64 = Rfft::<f64>::try_new(7).unwrap();
+    let n64 = rfft64.size();
+    let sig: Vec<f64> = (0..n64).map(|i| (i as f64 * 0.13).sin()).collect();
+    let mut spec = rfft64.alloc_unordered_spectrum();
+    let mut rt = vec![0.0f64; n64];
+    rfft64.try_forward_unordered_into(&sig, &mut spec).unwrap();
+    rfft64.try_backward_unordered_from(&spec, &mut rt).unwrap();
+    let scale = 2.0 / n64 as f64;
+    for (&x, &y) in sig.iter().zip(rt.iter()) {
+        assert!((x - y * scale).abs() < 1e-12);
+    }
+}
+
+#[test]
+fn test_unordered_spectrum_incompatible_order_and_level() {
+    let mut rfft8 = Rfft::<f32>::try_new(8).unwrap();
+    let rfft9 = Rfft::<f32>::try_new(9).unwrap();
+
+    let mut spec8 = rfft8.alloc_unordered_spectrum();
+    let spec8_b = rfft8.alloc_unordered_spectrum();
+    let mut spec9 = rfft9.alloc_unordered_spectrum();
+    let inp8 = vec![0.0f32; rfft8.size()];
+    let mut out8 = vec![0.0f32; rfft8.size()];
+
+    assert!(matches!(
+        rfft8.try_forward_unordered_into(&inp8, &mut spec9),
+        Err(FftError::IncompatibleSpectrum {
+            expected_order: 8,
+            actual_order: 9,
+            ..
+        })
+    ));
+    assert!(matches!(
+        rfft8.try_backward_unordered_from(&spec9, &mut out8),
+        Err(FftError::IncompatibleSpectrum {
+            expected_order: 8,
+            actual_order: 9,
+            ..
+        })
+    ));
+    assert!(matches!(
+        rfft8.try_zconvolve_accumulate_typed(&spec9, &spec8_b, &mut spec8, 1.0),
+        Err(FftError::IncompatibleSpectrum {
+            expected_order: 8,
+            actual_order: 9,
+            ..
+        })
+    ));
+    assert!(matches!(
+        rfft8.try_zconvolve_accumulate_typed(&spec8_b, &spec9, &mut spec8, 1.0),
+        Err(FftError::IncompatibleSpectrum {
+            expected_order: 8,
+            actual_order: 9,
+            ..
+        })
+    ));
+    assert!(matches!(
+        rfft8.try_zconvolve_accumulate_typed(&spec8_b, &spec8_b, &mut spec9, 1.0),
+        Err(FftError::IncompatibleSpectrum {
+            expected_order: 8,
+            actual_order: 9,
+            ..
+        })
+    ));
+
+    // Incompatible SIMD level vs scalar fallback (when host supports SIMD)
+    let fallback_level = Level::baseline();
+    if rfft8.level().is_fallback() != fallback_level.is_fallback() {
+        let rfft8_fb = Rfft::<f32>::try_with_level(8, fallback_level).unwrap();
+        let spec8_fb = rfft8_fb.alloc_unordered_spectrum();
+        assert!(matches!(
+            rfft8.try_backward_unordered_from(&spec8_fb, &mut out8),
+            Err(FftError::IncompatibleSpectrum {
+                expected_order: 8,
+                actual_order: 8,
+                expected_layout,
+                actual_layout,
+            }) if expected_layout != actual_layout
+        ));
+    }
+}
