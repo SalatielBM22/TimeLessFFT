@@ -1,10 +1,10 @@
-### Architecture: `x86_64-sse42` (AMD EPYC 9V74 80-Core Processor)
+### Architecture: `x86_64-sse42` (Intel(R) Xeon(R) 6975P-C)
 
 | Domain / Type | Peak `TimeLessFFT` | vs C++ `zldsp_fft` | vs C `PFFFT` (ordered) | vs `RustFFT` / `realfft` | vs `PhastFT 0.4` |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| `CFFT f32` | 54.41 GFLOPS | **1.058×** | **1.146×** | **1.088×** | **1.448×** |
-| `CFFT f64` | 33.79 GFLOPS | **1.217×** | **0.923×** | **1.379×** | **1.596×** |
-| `RFFT f32` | 56.03 GFLOPS | **1.099×** | **1.021×** | **1.588×** | **1.700×** |
-| `RFFT f64` | 33.28 GFLOPS | **1.273×** | **0.806×** | **1.436×** | **1.695×** |
+| `CFFT f32` | 43.29 GFLOPS | **0.898×** | **0.950×** | **0.756×** | **1.407×** |
+| `CFFT f64` | 31.67 GFLOPS | **0.988×** | **0.681×** | **0.796×** | **1.207×** |
+| `RFFT f32` | 61.89 GFLOPS | **1.123×** | **1.068×** | **1.433×** | **1.801×** |
+| `RFFT f64` | 37.41 GFLOPS | **1.372×** | **0.790×** | **1.307×** | **1.680×** |
 
-> **A/A Noise-Floor Band** (`timeless_fft_aa` / `timeless_fft`, 31 randomized interleaved rounds, median + BCa 95% CI): geomean `0.983×`, range `[0.780×, 1.136×]` (max drift `±22.0%`). All numerical SNR gates: **PASS**.
+> **A/A Noise-Floor Band** (`timeless_fft_aa` / `timeless_fft`, 31 Fisher-Yates randomized interleaved rounds, median + BCa 95% CI): geomean `1.011×`, range `[0.735×, 1.354×]` (max drift `±35.4%`). All numerical SNR gates: **PASS**.

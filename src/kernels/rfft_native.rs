@@ -31,29 +31,47 @@ pub(crate) const NATIVE_RFFT_MIN_ORDER: usize = 6; // N = 64
 pub(crate) const NATIVE_RFFT_COLOR_SLOTS: usize = 8;
 
 /// Architecture- and precision-aware upper cutoff for native Stockham `radf4`/`radf8` RFFT:
-/// - `aarch64` (64 KiB 4-way L1D on Cortex-A78 / Neoverse, no Zen 4K-aliasing penalty):
+/// - `aarch64` (64 KiB 4-way L1D on Cortex-A78 / Neoverse):
 ///   `f32`: `order <= 14` (`N <= 16384`), `f64`: `order <= 13` (`N <= 8192`).
-/// - `x86_64` and other targets (32 KiB 8-way L1D + 4K-aliasing store-to-load forwarding):
-///   `f32`: `order <= 13` (`N <= 8192`), `f64`: `order <= 10` (`N <= 1024`).
+/// - `x86_64` and other targets (32 KiB 8-way L1D with `+64 B` intra-buffer quadrant stride padding
+///   breaking 4096 B 9-way set conflicts + 64 B workspace cache-coloring):
+///   `f32`: `order <= 15` (`N <= 32768`), `f64`: `order <= 13` (`N <= 8192`).
 ///
-/// Above this cutoff, `Rfft<F>` routes through `Cfft(N/2)` (AoSoA + Hybrid/Bailey) + vectorized
-/// post/pre-processing, eliminating L1D set thrashing and 4K-aliasing stalls.
+/// Above this cutoff, `Rfft<F>` routes through `Cfft(N/2)` (AoSoA + Hybrid/Bailey) with fused
+/// unpack in the last Stockham pass (`radix256`), keeping L2/L3 traffic single-pass.
 #[inline(always)]
 pub(crate) const fn native_rfft_max_order<F: Float>() -> usize {
     if cfg!(target_arch = "aarch64") {
         if F::IS_F32 { 14 } else { 13 }
     } else if F::IS_F32 {
-        13
+        15
     } else {
-        10
+        13
     }
 }
 
+/// Intra-buffer quadrant stride padding (in scalar elements) to break 4096 B
+/// 8-way L1D set conflicts (Bailey 1990 / FFTW3) when `q * sizeof(F) >= 4096`.
+#[inline(always)]
+const fn native_rfft_quad_pad<F: Float>(q: usize) -> usize {
+    if q * F::BYTE_SIZE >= 4096 {
+        64 / F::BYTE_SIZE
+    } else {
+        0
+    }
+}
+
+/// Padded workspace buffer stride (in scalar elements) for one native RFFT ping-pong buffer.
+#[inline(always)]
+fn native_rfft_buf_stride<F: Float>(n: usize) -> usize {
+    get_cfft_stride::<F>(n).max(n + 4 * (64 / F::BYTE_SIZE) + 16)
+}
+
 /// Minimum `workspace` length (in scalar elements) required by `rfft_native` including
-/// `NATIVE_RFFT_COLOR_SLOTS` 64-byte cache-color slots.
+/// `NATIVE_RFFT_COLOR_SLOTS` 64-byte cache-color slots and quadrant stride padding.
 #[inline(always)]
 pub(crate) fn native_rfft_workspace_len<F: Float>(n: usize) -> usize {
-    2 * get_cfft_stride::<F>(n) + NATIVE_RFFT_COLOR_SLOTS * (64 / F::BYTE_SIZE)
+    2 * native_rfft_buf_stride::<F>(n) + NATIVE_RFFT_COLOR_SLOTS * (64 / F::BYTE_SIZE)
 }
 
 #[inline(always)]
@@ -89,7 +107,7 @@ fn split_colored_workspace<F: Float>(
     input_addr: usize,
     output_addr: usize,
 ) -> Option<(&mut [F], &mut [F])> {
-    let stride = get_cfft_stride::<F>(n);
+    let stride = native_rfft_buf_stride::<F>(n);
     if workspace.len() < 2 * stride {
         return None;
     }
@@ -112,7 +130,7 @@ fn split_colored_workspace<F: Float>(
         }
     }
     let base = best_slot * cache_line_elems;
-    let (buf0, rest) = workspace[base..].split_at_mut(stride);
+    let (buf0, rest) = workspace.get_mut(base..)?.split_at_mut_checked(stride)?;
     Some((buf0, rest))
 }
 
@@ -340,6 +358,32 @@ impl<S: Simd> NativeRfftVec<S, f64> for f64x4<S> {
     }
 }
 
+/// Split a buffer into 4 quadrant slices of length `q` spaced by `qs >= q`.
+type QuadSlices<'a, F> = (&'a [F], &'a [F], &'a [F], &'a [F]);
+type QuadSlicesMut<'a, F> = (&'a mut [F], &'a mut [F], &'a mut [F], &'a mut [F]);
+
+#[inline(always)]
+fn split_quads<F: Float>(buf: &[F], q: usize, qs: usize) -> Option<QuadSlices<'_, F>> {
+    let (s0, rest) = buf.split_at_checked(qs)?;
+    let (s1, rest) = rest.split_at_checked(qs)?;
+    let (s2, s3) = rest.split_at_checked(qs)?;
+    Some((s0.get(..q)?, s1.get(..q)?, s2.get(..q)?, s3.get(..q)?))
+}
+
+/// Split a mutable buffer into 4 quadrant slices of length `q` spaced by `qs >= q`.
+#[inline(always)]
+fn split_quads_mut<F: Float>(buf: &mut [F], q: usize, qs: usize) -> Option<QuadSlicesMut<'_, F>> {
+    let (s0, rest) = buf.split_at_mut_checked(qs)?;
+    let (s1, rest) = rest.split_at_mut_checked(qs)?;
+    let (s2, s3) = rest.split_at_mut_checked(qs)?;
+    Some((
+        s0.get_mut(..q)?,
+        s1.get_mut(..q)?,
+        s2.get_mut(..q)?,
+        s3.get_mut(..q)?,
+    ))
+}
+
 /// Stage 1 for even orders (`m = 1 -> 4`, `l1_out = n / 4`).
 /// Peak live SIMD registers: 6. Zero `fneg`.
 #[inline(always)]
@@ -348,14 +392,15 @@ fn radf4_first<S: Simd, F: Float, V: SimdVec<S, F>>(
     input: &[F],
     dst: &mut [F],
     l1_out: usize,
+    qs: usize,
 ) {
     let (x0_s, rest) = input.split_at(l1_out);
     let (x1_s, rest) = rest.split_at(l1_out);
     let (x2_s, x3_s) = rest.split_at(l1_out);
 
-    let (d0_s, rest) = dst.split_at_mut(l1_out);
-    let (d1_s, rest) = rest.split_at_mut(l1_out);
-    let (d2_s, d3_s) = rest.split_at_mut(l1_out);
+    let Some((d0_s, d1_s, d2_s, d3_s)) = split_quads_mut(dst, l1_out, qs) else {
+        return;
+    };
 
     let w = V::LANES;
     for (((((((x0c, x1c), x2c), x3c), d0c), d1c), d2c), d3c) in x0_s
@@ -392,11 +437,12 @@ fn radf8_first<S: Simd, F: Float, V: SimdVec<S, F>>(
     input: &[F],
     dst: &mut [F],
     l1_out: usize,
+    qs: usize,
 ) {
     let h = V::splat(simd, F::from_f64(core::f64::consts::FRAC_1_SQRT_2));
     let n = l1_out * 8;
+    let q = l1_out * 2;
     let src = &input[..n];
-    let dst = &mut dst[..n];
 
     let (x0_s, rest) = src.split_at(l1_out);
     let (x1_s, rest) = rest.split_at(l1_out);
@@ -406,13 +452,13 @@ fn radf8_first<S: Simd, F: Float, V: SimdVec<S, F>>(
     let (x5_s, rest) = rest.split_at(l1_out);
     let (x6_s, x7_s) = rest.split_at(l1_out);
 
-    let (d0_s, rest) = dst.split_at_mut(l1_out);
-    let (d1_s, rest) = rest.split_at_mut(l1_out);
-    let (d2_s, rest) = rest.split_at_mut(l1_out);
-    let (d3_s, rest) = rest.split_at_mut(l1_out);
-    let (d4_s, rest) = rest.split_at_mut(l1_out);
-    let (d5_s, rest) = rest.split_at_mut(l1_out);
-    let (d6_s, d7_s) = rest.split_at_mut(l1_out);
+    let Some((dq0, dq1, dq2, dq3)) = split_quads_mut(dst, q, qs) else {
+        return;
+    };
+    let (d0_s, d1_s) = dq0.split_at_mut(l1_out);
+    let (d2_s, d3_s) = dq1.split_at_mut(l1_out);
+    let (d4_s, d5_s) = dq2.split_at_mut(l1_out);
+    let (d6_s, d7_s) = dq3.split_at_mut(l1_out);
 
     let w = V::LANES;
     let in_a = x0_s
@@ -492,21 +538,23 @@ fn radf4_stage<S: Simd, F: Float, V: SimdVec<S, F>>(
     dst: &mut [F],
     m: usize,
     l1_out: usize,
+    qs: usize,
     stage_w: &[F],
 ) {
     let l1 = l1_out * 4;
     let half_m = m / 2;
     let q = m * l1_out; // n / 4
-    let n = q * 4;
-    let src = &src[..n];
-    let (q0, rest) = dst[..n].split_at_mut(q);
-    let (q1, rest) = rest.split_at_mut(q);
-    let (q2, q3) = rest.split_at_mut(q);
+    let Some((sq0, sq1, sq2, sq3)) = split_quads(src, q, qs) else {
+        return;
+    };
+    let Some((q0, q1, q2, q3)) = split_quads_mut(dst, q, qs) else {
+        return;
+    };
     let w = V::LANES;
 
     // 1. k = 0 (DC plane -> planes 0, m, 2m, 3m)
     {
-        let p0 = &src[..l1];
+        let p0 = &sq0[..l1];
         let (r0, rest) = p0.split_at(l1_out);
         let (r1, rest) = rest.split_at(l1_out);
         let (r2, r3) = rest.split_at(l1_out);
@@ -543,7 +591,7 @@ fn radf4_stage<S: Simd, F: Float, V: SimdVec<S, F>>(
     {
         let h = V::splat(simd, F::from_f64(core::f64::consts::FRAC_1_SQRT_2));
         let neg_h = V::splat(simd, F::from_f64(-core::f64::consts::FRAC_1_SQRT_2));
-        let pm = &src[half_m * l1..(half_m + 1) * l1];
+        let pm = &sq2[..l1];
         let (r0, rest) = pm.split_at(l1_out);
         let (r1, rest) = rest.split_at(l1_out);
         let (r2, r3) = rest.split_at(l1_out);
@@ -579,20 +627,48 @@ fn radf4_stage<S: Simd, F: Float, V: SimdVec<S, F>>(
     // Specialize power-of-4 compile-time L1_OUT and split q0..q3 into disjoint lo/hi halves
     // so 1*L1_OUT..3*L1_OUT fold into immediate displacements with 0 GPR spills.
     match l1_out {
-        4 => radf4_stage_k_const::<S, F, V, 4>(simd, src, q0, q1, q2, q3, m, stage_w),
-        16 => radf4_stage_k_const::<S, F, V, 16>(simd, src, q0, q1, q2, q3, m, stage_w),
-        64 => radf4_stage_k_const::<S, F, V, 64>(simd, src, q0, q1, q2, q3, m, stage_w),
-        256 => radf4_stage_k_const::<S, F, V, 256>(simd, src, q0, q1, q2, q3, m, stage_w),
-        1024 => radf4_stage_k_const::<S, F, V, 1024>(simd, src, q0, q1, q2, q3, m, stage_w),
-        _ => radf4_stage_k_dyn::<S, F, V>(simd, src, q0, q1, q2, q3, m, l1_out, stage_w),
+        4 => {
+            radf4_stage_k_const::<S, F, V, 4>(simd, sq0, sq1, sq2, sq3, q0, q1, q2, q3, m, stage_w)
+        }
+        16 => {
+            radf4_stage_k_const::<S, F, V, 16>(simd, sq0, sq1, sq2, sq3, q0, q1, q2, q3, m, stage_w)
+        }
+        64 => {
+            radf4_stage_k_const::<S, F, V, 64>(simd, sq0, sq1, sq2, sq3, q0, q1, q2, q3, m, stage_w)
+        }
+        _ => radf4_stage_k_dyn::<S, F, V>(
+            simd, sq0, sq1, sq2, sq3, q0, q1, q2, q3, m, l1_out, stage_w,
+        ),
     }
+}
+
+/// Out-of-line SIMD wrapper for `radf4_stage` used by generic `N >= 1024..32768` loops.
+/// Prevents LLVM from inlining all 4 `l1_out` specializations into `run_generic` (which inflated
+/// AVX2/AVX-512 stack frames > 2048 B and exposed inner-loop panic edges on ARM64 NEON).
+#[inline(never)]
+fn radf4_stage_generic<S: Simd, F: Float, V: SimdVec<S, F>>(
+    simd: S,
+    src: &[F],
+    dst: &mut [F],
+    m: usize,
+    l1_out: usize,
+    qs: usize,
+    stage_w: &[F],
+) {
+    simd.vectorize(
+        #[inline(always)]
+        || radf4_stage::<S, F, V>(simd, src, dst, m, l1_out, qs, stage_w),
+    );
 }
 
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
 fn radf4_stage_k_const<S: Simd, F: Float, V: SimdVec<S, F>, const L1_OUT: usize>(
     simd: S,
-    src: &[F],
+    sq0: &[F],
+    sq1: &[F],
+    sq2: &[F],
+    sq3: &[F],
     q0: &mut [F],
     q1: &mut [F],
     q2: &mut [F],
@@ -601,6 +677,7 @@ fn radf4_stage_k_const<S: Simd, F: Float, V: SimdVec<S, F>, const L1_OUT: usize>
     stage_w: &[F],
 ) {
     let l1 = L1_OUT * 4;
+    let q_m = m / 4;
     let half_m = m / 2;
     let half_q = half_m * L1_OUT;
     let w = V::LANES;
@@ -610,67 +687,75 @@ fn radf4_stage_k_const<S: Simd, F: Float, V: SimdVec<S, F>, const L1_OUT: usize>
     let (q2_lo, q2_hi) = q2.split_at_mut(half_q);
     let (q3_lo, q3_hi) = q3.split_at_mut(half_q);
 
-    for k in 1..half_m {
-        let tw = &stage_w[(k - 1) * 6..(k - 1) * 6 + 6];
-        let w1r = V::splat(simd, tw[0]);
-        let w1i = V::splat(simd, tw[1]);
-        let w3r = V::splat(simd, tw[2]);
-        let w3i = V::splat(simd, tw[3]);
-        let w2r = V::splat(simd, tw[4]);
-        let w2i = V::splat(simd, tw[5]);
+    for half in 0..2usize {
+        let (src_re, src_im, k_start, k_end, k_base) = if half == 0 {
+            (sq0, sq2, 1, q_m, 0)
+        } else {
+            (sq1, sq3, q_m, half_m, q_m)
+        };
+        for k in k_start..k_end {
+            let tw = &stage_w[(k - 1) * 6..(k - 1) * 6 + 6];
+            let w1r = V::splat(simd, tw[0]);
+            let w1i = V::splat(simd, tw[1]);
+            let w3r = V::splat(simd, tw[2]);
+            let w3i = V::splat(simd, tw[3]);
+            let w2r = V::splat(simd, tw[4]);
+            let w2i = V::splat(simd, tw[5]);
 
-        let re_in = &src[k * l1..(k + 1) * l1];
-        let im_in = &src[(half_m + k) * l1..(half_m + k + 1) * l1];
+            let kk = k - k_base;
+            let re_in = &src_re[kk * l1..(kk + 1) * l1];
+            let im_in = &src_im[kk * l1..(kk + 1) * l1];
 
-        let off_pos = k * L1_OUT;
-        let off_neg = (half_m - k) * L1_OUT;
-        let d0p = &mut q0_lo[off_pos..off_pos + L1_OUT];
-        let d0n = &mut q0_hi[off_neg..off_neg + L1_OUT];
-        let d1p = &mut q1_lo[off_pos..off_pos + L1_OUT];
-        let d1n = &mut q1_hi[off_neg..off_neg + L1_OUT];
-        let d2p = &mut q2_lo[off_pos..off_pos + L1_OUT];
-        let d2n = &mut q2_hi[off_neg..off_neg + L1_OUT];
-        let d3p = &mut q3_lo[off_pos..off_pos + L1_OUT];
-        let d3n = &mut q3_hi[off_neg..off_neg + L1_OUT];
+            let off_pos = k * L1_OUT;
+            let off_neg = (half_m - k) * L1_OUT;
+            let d0p = &mut q0_lo[off_pos..off_pos + L1_OUT];
+            let d0n = &mut q0_hi[off_neg..off_neg + L1_OUT];
+            let d1p = &mut q1_lo[off_pos..off_pos + L1_OUT];
+            let d1n = &mut q1_hi[off_neg..off_neg + L1_OUT];
+            let d2p = &mut q2_lo[off_pos..off_pos + L1_OUT];
+            let d2n = &mut q2_hi[off_neg..off_neg + L1_OUT];
+            let d3p = &mut q3_lo[off_pos..off_pos + L1_OUT];
+            let d3n = &mut q3_hi[off_neg..off_neg + L1_OUT];
 
-        for bi in 0..n_blocks {
-            let j = bi * w;
-            let c1r = V::load(simd, re_in, L1_OUT + j);
-            let c1i = V::load(simd, im_in, L1_OUT + j);
-            let t1r = c1i.madd(w1i, c1r * w1r);
-            let t1i = c1r.nmadd(w1i, c1i * w1r);
+            for bi in 0..n_blocks {
+                let j = bi * w;
+                let c1r = V::load(simd, re_in, L1_OUT + j);
+                let c1i = V::load(simd, im_in, L1_OUT + j);
+                let t1r = c1i.madd(w1i, c1r * w1r);
+                let t1i = c1r.nmadd(w1i, c1i * w1r);
 
-            let c3r = V::load(simd, re_in, 3 * L1_OUT + j);
-            let c3i = V::load(simd, im_in, 3 * L1_OUT + j);
-            let t3r = c3i.madd(w3i, c3r * w3r);
-            let t3i = c3r.nmadd(w3i, c3i * w3r);
+                let c3r = V::load(simd, re_in, 3 * L1_OUT + j);
+                let c3i = V::load(simd, im_in, 3 * L1_OUT + j);
+                let t3r = c3i.madd(w3i, c3r * w3r);
+                let t3i = c3r.nmadd(w3i, c3i * w3r);
 
-            let cr = t1r + t3r;
-            let ci = t1i + t3i;
-            let dr = t1r - t3r;
-            let di = t1i - t3i;
+                let cr = t1r + t3r;
+                let ci = t1i + t3i;
+                let dr = t1r - t3r;
+                let di = t1i - t3i;
 
-            let c2r = V::load(simd, re_in, 2 * L1_OUT + j);
-            let c2i = V::load(simd, im_in, 2 * L1_OUT + j);
-            let t2r = c2i.madd(w2i, c2r * w2r);
-            let t2i = c2r.nmadd(w2i, c2i * w2r);
+                let c2r = V::load(simd, re_in, 2 * L1_OUT + j);
+                let c2i = V::load(simd, im_in, 2 * L1_OUT + j);
+                let t2r = c2i.madd(w2i, c2r * w2r);
+                let t2i = c2r.nmadd(w2i, c2i * w2r);
 
-            let c0r = V::load(simd, re_in, j);
-            let ar = c0r + t2r;
-            let br = c0r - t2r;
-            (ar + cr).store(d0p, j);
-            (ar - cr).store(d1n, j);
-            (br - di).store(d0n, j);
-            (br + di).store(d1p, j);
+                let c0r = V::load(simd, re_in, j);
+                let ar = c0r + t2r;
+                let br = c0r - t2r;
+                (ar + cr).store(d0p, j);
+                (ar - cr).store(d1n, j);
+                (br - di).store(d0n, j);
+                (br + di).store(d1p, j);
 
-            let c0i = V::load(simd, im_in, j);
-            let ai = c0i + t2i;
-            (ai + ci).store(d2p, j);
-            (ci - ai).store(d3n, j);
-            let bi_v = c0i - t2i;
-            let bi_neg = t2i - c0i;
-            (bi_neg - dr).store(d2n, j);
-            (bi_v - dr).store(d3p, j);
+                let c0i = V::load(simd, im_in, j);
+                let ai = c0i + t2i;
+                (ai + ci).store(d2p, j);
+                (ci - ai).store(d3n, j);
+                let bi_v = c0i - t2i;
+                let bi_neg = t2i - c0i;
+                (bi_neg - dr).store(d2n, j);
+                (bi_v - dr).store(d3p, j);
+            }
         }
     }
 }
@@ -679,7 +764,10 @@ fn radf4_stage_k_const<S: Simd, F: Float, V: SimdVec<S, F>, const L1_OUT: usize>
 #[allow(clippy::too_many_arguments)]
 fn radf4_stage_k_dyn<S: Simd, F: Float, V: SimdVec<S, F>>(
     simd: S,
-    src: &[F],
+    sq0: &[F],
+    sq1: &[F],
+    sq2: &[F],
+    sq3: &[F],
     q0: &mut [F],
     q1: &mut [F],
     q2: &mut [F],
@@ -689,80 +777,84 @@ fn radf4_stage_k_dyn<S: Simd, F: Float, V: SimdVec<S, F>>(
     stage_w: &[F],
 ) {
     let l1 = l1_out * 4;
+    let q_m = m / 4;
     let half_m = m / 2;
     let q = m * l1_out;
     let w = V::LANES;
     let n_blocks = l1_out / w;
-    for k in 1..half_m {
-        let tw = &stage_w[(k - 1) * 6..(k - 1) * 6 + 6];
-        let w1r = V::splat(simd, tw[0]);
-        let w1i = V::splat(simd, tw[1]);
-        let w3r = V::splat(simd, tw[2]);
-        let w3i = V::splat(simd, tw[3]);
-        let w2r = V::splat(simd, tw[4]);
-        let w2i = V::splat(simd, tw[5]);
+    for half in 0..2usize {
+        let (src_re, src_im, k_start, k_end, k_base) = if half == 0 {
+            (sq0, sq2, 1, q_m, 0)
+        } else {
+            (sq1, sq3, q_m, half_m, q_m)
+        };
+        for k in k_start..k_end {
+            let tw = &stage_w[(k - 1) * 6..(k - 1) * 6 + 6];
+            let w1r = V::splat(simd, tw[0]);
+            let w1i = V::splat(simd, tw[1]);
+            let w3r = V::splat(simd, tw[2]);
+            let w3i = V::splat(simd, tw[3]);
+            let w2r = V::splat(simd, tw[4]);
+            let w2i = V::splat(simd, tw[5]);
 
-        let re_in = &src[k * l1..(k + 1) * l1];
-        let im_in = &src[(half_m + k) * l1..(half_m + k + 1) * l1];
+            let kk = k - k_base;
+            let re_in = &src_re[kk * l1..(kk + 1) * l1];
+            let im_in = &src_im[kk * l1..(kk + 1) * l1];
 
-        let off_pos = k * l1_out;
-        let off_neg = (m - k) * l1_out;
-        assert!(off_pos + l1_out <= q && off_neg + l1_out <= q);
+            let off_pos = k * l1_out;
+            let off_neg = (m - k) * l1_out;
+            assert!(off_pos + l1_out <= q && off_neg + l1_out <= q);
 
-        for bi in 0..n_blocks {
-            let j = bi * w;
-            let c1r = V::load(simd, re_in, l1_out + j);
-            let c1i = V::load(simd, im_in, l1_out + j);
-            let t1r = c1i.madd(w1i, c1r * w1r);
-            let t1i = c1r.nmadd(w1i, c1i * w1r);
+            for bi in 0..n_blocks {
+                let j = bi * w;
+                let c1r = V::load(simd, re_in, l1_out + j);
+                let c1i = V::load(simd, im_in, l1_out + j);
+                let t1r = c1i.madd(w1i, c1r * w1r);
+                let t1i = c1r.nmadd(w1i, c1i * w1r);
 
-            let c3r = V::load(simd, re_in, 3 * l1_out + j);
-            let c3i = V::load(simd, im_in, 3 * l1_out + j);
-            let t3r = c3i.madd(w3i, c3r * w3r);
-            let t3i = c3r.nmadd(w3i, c3i * w3r);
+                let c3r = V::load(simd, re_in, 3 * l1_out + j);
+                let c3i = V::load(simd, im_in, 3 * l1_out + j);
+                let t3r = c3i.madd(w3i, c3r * w3r);
+                let t3i = c3r.nmadd(w3i, c3i * w3r);
 
-            let cr = t1r + t3r;
-            let ci = t1i + t3i;
-            let dr = t1r - t3r;
-            let di = t1i - t3i;
+                let cr = t1r + t3r;
+                let ci = t1i + t3i;
+                let dr = t1r - t3r;
+                let di = t1i - t3i;
 
-            let c2r = V::load(simd, re_in, 2 * l1_out + j);
-            let c2i = V::load(simd, im_in, 2 * l1_out + j);
-            let t2r = c2i.madd(w2i, c2r * w2r);
-            let t2i = c2r.nmadd(w2i, c2i * w2r);
+                let c2r = V::load(simd, re_in, 2 * l1_out + j);
+                let c2i = V::load(simd, im_in, 2 * l1_out + j);
+                let t2r = c2i.madd(w2i, c2r * w2r);
+                let t2i = c2r.nmadd(w2i, c2i * w2r);
 
-            let c0r = V::load(simd, re_in, j);
-            let ar = c0r + t2r;
-            let br = c0r - t2r;
-            (ar + cr).store(q0, off_pos + j);
-            (ar - cr).store(q1, off_neg + j);
-            (br - di).store(q0, off_neg + j);
-            (br + di).store(q1, off_pos + j);
+                let c0r = V::load(simd, re_in, j);
+                let ar = c0r + t2r;
+                let br = c0r - t2r;
+                (ar + cr).store(q0, off_pos + j);
+                (ar - cr).store(q1, off_neg + j);
+                (br - di).store(q0, off_neg + j);
+                (br + di).store(q1, off_pos + j);
 
-            let c0i = V::load(simd, im_in, j);
-            let ai = c0i + t2i;
-            (ai + ci).store(q2, off_pos + j);
-            (ci - ai).store(q3, off_neg + j);
-            let bi_v = c0i - t2i;
-            let bi_neg = t2i - c0i;
-            (bi_neg - dr).store(q2, off_neg + j);
-            (bi_v - dr).store(q3, off_pos + j);
+                let c0i = V::load(simd, im_in, j);
+                let ai = c0i + t2i;
+                (ai + ci).store(q2, off_pos + j);
+                (ci - ai).store(q3, off_neg + j);
+                let bi_v = c0i - t2i;
+                let bi_neg = t2i - c0i;
+                (bi_neg - dr).store(q2, off_neg + j);
+                (bi_v - dr).store(q3, off_pos + j);
+            }
         }
     }
 }
 
-/// Scalar helper for `radf4_last` tail bins (`k in 1 + n_vec * W .. m / 2`).
+/// Scalar helper for `radf4_last` tail bins from explicit `(re, im)` 4-element planes.
 #[inline(always)]
-fn radf4_last_scalar_bin<F: Float>(
-    src: &[F],
-    m: usize,
-    k: usize,
+fn radf4_last_scalar_planes<F: Float>(
+    re: &[F],
+    im: &[F],
     tw: &[F],
 ) -> (Complex<F>, Complex<F>, Complex<F>, Complex<F>) {
-    let half_m = m / 2;
-    let re = &src[4 * k..4 * k + 4];
-    let im = &src[4 * (half_m + k)..4 * (half_m + k) + 4];
-
     let (c1, s1, c3, s3, c2, s2) = (tw[0], tw[1], tw[2], tw[3], tw[4], tw[5]);
 
     let t1r = re[1] * c1 + im[1] * s1;
@@ -789,6 +881,20 @@ fn radf4_last_scalar_bin<F: Float>(
         Complex::new(br + di, bi - dr),
         Complex::new(ar - cr, ci - ai),
     )
+}
+
+/// Scalar helper for `radf4_last` tail bins (`k in 1 + n_vec * W .. m / 2`).
+#[inline(always)]
+fn radf4_last_scalar_bin<F: Float>(
+    src: &[F],
+    m: usize,
+    k: usize,
+    tw: &[F],
+) -> (Complex<F>, Complex<F>, Complex<F>, Complex<F>) {
+    let half_m = m / 2;
+    let re = &src[4 * k..4 * k + 4];
+    let im = &src[4 * (half_m + k)..4 * (half_m + k) + 4];
+    radf4_last_scalar_planes(re, im, tw)
 }
 
 /// Final `radf4_last` stage (`l1 = 4 -> 1`, `m = n / 4`) writing directly to `ComplexOut::AoS` or `SoA`.
@@ -972,6 +1078,319 @@ fn radf4_last<S: Simd, F: Float, V: NativeRfftVec<S, F>>(
     }
 }
 
+/// Quadrant-strided `radf4_last` (`qs > m`) for L1D-conflict-free `rfft_native` (`N >= 2048 f64` / `4096 f32`).
+#[inline(never)]
+fn radf4_last_strided<S: Simd, F: Float, V: NativeRfftVec<S, F>>(
+    simd: S,
+    src: &[F],
+    output: &mut ComplexOut<'_, F>,
+    m: usize,
+    qs: usize,
+    last_w: &[F],
+) {
+    simd.vectorize(
+        #[inline(always)]
+        || radf4_last_strided_inner::<S, F, V>(simd, src, output, m, qs, last_w),
+    );
+}
+
+#[inline(always)]
+fn radf4_last_strided_inner<S: Simd, F: Float, V: NativeRfftVec<S, F>>(
+    simd: S,
+    src: &[F],
+    output: &mut ComplexOut<'_, F>,
+    m: usize,
+    qs: usize,
+    last_w: &[F],
+) {
+    let q_m = m / 4;
+    let half_m = m / 2;
+    let w = V::LANES;
+    let count = half_m - 1;
+    let n_vec = count / w;
+    let b_split = (q_m - 1) / w;
+    let tail_w_off = n_vec * 6 * w;
+    let Some((sq0, sq1, sq2, sq3)) = split_quads(src, m, qs) else {
+        return;
+    };
+
+    let (dc, q1_0, nyq) = {
+        let p = &sq0[0..4];
+        let t0 = p[0] + p[2];
+        let t1 = p[0] - p[2];
+        let t2 = p[1] + p[3];
+        let t3 = p[3] - p[1];
+        (
+            Complex::new(t0 + t2, F::ZERO),
+            Complex::new(t1, t3),
+            Complex::new(t0 - t2, F::ZERO),
+        )
+    };
+    let (mid0, mid1) = {
+        let p = &sq2[0..4];
+        let u = (p[1] - p[3]) * F::from_f64(core::f64::consts::FRAC_1_SQRT_2);
+        let v_neg = (p[1] + p[3]) * F::from_f64(-core::f64::consts::FRAC_1_SQRT_2);
+        (
+            Complex::new(p[0] + u, v_neg - p[2]),
+            Complex::new(p[0] - u, p[2] + v_neg),
+        )
+    };
+
+    #[inline(always)]
+    fn butterfly_aos<S: Simd, F: Float, V: NativeRfftVec<S, F>>(
+        simd: S,
+        re_planes: &[F],
+        im_planes: &[F],
+        tw: &[F],
+        out: &mut [Complex<F>],
+        m: usize,
+        k: usize,
+    ) {
+        let w = V::LANES;
+        let (c0r, c1r, c2r, c3r) = V::load_4x_transposed(simd, re_planes);
+        let (c0i, c1i, c2i, c3i) = V::load_4x_transposed(simd, im_planes);
+
+        let w1r = V::load(simd, tw, 0);
+        let w1i = V::load(simd, tw, w);
+        let t1r = c1i.madd(w1i, c1r * w1r);
+        let t1i = c1r.nmadd(w1i, c1i * w1r);
+
+        let w3r = V::load(simd, tw, 2 * w);
+        let w3i = V::load(simd, tw, 3 * w);
+        let t3r = c3i.madd(w3i, c3r * w3r);
+        let t3i = c3r.nmadd(w3i, c3i * w3r);
+
+        let cr = t1r + t3r;
+        let ci = t1i + t3i;
+        let dr = t1r - t3r;
+        let di = t1i - t3i;
+
+        let w2r = V::load(simd, tw, 4 * w);
+        let w2i = V::load(simd, tw, 5 * w);
+        let t2r = c2i.madd(w2i, c2r * w2r);
+        let t2i = c2r.nmadd(w2i, c2i * w2r);
+
+        let ar = c0r + t2r;
+        let ai = c0i + t2i;
+        (ar + cr).store_aos_slice::<true>(ai + ci, &mut out[k..k + w]);
+        let m2_neg = 2 * m - k - (w - 1);
+        (ar - cr)
+            .reverse(simd)
+            .store_aos_slice::<true>((ci - ai).reverse(simd), &mut out[m2_neg..m2_neg + w]);
+
+        let br = c0r - t2r;
+        let bi = c0i - t2i;
+        let bi_neg = t2i - c0i;
+        let m_neg = m - k - (w - 1);
+        (br - di)
+            .reverse(simd)
+            .store_aos_slice::<true>((bi_neg - dr).reverse(simd), &mut out[m_neg..m_neg + w]);
+        (br + di).store_aos_slice::<true>(bi - dr, &mut out[m + k..m + k + w]);
+    }
+
+    #[inline(always)]
+    #[allow(clippy::too_many_arguments)]
+    fn butterfly_soa<S: Simd, F: Float, V: NativeRfftVec<S, F>>(
+        simd: S,
+        re_planes: &[F],
+        im_planes: &[F],
+        tw: &[F],
+        out_re: &mut [F],
+        out_im: &mut [F],
+        m: usize,
+        k: usize,
+    ) {
+        let w = V::LANES;
+        let (c0r, c1r, c2r, c3r) = V::load_4x_transposed(simd, re_planes);
+        let (c0i, c1i, c2i, c3i) = V::load_4x_transposed(simd, im_planes);
+
+        let w1r = V::load(simd, tw, 0);
+        let w1i = V::load(simd, tw, w);
+        let t1r = c1i.madd(w1i, c1r * w1r);
+        let t1i = c1r.nmadd(w1i, c1i * w1r);
+
+        let w3r = V::load(simd, tw, 2 * w);
+        let w3i = V::load(simd, tw, 3 * w);
+        let t3r = c3i.madd(w3i, c3r * w3r);
+        let t3i = c3r.nmadd(w3i, c3i * w3r);
+
+        let cr = t1r + t3r;
+        let ci = t1i + t3i;
+        let dr = t1r - t3r;
+        let di = t1i - t3i;
+
+        let w2r = V::load(simd, tw, 4 * w);
+        let w2i = V::load(simd, tw, 5 * w);
+        let t2r = c2i.madd(w2i, c2r * w2r);
+        let t2i = c2r.nmadd(w2i, c2i * w2r);
+
+        let ar = c0r + t2r;
+        let ai = c0i + t2i;
+        let m2_neg = 2 * m - k - (w - 1);
+        (ar + cr).store(out_re, k);
+        (ai + ci).store(out_im, k);
+        (ar - cr).reverse(simd).store(out_re, m2_neg);
+        (ci - ai).reverse(simd).store(out_im, m2_neg);
+
+        let br = c0r - t2r;
+        let bi = c0i - t2i;
+        let bi_neg = t2i - c0i;
+        let m_neg = m - k - (w - 1);
+        (br - di).reverse(simd).store(out_re, m_neg);
+        (bi_neg - dr).reverse(simd).store(out_im, m_neg);
+        (br + di).store(out_re, m + k);
+        (bi - dr).store(out_im, m + k);
+    }
+
+    let k_split = 1 + b_split * w;
+    let split_tw = &last_w[b_split * 6 * w..(b_split + 1) * 6 * w];
+
+    match output {
+        ComplexOut::AoS(out) => {
+            out[0] = dc;
+            out[m] = q1_0;
+            out[2 * m] = nyq;
+            out[half_m] = mid0;
+            out[m + half_m] = mid1;
+            let out = &mut out[..=2 * m];
+
+            for &(src_re, src_im, b_start, b_end, k_base) in &[
+                (sq0, sq2, 0, b_split, 0),
+                (sq1, sq3, b_split + 1, n_vec, q_m),
+            ] {
+                for b in b_start..b_end {
+                    let k = 1 + b * w;
+                    let kk = k - k_base;
+                    let tw = &last_w[b * 6 * w..(b + 1) * 6 * w];
+                    butterfly_aos::<S, F, V>(
+                        simd,
+                        &src_re[4 * kk..4 * (kk + w)],
+                        &src_im[4 * kk..4 * (kk + w)],
+                        tw,
+                        out,
+                        m,
+                        k,
+                    );
+                }
+            }
+            for l in 0..w {
+                let k = k_split + l;
+                let (re_p, im_p) = if k < q_m {
+                    (&sq0[4 * k..4 * k + 4], &sq2[4 * k..4 * k + 4])
+                } else {
+                    let kk = k - q_m;
+                    (&sq1[4 * kk..4 * kk + 4], &sq3[4 * kk..4 * kk + 4])
+                };
+                let tw = [
+                    split_tw[l],
+                    split_tw[w + l],
+                    split_tw[2 * w + l],
+                    split_tw[3 * w + l],
+                    split_tw[4 * w + l],
+                    split_tw[5 * w + l],
+                ];
+                let (y0, y1, y2, y3) = radf4_last_scalar_planes(re_p, im_p, &tw);
+                out[k] = y0;
+                out[m - k] = y1;
+                out[m + k] = y2;
+                out[2 * m - k] = y3;
+            }
+            for (t_idx, k) in (1 + n_vec * w..half_m).enumerate() {
+                let kk = k - q_m;
+                let tw = &last_w[tail_w_off + t_idx * 6..tail_w_off + t_idx * 6 + 6];
+                let (y0, y1, y2, y3) = radf4_last_scalar_planes(
+                    &sq1[4 * kk..4 * kk + 4],
+                    &sq3[4 * kk..4 * kk + 4],
+                    tw,
+                );
+                out[k] = y0;
+                out[m - k] = y1;
+                out[m + k] = y2;
+                out[2 * m - k] = y3;
+            }
+        }
+        ComplexOut::SoA(out_re, out_im) => {
+            out_re[0] = dc.re;
+            out_im[0] = dc.im;
+            out_re[m] = q1_0.re;
+            out_im[m] = q1_0.im;
+            out_re[2 * m] = nyq.re;
+            out_im[2 * m] = nyq.im;
+            out_re[half_m] = mid0.re;
+            out_im[half_m] = mid0.im;
+            out_re[m + half_m] = mid1.re;
+            out_im[m + half_m] = mid1.im;
+            let out_re = &mut out_re[..=2 * m];
+            let out_im = &mut out_im[..=2 * m];
+
+            for &(src_re, src_im, b_start, b_end, k_base) in &[
+                (sq0, sq2, 0, b_split, 0),
+                (sq1, sq3, b_split + 1, n_vec, q_m),
+            ] {
+                for b in b_start..b_end {
+                    let k = 1 + b * w;
+                    let kk = k - k_base;
+                    let tw = &last_w[b * 6 * w..(b + 1) * 6 * w];
+                    butterfly_soa::<S, F, V>(
+                        simd,
+                        &src_re[4 * kk..4 * (kk + w)],
+                        &src_im[4 * kk..4 * (kk + w)],
+                        tw,
+                        out_re,
+                        out_im,
+                        m,
+                        k,
+                    );
+                }
+            }
+            for l in 0..w {
+                let k = k_split + l;
+                let (re_p, im_p) = if k < q_m {
+                    (&sq0[4 * k..4 * k + 4], &sq2[4 * k..4 * k + 4])
+                } else {
+                    let kk = k - q_m;
+                    (&sq1[4 * kk..4 * kk + 4], &sq3[4 * kk..4 * kk + 4])
+                };
+                let tw = [
+                    split_tw[l],
+                    split_tw[w + l],
+                    split_tw[2 * w + l],
+                    split_tw[3 * w + l],
+                    split_tw[4 * w + l],
+                    split_tw[5 * w + l],
+                ];
+                let (y0, y1, y2, y3) = radf4_last_scalar_planes(re_p, im_p, &tw);
+                out_re[k] = y0.re;
+                out_im[k] = y0.im;
+                out_re[m - k] = y1.re;
+                out_im[m - k] = y1.im;
+                out_re[m + k] = y2.re;
+                out_im[m + k] = y2.im;
+                out_re[2 * m - k] = y3.re;
+                out_im[2 * m - k] = y3.im;
+            }
+            for (t_idx, k) in (1 + n_vec * w..half_m).enumerate() {
+                let kk = k - q_m;
+                let tw = &last_w[tail_w_off + t_idx * 6..tail_w_off + t_idx * 6 + 6];
+                let (y0, y1, y2, y3) = radf4_last_scalar_planes(
+                    &sq1[4 * kk..4 * kk + 4],
+                    &sq3[4 * kk..4 * kk + 4],
+                    tw,
+                );
+                out_re[k] = y0.re;
+                out_im[k] = y0.im;
+                out_re[m - k] = y1.re;
+                out_im[m - k] = y1.im;
+                out_re[m + k] = y2.re;
+                out_im[m + k] = y2.im;
+                out_re[2 * m - k] = y3.re;
+                out_im[2 * m - k] = y3.im;
+            }
+        }
+        ComplexOut::Interleaved(_) => unreachable!("Rfft::forward only outputs AoS or SoA"),
+    }
+}
+
 /// Const-generic `radf4_stage` for L1-resident small sizes (`N = 64, 256, 512`).
 /// Eliminates runtime stride/bound GPRs and enables full inner-loop unrolling with `0` spills.
 #[inline(always)]
@@ -979,9 +1398,10 @@ fn radf4_stage_const<S: Simd, F: Float, V: SimdVec<S, F>, const M: usize, const 
     simd: S,
     src: &[F],
     dst: &mut [F],
+    qs: usize,
     stage_w: &[F],
 ) {
-    radf4_stage::<S, F, V>(simd, src, dst, M, L1_OUT, stage_w);
+    radf4_stage::<S, F, V>(simd, src, dst, M, L1_OUT, qs, stage_w);
 }
 
 /// Specialized L1-resident forward RFFT for `N = 64` (`f32` and `f64`) using `<= 1 KiB` stack buffers
@@ -1009,12 +1429,13 @@ where
     }
     let mut buf0 = [F::ZERO; 64];
     let mut buf1 = [F::ZERO; 64];
-    radf4_first::<S, F, V>(simd, input, &mut buf0, 16);
+    radf4_first::<S, F, V>(simd, input, &mut buf0, 16, 16);
     if 4 >= V::LANES {
         radf4_stage_const::<S, F, V, 4, 4>(
             simd,
             &buf0,
             &mut buf1,
+            16,
             &plan.mid_w[plan.mid_offsets[0]..],
         );
     } else {
@@ -1022,6 +1443,7 @@ where
             simd,
             &buf0,
             &mut buf1,
+            16,
             &plan.mid_w[plan.mid_offsets[0]..],
         );
     }
@@ -1064,11 +1486,17 @@ where
     ) else {
         return false;
     };
-    radf8_first::<S, F, V>(simd, input, b0, 16);
+    radf8_first::<S, F, V>(simd, input, b0, 16, 32);
     if 4 >= V::LANES {
-        radf4_stage_const::<S, F, V, 8, 4>(simd, b0, b1, &plan.mid_w[plan.mid_offsets[0]..]);
+        radf4_stage_const::<S, F, V, 8, 4>(simd, b0, b1, 32, &plan.mid_w[plan.mid_offsets[0]..]);
     } else {
-        radf4_stage_const::<S, F, F::Vec, 8, 4>(simd, b0, b1, &plan.mid_w[plan.mid_offsets[0]..]);
+        radf4_stage_const::<S, F, F::Vec, 8, 4>(
+            simd,
+            b0,
+            b1,
+            32,
+            &plan.mid_w[plan.mid_offsets[0]..],
+        );
     }
     radf4_last::<S, F, V>(simd, b1, output, 32, &plan.last_w);
     true
@@ -1105,12 +1533,18 @@ where
     ) else {
         return false;
     };
-    radf4_first::<S, F, V>(simd, input, b0, 64);
-    radf4_stage_const::<S, F, V, 4, 16>(simd, b0, b1, &plan.mid_w[plan.mid_offsets[0]..]);
+    radf4_first::<S, F, V>(simd, input, b0, 64, 64);
+    radf4_stage_const::<S, F, V, 4, 16>(simd, b0, b1, 64, &plan.mid_w[plan.mid_offsets[0]..]);
     if 4 >= V::LANES {
-        radf4_stage_const::<S, F, V, 16, 4>(simd, b1, b0, &plan.mid_w[plan.mid_offsets[1]..]);
+        radf4_stage_const::<S, F, V, 16, 4>(simd, b1, b0, 64, &plan.mid_w[plan.mid_offsets[1]..]);
     } else {
-        radf4_stage_const::<S, F, F::Vec, 16, 4>(simd, b1, b0, &plan.mid_w[plan.mid_offsets[1]..]);
+        radf4_stage_const::<S, F, F::Vec, 16, 4>(
+            simd,
+            b1,
+            b0,
+            64,
+            &plan.mid_w[plan.mid_offsets[1]..],
+        );
     }
     radf4_last::<S, F, V>(simd, b0, output, 64, &plan.last_w);
     true
@@ -1147,12 +1581,18 @@ where
     ) else {
         return false;
     };
-    radf8_first::<S, F, V>(simd, input, b0, 64);
-    radf4_stage_const::<S, F, V, 8, 16>(simd, b0, b1, &plan.mid_w[plan.mid_offsets[0]..]);
+    radf8_first::<S, F, V>(simd, input, b0, 64, 128);
+    radf4_stage_const::<S, F, V, 8, 16>(simd, b0, b1, 128, &plan.mid_w[plan.mid_offsets[0]..]);
     if 4 >= V::LANES {
-        radf4_stage_const::<S, F, V, 32, 4>(simd, b1, b0, &plan.mid_w[plan.mid_offsets[1]..]);
+        radf4_stage_const::<S, F, V, 32, 4>(simd, b1, b0, 128, &plan.mid_w[plan.mid_offsets[1]..]);
     } else {
-        radf4_stage_const::<S, F, F::Vec, 32, 4>(simd, b1, b0, &plan.mid_w[plan.mid_offsets[1]..]);
+        radf4_stage_const::<S, F, F::Vec, 32, 4>(
+            simd,
+            b1,
+            b0,
+            128,
+            &plan.mid_w[plan.mid_offsets[1]..],
+        );
     }
     radf4_last::<S, F, V>(simd, b0, output, 128, &plan.last_w);
     true
@@ -1189,19 +1629,26 @@ where
     ) else {
         return false;
     };
-    radf4_first::<S, F, V>(simd, input, b0, 256);
-    radf4_stage_const::<S, F, V, 4, 64>(simd, b0, b1, &plan.mid_w[plan.mid_offsets[0]..]);
-    radf4_stage_const::<S, F, V, 16, 16>(simd, b1, b0, &plan.mid_w[plan.mid_offsets[1]..]);
+    radf4_first::<S, F, V>(simd, input, b0, 256, 256);
+    radf4_stage_const::<S, F, V, 4, 64>(simd, b0, b1, 256, &plan.mid_w[plan.mid_offsets[0]..]);
+    radf4_stage_const::<S, F, V, 16, 16>(simd, b1, b0, 256, &plan.mid_w[plan.mid_offsets[1]..]);
     if 4 >= V::LANES {
-        radf4_stage_const::<S, F, V, 64, 4>(simd, b0, b1, &plan.mid_w[plan.mid_offsets[2]..]);
+        radf4_stage_const::<S, F, V, 64, 4>(simd, b0, b1, 256, &plan.mid_w[plan.mid_offsets[2]..]);
     } else {
-        radf4_stage_const::<S, F, F::Vec, 64, 4>(simd, b0, b1, &plan.mid_w[plan.mid_offsets[2]..]);
+        radf4_stage_const::<S, F, F::Vec, 64, 4>(
+            simd,
+            b0,
+            b1,
+            256,
+            &plan.mid_w[plan.mid_offsets[2]..],
+        );
     }
     radf4_last::<S, F, V>(simd, b1, output, 256, &plan.last_w);
     true
 }
 
-/// Specialized L1-resident forward RFFT for `N = 2048` (`f32` and `f64`), zero-init-free via workspace `[F; 2048]`.
+/// Specialized L1-resident forward RFFT for `N = 2048` (`f32` and `f64`).
+/// Uses quadrant stride padding (`qs = 512 + 8` for `f64`) to break 4096 B L1D 8-way set conflicts.
 #[inline(always)]
 pub(crate) fn execute_rfft_native_forward_order11<S, F, V>(
     simd: S,
@@ -1226,21 +1673,30 @@ where
     ) else {
         return false;
     };
-    let (Ok(b0), Ok(b1)) = (
-        <&mut [F; 2048]>::try_from(&mut buf0[..2048]),
-        <&mut [F; 2048]>::try_from(&mut rest[..2048]),
-    ) else {
-        return false;
-    };
-    radf8_first::<S, F, V>(simd, input, b0, 256);
-    radf4_stage_const::<S, F, V, 8, 64>(simd, b0, b1, &plan.mid_w[plan.mid_offsets[0]..]);
-    radf4_stage_const::<S, F, V, 32, 16>(simd, b1, b0, &plan.mid_w[plan.mid_offsets[1]..]);
+    let q = 512usize;
+    let qs = q + native_rfft_quad_pad::<F>(q);
+    let buf_len = 4 * qs;
+    let b0 = &mut buf0[..buf_len];
+    let b1 = &mut rest[..buf_len];
+    radf8_first::<S, F, V>(simd, input, b0, 256, qs);
+    radf4_stage_const::<S, F, V, 8, 64>(simd, b0, b1, qs, &plan.mid_w[plan.mid_offsets[0]..]);
+    radf4_stage_const::<S, F, V, 32, 16>(simd, b1, b0, qs, &plan.mid_w[plan.mid_offsets[1]..]);
     if 4 >= V::LANES {
-        radf4_stage_const::<S, F, V, 128, 4>(simd, b0, b1, &plan.mid_w[plan.mid_offsets[2]..]);
+        radf4_stage_const::<S, F, V, 128, 4>(simd, b0, b1, qs, &plan.mid_w[plan.mid_offsets[2]..]);
     } else {
-        radf4_stage_const::<S, F, F::Vec, 128, 4>(simd, b0, b1, &plan.mid_w[plan.mid_offsets[2]..]);
+        radf4_stage_const::<S, F, F::Vec, 128, 4>(
+            simd,
+            b0,
+            b1,
+            qs,
+            &plan.mid_w[plan.mid_offsets[2]..],
+        );
     }
-    radf4_last::<S, F, V>(simd, b1, output, 512, &plan.last_w);
+    if qs > q {
+        radf4_last_strided::<S, F, V>(simd, b1, output, 512, qs, &plan.last_w);
+    } else {
+        radf4_last::<S, F, V>(simd, b1, output, 512, &plan.last_w);
+    }
     true
 }
 
@@ -1271,16 +1727,23 @@ where
     ) else {
         return false;
     };
-    let buf0 = &mut buf0[..n];
-    let buf1 = &mut rest[..n];
+    let q = n / 4;
+    let qs = q + native_rfft_quad_pad::<F>(q);
+    let buf_len = 4 * qs;
+    let Some(buf0) = buf0.get_mut(..buf_len) else {
+        return false;
+    };
+    let Some(buf1) = rest.get_mut(..buf_len) else {
+        return false;
+    };
 
     let mut m = if order.is_multiple_of(2) {
         let l1_out = n / 4;
-        radf4_first::<S, F, V>(simd, input, buf0, l1_out);
+        radf4_first::<S, F, V>(simd, input, buf0, l1_out, qs);
         4
     } else {
         let l1_out = n / 8;
-        radf8_first::<S, F, V>(simd, input, buf0, l1_out);
+        radf8_first::<S, F, V>(simd, input, buf0, l1_out, qs);
         8
     };
     let mut l1 = n / m;
@@ -1288,7 +1751,9 @@ where
 
     for &w_off in &plan.mid_offsets {
         let l1_out = l1 / 4;
-        let stage_w = &plan.mid_w[w_off..];
+        let Some(stage_w) = plan.mid_w.get(w_off..) else {
+            return false;
+        };
         let (src, dst) = if in_buf0 {
             (&buf0[..], &mut buf1[..])
         } else {
@@ -1296,10 +1761,10 @@ where
         };
 
         if l1_out >= V::LANES {
-            radf4_stage::<S, F, V>(simd, src, dst, m, l1_out, stage_w);
+            radf4_stage_generic::<S, F, V>(simd, src, dst, m, l1_out, qs, stage_w);
         } else {
             // l1_out == 4 on f32x8 (V::LANES == 8): execute exact-width 128-bit f32x4 stage.
-            radf4_stage::<S, F, F::Vec>(simd, src, dst, m, l1_out, stage_w);
+            radf4_stage_generic::<S, F, F::Vec>(simd, src, dst, m, 4, qs, stage_w);
         }
 
         m *= 4;
@@ -1308,7 +1773,7 @@ where
     }
 
     let last_src = if in_buf0 { &buf0[..] } else { &buf1[..] };
-    radf4_last::<S, F, V>(simd, last_src, output, m, &plan.last_w);
+    radf4_last_strided::<S, F, V>(simd, last_src, output, m, qs, &plan.last_w);
     true
 }
 
@@ -2658,12 +3123,13 @@ where
     }
     let mut buf0 = [F::ZERO; 64];
     let mut buf1 = [F::ZERO; 64];
-    radf4_first::<S, F, V>(simd, input, &mut buf0, 16);
+    radf4_first::<S, F, V>(simd, input, &mut buf0, 16, 16);
     if 4 >= V::LANES {
         radf4_stage_const::<S, F, V, 4, 4>(
             simd,
             &buf0,
             &mut buf1,
+            16,
             &plan.mid_w[plan.mid_offsets[0]..],
         );
     } else {
@@ -2671,6 +3137,7 @@ where
             simd,
             &buf0,
             &mut buf1,
+            16,
             &plan.mid_w[plan.mid_offsets[0]..],
         );
     }
@@ -2713,12 +3180,18 @@ where
     ) else {
         return false;
     };
-    radf4_first::<S, F, V>(simd, input, b0, 64);
-    radf4_stage_const::<S, F, V, 4, 16>(simd, b0, b1, &plan.mid_w[plan.mid_offsets[0]..]);
+    radf4_first::<S, F, V>(simd, input, b0, 64, 64);
+    radf4_stage_const::<S, F, V, 4, 16>(simd, b0, b1, 64, &plan.mid_w[plan.mid_offsets[0]..]);
     if 4 >= V::LANES {
-        radf4_stage_const::<S, F, V, 16, 4>(simd, b1, b0, &plan.mid_w[plan.mid_offsets[1]..]);
+        radf4_stage_const::<S, F, V, 16, 4>(simd, b1, b0, 64, &plan.mid_w[plan.mid_offsets[1]..]);
     } else {
-        radf4_stage_const::<S, F, F::Vec, 16, 4>(simd, b1, b0, &plan.mid_w[plan.mid_offsets[1]..]);
+        radf4_stage_const::<S, F, F::Vec, 16, 4>(
+            simd,
+            b1,
+            b0,
+            64,
+            &plan.mid_w[plan.mid_offsets[1]..],
+        );
     }
     radf4_last_unordered::<S, F, V>(simd, b0, output, 64, &plan.last_w);
     true
@@ -2755,12 +3228,18 @@ where
     ) else {
         return false;
     };
-    radf8_first::<S, F, V>(simd, input, b0, 64);
-    radf4_stage_const::<S, F, V, 8, 16>(simd, b0, b1, &plan.mid_w[plan.mid_offsets[0]..]);
+    radf8_first::<S, F, V>(simd, input, b0, 64, 128);
+    radf4_stage_const::<S, F, V, 8, 16>(simd, b0, b1, 128, &plan.mid_w[plan.mid_offsets[0]..]);
     if 4 >= V::LANES {
-        radf4_stage_const::<S, F, V, 32, 4>(simd, b1, b0, &plan.mid_w[plan.mid_offsets[1]..]);
+        radf4_stage_const::<S, F, V, 32, 4>(simd, b1, b0, 128, &plan.mid_w[plan.mid_offsets[1]..]);
     } else {
-        radf4_stage_const::<S, F, F::Vec, 32, 4>(simd, b1, b0, &plan.mid_w[plan.mid_offsets[1]..]);
+        radf4_stage_const::<S, F, F::Vec, 32, 4>(
+            simd,
+            b1,
+            b0,
+            128,
+            &plan.mid_w[plan.mid_offsets[1]..],
+        );
     }
     radf4_last_unordered::<S, F, V>(simd, b0, output, 128, &plan.last_w);
     true
@@ -2793,16 +3272,21 @@ where
     ) else {
         return false;
     };
-    let buf0 = &mut buf0[..n];
-    let buf1 = &mut rest[..n];
+    let q = n / 4;
+    let Some(buf0) = buf0.get_mut(..n) else {
+        return false;
+    };
+    let Some(buf1) = rest.get_mut(..n) else {
+        return false;
+    };
 
     let mut m = if order.is_multiple_of(2) {
         let l1_out = n / 4;
-        radf4_first::<S, F, V>(simd, input, buf0, l1_out);
+        radf4_first::<S, F, V>(simd, input, buf0, l1_out, q);
         4
     } else {
         let l1_out = n / 8;
-        radf8_first::<S, F, V>(simd, input, buf0, l1_out);
+        radf8_first::<S, F, V>(simd, input, buf0, l1_out, q);
         8
     };
     let mut l1 = n / m;
@@ -2810,7 +3294,9 @@ where
 
     for &w_off in &plan.mid_offsets {
         let l1_out = l1 / 4;
-        let stage_w = &plan.mid_w[w_off..];
+        let Some(stage_w) = plan.mid_w.get(w_off..) else {
+            return false;
+        };
         let (src, dst) = if in_buf0 {
             (&buf0[..], &mut buf1[..])
         } else {
@@ -2818,9 +3304,9 @@ where
         };
 
         if l1_out >= V::LANES {
-            radf4_stage::<S, F, V>(simd, src, dst, m, l1_out, stage_w);
+            radf4_stage_generic::<S, F, V>(simd, src, dst, m, l1_out, q, stage_w);
         } else {
-            radf4_stage::<S, F, F::Vec>(simd, src, dst, m, l1_out, stage_w);
+            radf4_stage_generic::<S, F, F::Vec>(simd, src, dst, m, l1_out, q, stage_w);
         }
 
         m *= 4;

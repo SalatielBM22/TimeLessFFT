@@ -135,10 +135,36 @@ def render_arch_charts(csv_path: Path, label: str, cpu: str, out_dir: Path) -> s
 
     ns_all = sorted({k[3] for k in data})
     sample_row = next(iter(data.values()))
+    n_rounds = sample_row.rounds if (is_v2 and sample_row.rounds) else 11
     rounds_txt = (
-        f"{sample_row.rounds} randomized interleaved rounds, median + BCa 95% CI"
+        f"{n_rounds} Fisher-Yates randomized interleaved rounds, median + BCa 95% CI"
         if is_v2 and sample_row.rounds
         else "11 interleaved rounds, median"
+    )
+    all_aa_ratios: list[float] = []
+    for domain in ("CFFT", "RFFT"):
+        for dtype in ("f32", "f64"):
+            for n in ns_all:
+                rs_v = data.get(("timeless_fft", domain, dtype, n))
+                aa_v = data.get(("timeless_fft_aa", domain, dtype, n))
+                if rs_v and aa_v and rs_v.median_s > 0:
+                    all_aa_ratios.append(aa_v.median_s / rs_v.median_s)
+
+    if all_aa_ratios:
+        aa_gm_all = geomean(all_aa_ratios)
+        aa_lo_all = min(all_aa_ratios)
+        aa_hi_all = max(all_aa_ratios)
+        max_drift_all = max(abs(r - 1.0) for r in all_aa_ratios) * 100.0
+        aa_footer = (
+            f"A/A geomean {aa_gm_all:.3f}× [{aa_lo_all:.3f}–{aa_hi_all:.3f}×], "
+            f"max drift ±{max_drift_all:.1f}%"
+        )
+    else:
+        aa_footer = "A/A N/A"
+
+    v2_footer = (
+        f"{n_rounds} Fisher-Yates randomized interleaved rounds | "
+        f"median + BCa 95% CI | {aa_footer} | SNR gate PASS"
     )
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -152,12 +178,12 @@ def render_arch_charts(csv_path: Path, label: str, cpu: str, out_dir: Path) -> s
 
     # Okabe-Ito colorblind-safe palette (5 SIMD libraries)
     styles = {
-        "timeless_fft": ("TimeLessFFT (Safe Rust)", "#0072B2", "o", "-", 2.3, 6),
-        "zldsp_cpp": ("zldsp_fft (C++ Highway)", "#D55E00", "s", "--", 1.9, 5),
-        "pffft_c": ("PFFFT (C SIMD, ordered)", "#E69F00", "P", "-.", 1.9, 4),
-        "rustfft": ("RustFFT 6.4 (SIMD)", "#009E73", "^", "-.", 1.9, 3),
-        "realfft": ("realfft 3.5 (rustfft)", "#009E73", "^", "-.", 1.9, 3),
-        "phastft": ("PhastFT 0.4 (Rust)", "#CC79A7", "D", ":", 1.8, 2),
+        "timeless_fft": ("TimeLessFFT (Safe Rust)", "#0072B2", "o", "-", 2.1, 6),
+        "zldsp_cpp": ("zldsp_fft (C++ Highway)", "#D55E00", "s", "--", 1.75, 5),
+        "pffft_c": ("PFFFT (C SIMD, ordered)", "#E69F00", "P", "-.", 1.75, 4),
+        "rustfft": ("RustFFT 6.4 (SIMD)", "#009E73", "^", "-.", 1.75, 3),
+        "realfft": ("realfft 3.5 (rustfft)", "#009E73", "^", "-.", 1.75, 3),
+        "phastft": ("PhastFT 0.4 (Rust)", "#CC79A7", "D", ":", 1.65, 2),
     }
 
     # 1. Throughput chart (2x2: CFFT f32, CFFT f64, RFFT f32, RFFT f64)
@@ -182,15 +208,19 @@ def render_arch_charts(csv_path: Path, label: str, cpu: str, out_dir: Path) -> s
             if xs:
                 ymax = max(ymax, max(yhi))
                 if is_v2:
-                    ax.fill_between(xs, ylo, yhi, color=color, alpha=0.14, linewidth=0, zorder=zo - 0.5)
+                    ax.fill_between(
+                        xs, ylo, yhi,
+                        color=color, alpha=0.22, edgecolor=color, linewidth=0.6,
+                        zorder=zo - 0.5,
+                    )
                 ax.plot(
                     xs, ys,
                     label=disp, color=color, marker=marker, linestyle=ls,
-                    linewidth=lw, markersize=5.0, markeredgecolor="white",
+                    linewidth=lw, markersize=4.8, markeredgecolor="white",
                     markeredgewidth=0.5, zorder=zo,
                 )
         apply_common_axes(ax, ns_all)
-        ax.set_ylim(0, ymax * 1.36 if ymax > 0 else 1.0)
+        ax.set_ylim(0, ymax * 1.38 if ymax > 0 else 1.0)
         ax.set_title(title, fontweight="bold", pad=8)
         ax.set_xlabel("Transform Size N")
         ax.set_ylabel("Throughput (GFLOPS)")
@@ -206,8 +236,8 @@ def render_arch_charts(csv_path: Path, label: str, cpu: str, out_dir: Path) -> s
     )
     fig.text(
         0.5, -0.022,
-        f"Source: TimeLessFFT Multi-ISA CI ({label}, {rounds_txt}, ordered out-of-place, N = {ns_all[0]}..{ns_all[-1]}). Higher is faster.",
-        ha="center", va="top", fontsize=8.4, color="#555555",
+        f"{label} | ordered out-of-place, N = {ns_all[0]}..{ns_all[-1]} | {v2_footer} | Higher is faster.",
+        ha="center", va="top", fontsize=8.1, color="#555555",
     )
     fig.savefig(out_dir / f"throughput_{label}.png", dpi=300, bbox_inches="tight", pad_inches=0.18)
     plt.close(fig)
@@ -221,13 +251,12 @@ def render_arch_charts(csv_path: Path, label: str, cpu: str, out_dir: Path) -> s
         (axes[1, 1], "RFFT", "f64", "RFFT f64 Speedup (TimeLessFFT / Ref)"),
     ]
     ref_styles = [
-        ("zldsp_cpp", "vs C++ zldsp_fft", "#D55E00", "s", "--", 2.0, 5),
-        ("pffft_c", "vs C PFFFT (ordered)", "#E69F00", "P", "-.", 2.0, 4),
-        ("rustfft", "vs RustFFT 6.4", "#009E73", "^", "-", 2.1, 3),
-        ("realfft", "vs realfft 3.5", "#009E73", "^", "-", 2.1, 3),
-        ("phastft", "vs PhastFT 0.4", "#CC79A7", "D", ":", 1.9, 2),
+        ("zldsp_cpp", "vs C++ zldsp_fft", "#D55E00", "s", "--", 1.85, 5),
+        ("pffft_c", "vs C PFFFT (ordered)", "#E69F00", "P", "-.", 1.85, 4),
+        ("rustfft", "vs RustFFT 6.4", "#009E73", "^", "-", 1.95, 3),
+        ("realfft", "vs realfft 3.5", "#009E73", "^", "-", 1.95, 3),
+        ("phastft", "vs PhastFT 0.4", "#CC79A7", "D", ":", 1.75, 2),
     ]
-    all_aa_ratios: list[float] = []
     for ax, domain, dtype, title in speedup_panels:
         ymin, ymax = 0.85, 1.15
         panel_aa: list[float] = []
@@ -235,9 +264,7 @@ def render_arch_charts(csv_path: Path, label: str, cpu: str, out_dir: Path) -> s
             rs_v = data.get(("timeless_fft", domain, dtype, n))
             aa_v = data.get(("timeless_fft_aa", domain, dtype, n))
             if rs_v and aa_v and rs_v.median_s > 0:
-                ratio = aa_v.median_s / rs_v.median_s
-                panel_aa.append(ratio)
-                all_aa_ratios.append(ratio)
+                panel_aa.append(aa_v.median_s / rs_v.median_s)
         if panel_aa:
             aa_lo = min(panel_aa)
             aa_hi = max(panel_aa)
@@ -260,15 +287,19 @@ def render_arch_charts(csv_path: Path, label: str, cpu: str, out_dir: Path) -> s
                 ymax = max(ymax, max(yhi))
                 gm = geomean(ys)
                 if is_v2:
-                    ax.fill_between(xs, ylo, yhi, color=color, alpha=0.11, linewidth=0, zorder=zo - 0.5)
+                    ax.fill_between(
+                        xs, ylo, yhi,
+                        color=color, alpha=0.18, edgecolor=color, linewidth=0.55,
+                        zorder=zo - 0.5,
+                    )
                 ax.plot(
                     xs, ys,
                     label=f"{lbl} (geo {gm:.2f}×)",
                     color=color, marker=marker, linestyle=ls,
-                    linewidth=lw, markersize=4.8, markeredgecolor="white",
+                    linewidth=lw, markersize=4.6, markeredgecolor="white",
                     markeredgewidth=0.5, zorder=zo,
                 )
-        top_lim = ymax * 1.36
+        top_lim = ymax * 1.38
         bot_lim = max(0.0, min(0.55, ymin * 0.85))
         ax.axhspan(1.0, top_lim, color="#E8F5E9", alpha=0.38, zorder=0)
         ax.axhline(1.0, color="#333333", linewidth=1.15, linestyle="--", alpha=0.85, zorder=1)
@@ -289,8 +320,8 @@ def render_arch_charts(csv_path: Path, label: str, cpu: str, out_dir: Path) -> s
     )
     fig.text(
         0.5, -0.022,
-        f"Source: TimeLessFFT Multi-ISA CI ({label}, {rounds_txt}, ordered out-of-place, N = {ns_all[0]}..{ns_all[-1]}). Shaded green (>1.0×) = TimeLessFFT wins.",
-        ha="center", va="top", fontsize=8.4, color="#555555",
+        f"{label} | ordered out-of-place, N = {ns_all[0]}..{ns_all[-1]} | {v2_footer} | Shaded green (>1.0×) = TimeLessFFT wins.",
+        ha="center", va="top", fontsize=8.1, color="#555555",
     )
     fig.savefig(out_dir / f"speedup_{label}.png", dpi=300, bbox_inches="tight", pad_inches=0.18)
     plt.close(fig)

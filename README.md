@@ -22,20 +22,20 @@
 | Arbitrary non-power-of-two `N` | No (`2^k` only) | Yes | No (`2^k` only) | `2^a 3^b 5^c` | Yes |
 | License | **Apache-2.0** | MIT / Apache-2.0 | MIT | BSD-like | GPL-2.0 / Commercial |
 
-## Benchmarks (`N = 64..65536`, 11 Interleaved Rounds)
+## Benchmarks (`N = 64..65536`, 31 Fisher-Yates Randomized Interleaved Rounds)
 
-All CI runners and physical hosts run the **same unified harness** (`benches/compare_cpp/` + `benches/compare_rs/`, ordered out-of-place single-threaded contract, geometric-mean speedup across `N = 64..65536`) against C++ `zldsp_fft`, C `PFFFT` (ordered), `RustFFT 6.4.1`, `realfft 3.5.1`, and `PhastFT 0.4.1`.
+All CI runners and physical hosts run the **same unified v2 single-process FFI harness** (`benches/compare_cpp/cpp_bench_ffi.cpp` linked statically into `benches/compare_rs/`, ordered out-of-place single-threaded contract, 31 Fisher-Yates randomized interleaved rounds, A/A noise-floor band, BCa 95% bootstrap CI, pre-timing SNR equivalence gate, and `manifest.json` provenance) against C++ `zldsp_fft`, C `PFFFT` (ordered), `RustFFT 6.4.1`, `realfft 3.5.1`, and `PhastFT 0.4.1`.
 
 ### Multi-ISA CI & Physical Host Overview (`CFFT` / `RFFT` Geo Mean)
 
 <!-- BENCH_SYNC:START -->
 | Target (Hardware) | Peak `RFFT f32` | `CFFT f32` (C++ / PFFFT / RustFFT / PhastFT) | `CFFT f64` (C++ / PFFFT / RustFFT / PhastFT) | `RFFT f32` (C++ / PFFFT / realfft / PhastFT) | `RFFT f64` (C++ / PFFFT / realfft / PhastFT) |
 | :--- | ---: | :---: | :---: | :---: | :---: |
-| **CI `x86_64-sse42`** (AMD EPYC 9V74 80-Core Processor, runtime AVX2) | **56.03 GFLOPS** | **`1.06×`** / **`1.15×`** / **`1.09×`** / **`1.45×`** | **`1.22×`** / `0.92×` / **`1.38×`** / **`1.60×`** | **`1.10×`** / **`1.02×`** / **`1.59×`** / **`1.70×`** | **`1.27×`** / `0.81×` / **`1.44×`** / **`1.70×`** |
-| **CI `x86_64-avx2-fma-256bit`** (AMD EPYC 9V74 80-Core Processor) | **56.24 GFLOPS** | **`1.04×`** / **`1.14×`** / **`1.05×`** / **`1.46×`** | **`1.23×`** / `0.94×` / **`1.35×`** / **`1.56×`** | **`1.11×`** / **`1.05×`** / **`1.60×`** / **`1.64×`** | **`1.27×`** / `0.79×` / **`1.46×`** / **`1.68×`** |
-| **CI `aarch64-neon-128bit`** (Neoverse-V3) | **26.37 GFLOPS** | `0.92×` / `0.99×` / **`1.43×`** / **`1.35×`** | **`1.07×`** / **`1.06×`** / **`1.54×`** / **`1.58×`** | **`1.18×`** / `0.92×` / **`2.12×`** / **`1.64×`** | **`1.24×`** / `0.91×` / **`1.81×`** / **`1.69×`** |
-| **Host `ryzen-2300u-zen1-avx2`** (Zen 1, core 2) | **25.61 GFLOPS** | `0.83×` / `0.87×` / **`1.13×`** / **`1.40×`** | `0.89×` / `0.98×` / **`1.14×`** / **`1.50×`** | `0.91×` / `0.85×` / **`1.52×`** / **`1.68×`** | `0.99×` / `0.91×` / **`1.34×`** / **`1.73×`** |
-| **Host `cortex-a78-neon-128bit`** (Dimensity 7030, `cpu7`) | **19.79 GFLOPS** | `0.91×` / `0.88×` / **`1.35×`** / **`1.30×`** | **`1.01×`** / `0.91×` / **`1.36×`** / **`1.43×`** | **`1.08×`** / `0.94×` / **`2.04×`** / **`1.63×`** | **`1.09×`** / `0.84×` / **`1.66×`** / **`1.57×`** |
+| **CI `x86_64-sse42`** (Intel(R) Xeon(R) 6975P-C, runtime AVX2) | **61.89 GFLOPS** | `0.90×` / `0.95×` / `0.76×` / **`1.41×`** | `0.99×` / `0.68×` / `0.80×` / **`1.21×`** | **`1.12×`** / **`1.07×`** / **`1.43×`** / **`1.80×`** | **`1.37×`** / `0.79×` / **`1.31×`** / **`1.68×`** |
+| **CI `x86_64-avx2-fma-256bit`** (Intel(R) Xeon(R) 6973P-C) | **65.38 GFLOPS** | `0.91×` / `0.95×` / `0.77×` / **`1.39×`** | `0.96×` / `0.68×` / `0.79×` / **`1.18×`** | **`1.10×`** / **`1.04×`** / **`1.43×`** / **`1.78×`** | **`1.36×`** / `0.80×` / **`1.29×`** / **`1.70×`** |
+| **CI `aarch64-neon-128bit`** (Neoverse-V3) | **26.34 GFLOPS** | `0.92×` / `0.99×` / **`1.43×`** / **`1.34×`** | **`1.07×`** / **`1.06×`** / **`1.54×`** / **`1.58×`** | **`1.19×`** / `0.93×` / **`2.12×`** / **`1.64×`** | **`1.23×`** / `0.91×` / **`1.79×`** / **`1.68×`** |
+| **Host `ryzen-2300u-zen1-avx2`** (Zen 1, core 2) | **22.82 GFLOPS** | `0.83×` / `0.87×` / **`1.12×`** / **`1.37×`** | `0.91×` / `0.99×` / **`1.12×`** / **`1.49×`** | `0.94×` / `0.88×` / **`1.61×`** / **`1.72×`** | **`1.06×`** / `0.99×` / **`1.44×`** / **`1.84×`** |
+| **Host `cortex-a78-neon-128bit`** (Dimensity 7030, `cpu7`) | **19.72 GFLOPS** | `0.94×` / `0.89×` / **`1.35×`** / **`1.32×`** | **`1.02×`** / `0.91×` / **`1.37×`** / **`1.44×`** | **`1.08×`** / `0.94×` / **`2.02×`** / **`1.61×`** | **`1.10×`** / `0.83×` / **`1.66×`** / **`1.58×`** |
 <!-- BENCH_SYNC:END -->
 
 ### Frequency-Domain Convolution (`zconvolve_accumulate` vs. PFFFT Unordered)
@@ -47,7 +47,7 @@ Full `forward_unordered` + `zconvolve_accumulate` + `backward_unordered` pipelin
 | **`f32`** | **`1.119×`** (`+11.9%`) | **`1.079×`** (`1.08×`) | `1.229×` (`N = 512`) / `1.459×` on Cortex-A78 NEON |
 | **`f64`** | **`1.148×`** (`+14.8%`) | **`1.104×`** (`1.10×`, 9/9 wins) | `1.242×` (`N = 512`) / `1.159×` on Cortex-A78 NEON |
 
-![Throughput — x86_64-sse42 (EPYC 9V45, runtime AVX2)](https://raw.githubusercontent.com/SalatielBM22/TimeLessFFT/main/docs/benchmarks/ci/x86_64-sse42/throughput_x86_64-sse42.png)
+![Throughput — x86_64-sse42 (AMD EPYC 9V74 80-Core Processor, runtime AVX2)](./docs/benchmarks/ci/x86_64-sse42/throughput_x86_64-sse42.png)
 
 See [`docs/benchmarks/README.md`](https://github.com/SalatielBM22/TimeLessFFT/blob/main/docs/benchmarks/README.md) for all 300 DPI throughput & speedup charts, raw CSVs, and per-size unordered convolution tables, and [`docs/ARCHITECTURE_AND_LIMITATIONS.md`](https://github.com/SalatielBM22/TimeLessFFT/blob/main/docs/ARCHITECTURE_AND_LIMITATIONS.md) for architecture details and known limitations.
 
