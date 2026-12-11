@@ -642,6 +642,25 @@ fn radf4_stage<S: Simd, F: Float, V: SimdVec<S, F>>(
     }
 }
 
+/// Out-of-line SIMD wrapper for `radf4_stage` used by generic `N >= 1024..32768` loops.
+/// Prevents LLVM from inlining all 4 `l1_out` specializations into `run_generic` (which inflated
+/// AVX2/AVX-512 stack frames > 2048 B and exposed inner-loop panic edges on ARM64 NEON).
+#[inline(never)]
+fn radf4_stage_generic<S: Simd, F: Float, V: SimdVec<S, F>>(
+    simd: S,
+    src: &[F],
+    dst: &mut [F],
+    m: usize,
+    l1_out: usize,
+    qs: usize,
+    stage_w: &[F],
+) {
+    simd.vectorize(
+        #[inline(always)]
+        || radf4_stage::<S, F, V>(simd, src, dst, m, l1_out, qs, stage_w),
+    );
+}
+
 #[inline(always)]
 #[allow(clippy::too_many_arguments)]
 fn radf4_stage_k_const<S: Simd, F: Float, V: SimdVec<S, F>, const L1_OUT: usize>(
@@ -1060,8 +1079,23 @@ fn radf4_last<S: Simd, F: Float, V: NativeRfftVec<S, F>>(
 }
 
 /// Quadrant-strided `radf4_last` (`qs > m`) for L1D-conflict-free `rfft_native` (`N >= 2048 f64` / `4096 f32`).
-#[inline(always)]
+#[inline(never)]
 fn radf4_last_strided<S: Simd, F: Float, V: NativeRfftVec<S, F>>(
+    simd: S,
+    src: &[F],
+    output: &mut ComplexOut<'_, F>,
+    m: usize,
+    qs: usize,
+    last_w: &[F],
+) {
+    simd.vectorize(
+        #[inline(always)]
+        || radf4_last_strided_inner::<S, F, V>(simd, src, output, m, qs, last_w),
+    );
+}
+
+#[inline(always)]
+fn radf4_last_strided_inner<S: Simd, F: Float, V: NativeRfftVec<S, F>>(
     simd: S,
     src: &[F],
     output: &mut ComplexOut<'_, F>,
@@ -1696,8 +1730,12 @@ where
     let q = n / 4;
     let qs = q + native_rfft_quad_pad::<F>(q);
     let buf_len = 4 * qs;
-    let buf0 = &mut buf0[..buf_len];
-    let buf1 = &mut rest[..buf_len];
+    let Some(buf0) = buf0.get_mut(..buf_len) else {
+        return false;
+    };
+    let Some(buf1) = rest.get_mut(..buf_len) else {
+        return false;
+    };
 
     let mut m = if order.is_multiple_of(2) {
         let l1_out = n / 4;
@@ -1713,7 +1751,9 @@ where
 
     for &w_off in &plan.mid_offsets {
         let l1_out = l1 / 4;
-        let stage_w = &plan.mid_w[w_off..];
+        let Some(stage_w) = plan.mid_w.get(w_off..) else {
+            return false;
+        };
         let (src, dst) = if in_buf0 {
             (&buf0[..], &mut buf1[..])
         } else {
@@ -1721,10 +1761,10 @@ where
         };
 
         if l1_out >= V::LANES {
-            radf4_stage::<S, F, V>(simd, src, dst, m, l1_out, qs, stage_w);
+            radf4_stage_generic::<S, F, V>(simd, src, dst, m, l1_out, qs, stage_w);
         } else {
             // l1_out == 4 on f32x8 (V::LANES == 8): execute exact-width 128-bit f32x4 stage.
-            radf4_stage::<S, F, F::Vec>(simd, src, dst, m, 4, qs, stage_w);
+            radf4_stage_generic::<S, F, F::Vec>(simd, src, dst, m, 4, qs, stage_w);
         }
 
         m *= 4;
@@ -3233,8 +3273,12 @@ where
         return false;
     };
     let q = n / 4;
-    let buf0 = &mut buf0[..n];
-    let buf1 = &mut rest[..n];
+    let Some(buf0) = buf0.get_mut(..n) else {
+        return false;
+    };
+    let Some(buf1) = rest.get_mut(..n) else {
+        return false;
+    };
 
     let mut m = if order.is_multiple_of(2) {
         let l1_out = n / 4;
@@ -3250,7 +3294,9 @@ where
 
     for &w_off in &plan.mid_offsets {
         let l1_out = l1 / 4;
-        let stage_w = &plan.mid_w[w_off..];
+        let Some(stage_w) = plan.mid_w.get(w_off..) else {
+            return false;
+        };
         let (src, dst) = if in_buf0 {
             (&buf0[..], &mut buf1[..])
         } else {
@@ -3258,9 +3304,9 @@ where
         };
 
         if l1_out >= V::LANES {
-            radf4_stage::<S, F, V>(simd, src, dst, m, l1_out, q, stage_w);
+            radf4_stage_generic::<S, F, V>(simd, src, dst, m, l1_out, q, stage_w);
         } else {
-            radf4_stage::<S, F, F::Vec>(simd, src, dst, m, l1_out, q, stage_w);
+            radf4_stage_generic::<S, F, F::Vec>(simd, src, dst, m, l1_out, q, stage_w);
         }
 
         m *= 4;
