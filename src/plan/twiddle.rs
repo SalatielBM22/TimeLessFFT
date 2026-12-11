@@ -357,6 +357,39 @@ pub(crate) fn generate_rfft_pre_post_w<F: Float>(cfft_order: usize, max_lanes: u
     w
 }
 
+/// Generate `k = 0`-aligned RFFT post-processing twiddles packed by SIMD block width
+/// (`k in 0..cfft_size/2`) for fused Stockham last-pass RFFT unpack.
+pub(crate) fn generate_rfft_fused_w<F: Float>(cfft_order: usize, lanes: usize) -> Vec<F> {
+    let cfft_size = 1usize << cfft_order;
+    let rfft_size = cfft_size << 1;
+    let num_elements = cfft_size / 2;
+    if num_elements < lanes {
+        return Vec::new();
+    }
+    let mut w = vec![F::ZERO; num_elements * 2];
+
+    let mut write = |k: usize, p: Pair<F>| {
+        let block = k / lanes;
+        let lane = k % lanes;
+        let offset = block * 2 * lanes + lane;
+        w[offset] = p.c;
+        w[offset + lanes] = p.s;
+    };
+
+    let roots = SplitTable::new(rfft_size, num_elements / 2, F::IS_F32);
+    for k in 1..=(num_elements / 2) {
+        let a = roots.octant_anchor::<F>(k);
+        write(k, rfft_weights_anchor::<F>(a));
+        if k != num_elements - k {
+            write(
+                num_elements - k,
+                rfft_weights_anchor::<F>(Anchor { c: a.s, s: a.c }),
+            );
+        }
+    }
+    w
+}
+
 /// Active SIMD lane width for RFFT pre/post loops (matches `dispatch_rfft_tag`).
 #[inline(always)]
 pub(crate) fn rfft_lanes_for_order(cfft_order: usize, max_lanes: usize) -> usize {

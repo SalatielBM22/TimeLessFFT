@@ -157,7 +157,7 @@ use kernels::execute::{
     execute_rfft_forward_post, execute_rfft_forward_post_inplace,
     execute_rfft_forward_sqr_mag_post,
 };
-use plan::twiddle::generate_rfft_pre_post_w;
+use plan::twiddle::{generate_rfft_fused_w, generate_rfft_pre_post_w};
 use plan::{CfftState, get_cache_color_padding};
 use simd::{FloatSimd, SimdPreferredWidth, level_uses_256};
 use types::{ComplexIn, ComplexOut};
@@ -427,6 +427,7 @@ pub struct Rfft<F: Float> {
     state: CfftState<F>,
     rfft_size: usize,
     rfft_w: Vec<F>,
+    rfft_w_k0: Vec<F>,
     rfft_buf_re: Vec<F>,
     rfft_buf_im: Vec<F>,
     unordered_re: Vec<F>,
@@ -477,6 +478,15 @@ where
         };
         let rfft_w = generate_rfft_pre_post_w::<F>(cfft_order, max_lanes);
         let native_plan = NativeRfftPlan::new(order, max_lanes);
+        let rfft_w_k0 = if native_plan.is_none()
+            && state.num_macro_stages == 0
+            && state.bailey.is_none()
+            && cfft_order >= 9
+        {
+            generate_rfft_fused_w::<F>(cfft_order, max_lanes)
+        } else {
+            Vec::new()
+        };
         if native_plan.is_some() && order >= crate::kernels::rfft_native::NATIVE_RFFT_MIN_ORDER {
             let need = crate::kernels::rfft_native::native_rfft_workspace_len::<F>(rfft_size);
             if state.workspace.len() < need {
@@ -493,6 +503,7 @@ where
             state,
             rfft_size,
             rfft_w,
+            rfft_w_k0,
             rfft_buf_re: vec![F::ZERO; buf_len],
             rfft_buf_im: vec![F::ZERO; buf_len],
             unordered_re,
@@ -552,6 +563,7 @@ where
             &mut self.rfft_buf_im[..cfft_size],
             &mut out,
             &self.rfft_w,
+            &self.rfft_w_k0,
         );
         Ok(())
     }
@@ -594,6 +606,7 @@ where
             &mut self.rfft_buf_im[..cfft_size],
             &mut out,
             &self.rfft_w,
+            &self.rfft_w_k0,
         );
         Ok(())
     }
@@ -853,6 +866,7 @@ where
                 &mut self.rfft_buf_im[..cfft_size],
                 &mut out,
                 &self.rfft_w,
+                &self.rfft_w_k0,
             );
         }
         let half = cfft_size - 1;
@@ -1098,6 +1112,7 @@ pub trait FloatSimdSealed: Float {
         dft_ab: &mut [Self],
         scaling: Self,
     );
+    #[allow(clippy::too_many_arguments)]
     fn dispatch_rfft_forward(
         level: Level,
         state: &mut CfftState<Self>,
@@ -1106,6 +1121,7 @@ pub trait FloatSimdSealed: Float {
         buf_im: &mut [Self],
         output: &mut ComplexOut<'_, Self>,
         rfft_w: &[Self],
+        rfft_w_k0: &[Self],
     );
 
     fn dispatch_rfft_backward(
@@ -1548,6 +1564,7 @@ fn run_zconvolve_accumulate_simd<S: SimdPreferredWidth, F: FloatSimd<S>>(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 #[inline(always)]
 fn run_rfft_forward_simd<S: SimdPreferredWidth, F: FloatSimd<S>>(
     simd: S,
@@ -1557,6 +1574,7 @@ fn run_rfft_forward_simd<S: SimdPreferredWidth, F: FloatSimd<S>>(
     buf_im: &mut [F],
     output: &mut ComplexOut<'_, F>,
     rfft_w: &[F],
+    rfft_w_k0: &[F],
 ) {
     if state.cfft_order == 6
         && crate::kernels::rfft_codelets::try_rfft_order_7_fwd(
@@ -1573,6 +1591,18 @@ fn run_rfft_forward_simd<S: SimdPreferredWidth, F: FloatSimd<S>>(
         return;
     }
     let inp = ComplexIn::Interleaved(input);
+    if S::USE_256
+        && state.num_macro_stages == 0
+        && state.bailey.is_none()
+        && state.cfft_order >= 9
+        && !rfft_w_k0.is_empty()
+        && let ComplexOut::AoS(out_aos) = output
+    {
+        crate::kernels::radix256::execute_stockham_cfft_256_rfft_fused::<S, F, F::Vec256>(
+            simd, state, &inp, buf_re, buf_im, out_aos, rfft_w, rfft_w_k0,
+        );
+        return;
+    }
     let use_inplace = state.num_macro_stages != 0 || matches!(output, ComplexOut::SoA(..));
     if use_inplace {
         execute_cfft::<true, S, F>(simd, state, &inp, output);
@@ -2038,8 +2068,9 @@ macro_rules! impl_float_simd_dispatch {
                 buf_im: &mut [Self],
                 output: &mut ComplexOut<'_, Self>,
                 rfft_w: &[Self],
+                rfft_w_k0: &[Self],
             ) {
-                dispatch!(level, simd => run_rfft_forward_simd::<_, $ty>(simd, state, input, buf_re, buf_im, output, rfft_w));
+                dispatch!(level, simd => run_rfft_forward_simd::<_, $ty>(simd, state, input, buf_re, buf_im, output, rfft_w, rfft_w_k0));
             }
 
             fn dispatch_rfft_backward(
