@@ -30,15 +30,23 @@ pub(crate) const NATIVE_RFFT_MIN_ORDER: usize = 6; // N = 64
 /// (store-to-load forwarding false dependencies) between `input`, `workspace`, and `output`.
 pub(crate) const NATIVE_RFFT_COLOR_SLOTS: usize = 8;
 
-/// Precision-dependent upper cutoff for native Stockham `radf4`/`radf8` RFFT:
-/// - `f32`: `order <= 13` (`N <= 8192`, 32 KiB per buffer)
-/// - `f64`: `order <= 11` (`N <= 2048`, 16 KiB per buffer, 32 KiB ping-pong inside L1D)
+/// Architecture- and precision-aware upper cutoff for native Stockham `radf4`/`radf8` RFFT:
+/// - `aarch64` (64 KiB 4-way L1D on Cortex-A78 / Neoverse, no Zen 4K-aliasing penalty):
+///   `f32`: `order <= 14` (`N <= 16384`), `f64`: `order <= 13` (`N <= 8192`).
+/// - `x86_64` and other targets (32 KiB 8-way L1D + 4K-aliasing store-to-load forwarding):
+///   `f32`: `order <= 13` (`N <= 8192`), `f64`: `order <= 10` (`N <= 1024`).
 ///
 /// Above this cutoff, `Rfft<F>` routes through `Cfft(N/2)` (AoSoA + Hybrid/Bailey) + vectorized
-/// post/pre-processing, eliminating L1D set thrashing and 4K-aliasing on 8-way 32 KiB caches.
+/// post/pre-processing, eliminating L1D set thrashing and 4K-aliasing stalls.
 #[inline(always)]
 pub(crate) const fn native_rfft_max_order<F: Float>() -> usize {
-    if F::IS_F32 { 13 } else { 11 }
+    if cfg!(target_arch = "aarch64") {
+        if F::IS_F32 { 14 } else { 13 }
+    } else if F::IS_F32 {
+        13
+    } else {
+        10
+    }
 }
 
 /// Minimum `workspace` length (in scalar elements) required by `rfft_native` including
