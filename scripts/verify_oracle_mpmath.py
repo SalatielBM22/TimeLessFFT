@@ -194,6 +194,42 @@ def audit_case(bin_path: Path, kind: str, dtype: str, order: int) -> tuple[float
         return snr_fwd, snr_rt, pars
 
 
+def deterministic_real_kernel(n: int, dtype: str) -> list[float]:
+    fmt = "<f" if dtype == "f32" else "<d"
+    out: list[float] = []
+    for i in range(n):
+        raw = 0.6 * math.cos(i * 0.239 - 0.5) - 0.35 * math.sin(i * 0.677 + 0.8)
+        out.append(struct.unpack(fmt, struct.pack(fmt, raw))[0])
+    return out
+
+
+def mpmath_ifft_128(x: list[mp.mpc]) -> list[mp.mpc]:
+    """Exact normalized inverse FFT via conjugation in >=128-bit mpmath."""
+    n = len(x)
+    conj = [mp.conj(z) for z in x]
+    fwd = mpmath_fft_128(conj)
+    return [mp.conj(z) / n for z in fwd]
+
+
+def audit_rfft_uconv(bin_path: Path, dtype: str, order: int) -> float:
+    """Validate forward_unordered + zconvolve_accumulate + backward_unordered vs 169-bit circular convolution."""
+    n = 1 << order
+    fmt = "<f" if dtype == "f32" else "<d"
+    elem_bytes = 4 if dtype == "f32" else 8
+    x_r = deterministic_real_input(n, dtype)
+    h_r = deterministic_real_kernel(n, dtype)
+    raw_in = b"".join(struct.pack(fmt, v) for v in x_r) + b"".join(struct.pack(fmt, v) for v in h_r)
+    raw_out = run_rust_oracle_dump(bin_path, "rfft_uconv", dtype, order, raw_in)
+    dut = [mp.mpc(mp.mpf(struct.unpack_from(fmt, raw_out, i * elem_bytes)[0]), mp.mpf(0)) for i in range(n)]
+
+    x_mp = [mp.mpc(mp.mpf(v), mp.mpf(0)) for v in x_r]
+    h_mp = [mp.mpc(mp.mpf(v), mp.mpf(0)) for v in h_r]
+    fx = mpmath_fft_128(x_mp)
+    fh = mpmath_fft_128(h_mp)
+    ref = mpmath_ifft_128([a * b for a, b in zip(fx, fh)])
+    return snr_db_mp(dut, ref)
+
+
 def audit_bailey_65536(bin_path: Path, dtype: str) -> tuple[float, float, float]:
     """Validate Bailey 4-Step (N=65536) against exact analytical 169-bit mpmath multi-tone spectrum."""
     order = 16
@@ -356,6 +392,17 @@ def main() -> int:
         if not ok:
             failed = True
         print(f"{'bailey':<6} {dtype:<4} {65536:>6} | {snr_fwd:>13.2f} | {snr_rt:>12.2f} | {pars:>13.3e} | {status}")
+
+    # Unordered RFFT + zconvolve_accumulate circular convolution against 169-bit mpmath
+    for dtype in ("f32", "f64"):
+        min_conv = 120.0 if dtype == "f32" else 290.0
+        for order in (6, 7, 10, 11):
+            snr_conv = audit_rfft_uconv(bin_path, dtype, order)
+            ok = snr_conv >= min_conv
+            status = "PASS" if ok else "FAIL"
+            if not ok:
+                failed = True
+            print(f"{'uconv':<6} {dtype:<4} {1 << order:>6} | {snr_conv:>13.2f} | {'--':>12} | {'--':>13} | {status}")
 
     if failed:
         print("ERROR: 128-bit mpmath metrological oracle FAILED", file=sys.stderr)

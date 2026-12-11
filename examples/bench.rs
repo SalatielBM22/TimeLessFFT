@@ -107,6 +107,43 @@ fn bench_rfft_f64(order: usize, iters: usize) -> (f64, f64) {
 
 fn main() {
     let args: Vec<String> = env::args().collect();
+    if args.iter().any(|a| a == "--unordered-audit") {
+        for &order in &[6usize, 8, 9, 10] {
+            let n = 1usize << order;
+            let mut r32 = Rfft::<f32>::new(order);
+            let x32 = vec![0.5f32; n];
+            let mut u32a = vec![0.0f32; n];
+            let mut u32b = vec![0.0f32; n];
+            let mut u32c = vec![0.0f32; n];
+            let mut y32 = vec![0.0f32; n];
+            r32.forward_unordered(black_box(&x32), black_box(&mut u32a));
+            r32.forward_unordered(black_box(&x32), black_box(&mut u32b));
+            r32.zconvolve_accumulate(
+                black_box(&u32a),
+                black_box(&u32b),
+                black_box(&mut u32c),
+                2.0 / (n as f32),
+            );
+            r32.backward_unordered(black_box(&u32c), black_box(&mut y32));
+
+            let mut r64 = Rfft::<f64>::new(order);
+            let x64 = vec![0.5f64; n];
+            let mut u64a = vec![0.0f64; n];
+            let mut u64b = vec![0.0f64; n];
+            let mut u64c = vec![0.0f64; n];
+            let mut y64 = vec![0.0f64; n];
+            r64.forward_unordered(black_box(&x64), black_box(&mut u64a));
+            r64.forward_unordered(black_box(&x64), black_box(&mut u64b));
+            r64.zconvolve_accumulate(
+                black_box(&u64a),
+                black_box(&u64b),
+                black_box(&mut u64c),
+                2.0 / (n as f64),
+            );
+            r64.backward_unordered(black_box(&u64c), black_box(&mut y64));
+        }
+        return;
+    }
     let csv_mode = args.get(1).is_some_and(|a| a == "--csv");
     let runner = args.get(2).map(String::as_str).unwrap_or("local");
     let cpu = args.get(3).map(String::as_str).unwrap_or("unknown");

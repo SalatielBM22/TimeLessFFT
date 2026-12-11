@@ -27,7 +27,7 @@ jobs:
       - run: cargo test --release --all-features
       - name: 128-bit mpmath Metrological Oracle
         run: |
-          python3 -m pip install --quiet mpmath
+          python3 -m pip install --quiet mpmath gmpy2
           python3 scripts/verify_oracle_mpmath.py
 
   asm-audit:

@@ -136,12 +136,93 @@ fn run_rfft_f64(order: usize, raw: &[u8]) {
     io::stdout().write_all(&out).expect("stdout write failed");
 }
 
+fn run_rfft_uconv_f32(order: usize, raw: &[u8]) {
+    let n = 1usize << order;
+    assert_eq!(
+        raw.len(),
+        n * 8,
+        "expected {} bytes for rfft_uconv f32 (two signals x, h)",
+        n * 8
+    );
+    let (raw_x, raw_h) = raw.split_at(n * 4);
+    let x: Vec<f32> = raw_x
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&c| f32::from_le_bytes(c))
+        .collect();
+    let h: Vec<f32> = raw_h
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|&c| f32::from_le_bytes(c))
+        .collect();
+    let mut rfft = Rfft::<f32>::new(order);
+    let mut ux = vec![0.0f32; n];
+    let mut uh = vec![0.0f32; n];
+    let mut uacc = vec![0.0f32; n];
+    let mut y = vec![0.0f32; n];
+    let scale = 2.0f32 / (n as f32);
+    rfft.forward_unordered(&x, &mut ux);
+    rfft.forward_unordered(&h, &mut uh);
+    // Accumulate two halves (0.75 + 0.25 == 1.0) to exercise multi-partition accumulation.
+    rfft.zconvolve_accumulate(&ux, &uh, &mut uacc, scale * 0.75);
+    rfft.zconvolve_accumulate(&ux, &uh, &mut uacc, scale * 0.25);
+    rfft.backward_unordered(&uacc, &mut y);
+
+    let mut out = Vec::with_capacity(n * 4);
+    for &v in &y {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    io::stdout().write_all(&out).expect("stdout write failed");
+}
+
+fn run_rfft_uconv_f64(order: usize, raw: &[u8]) {
+    let n = 1usize << order;
+    assert_eq!(
+        raw.len(),
+        n * 16,
+        "expected {} bytes for rfft_uconv f64 (two signals x, h)",
+        n * 16
+    );
+    let (raw_x, raw_h) = raw.split_at(n * 8);
+    let x: Vec<f64> = raw_x
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|&c| f64::from_le_bytes(c))
+        .collect();
+    let h: Vec<f64> = raw_h
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|&c| f64::from_le_bytes(c))
+        .collect();
+    let mut rfft = Rfft::<f64>::new(order);
+    let mut ux = vec![0.0f64; n];
+    let mut uh = vec![0.0f64; n];
+    let mut uacc = vec![0.0f64; n];
+    let mut y = vec![0.0f64; n];
+    let scale = 2.0f64 / (n as f64);
+    rfft.forward_unordered(&x, &mut ux);
+    rfft.forward_unordered(&h, &mut uh);
+    rfft.zconvolve_accumulate(&ux, &uh, &mut uacc, scale * 0.75);
+    rfft.zconvolve_accumulate(&ux, &uh, &mut uacc, scale * 0.25);
+    rfft.backward_unordered(&uacc, &mut y);
+
+    let mut out = Vec::with_capacity(n * 8);
+    for &v in &y {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    io::stdout().write_all(&out).expect("stdout write failed");
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
     assert_eq!(
         args.len(),
         4,
-        "Usage: oracle_dump <cfft|rfft> <f32|f64> <order>"
+        "Usage: oracle_dump <cfft|rfft|rfft_uconv> <f32|f64> <order>"
     );
     let kind = args[1].as_str();
     let dtype = args[2].as_str();
@@ -152,6 +233,8 @@ fn main() {
         ("cfft", "f64") => run_cfft_f64(order, &raw),
         ("rfft", "f32") => run_rfft_f32(order, &raw),
         ("rfft", "f64") => run_rfft_f64(order, &raw),
+        ("rfft_uconv", "f32") => run_rfft_uconv_f32(order, &raw),
+        ("rfft_uconv", "f64") => run_rfft_uconv_f64(order, &raw),
         _ => panic!("unsupported combination: {} {}", kind, dtype),
     }
 }
