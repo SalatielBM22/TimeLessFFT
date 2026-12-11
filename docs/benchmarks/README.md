@@ -24,7 +24,7 @@ Generated automatically by [`.github/workflows/bench.yml`](../../.github/workflo
 | `RFFT f32` | 26.37 GFLOPS | **1.184×** | **0.923×** | **2.117×** | **1.641×** |
 | `RFFT f64` | 14.87 GFLOPS | **1.238×** | **0.912×** | **1.807×** | **1.688×** |
 
-> **A/A Noise-Floor Band** (`timeless_fft_aa` / `timeless_fft`, 31 randomized interleaved rounds, median + BCa 95% CI): geomean `1.000×`, range `[0.994×, 1.007×]` (max drift `±0.7%`). All numerical SNR gates: **PASS**.
+> **A/A Noise-Floor Band** (`timeless_fft_aa` / `timeless_fft`, 31 Fisher-Yates randomized interleaved rounds, median + BCa 95% CI): geomean `1.000×`, range `[0.994×, 1.007×]` (max drift `±0.7%`). All numerical SNR gates: **PASS**.
 
 ![Throughput — aarch64-neon-128bit](./ci/aarch64-neon-128bit/throughput_aarch64-neon-128bit.png)
 
@@ -43,7 +43,7 @@ Generated automatically by [`.github/workflows/bench.yml`](../../.github/workflo
 | `RFFT f32` | 56.24 GFLOPS | **1.110×** | **1.054×** | **1.598×** | **1.644×** |
 | `RFFT f64` | 33.99 GFLOPS | **1.270×** | **0.791×** | **1.458×** | **1.679×** |
 
-> **A/A Noise-Floor Band** (`timeless_fft_aa` / `timeless_fft`, 31 randomized interleaved rounds, median + BCa 95% CI): geomean `0.987×`, range `[0.793×, 1.143×]` (max drift `±20.7%`). All numerical SNR gates: **PASS**.
+> **A/A Noise-Floor Band** (`timeless_fft_aa` / `timeless_fft`, 31 Fisher-Yates randomized interleaved rounds, median + BCa 95% CI): geomean `0.987×`, range `[0.793×, 1.143×]` (max drift `±20.7%`). All numerical SNR gates: **PASS**.
 
 ![Throughput — x86_64-avx2-fma-256bit](./ci/x86_64-avx2-fma-256bit/throughput_x86_64-avx2-fma-256bit.png)
 
@@ -62,7 +62,7 @@ Generated automatically by [`.github/workflows/bench.yml`](../../.github/workflo
 | `RFFT f32` | 56.03 GFLOPS | **1.099×** | **1.021×** | **1.588×** | **1.700×** |
 | `RFFT f64` | 33.28 GFLOPS | **1.273×** | **0.806×** | **1.436×** | **1.695×** |
 
-> **A/A Noise-Floor Band** (`timeless_fft_aa` / `timeless_fft`, 31 randomized interleaved rounds, median + BCa 95% CI): geomean `0.983×`, range `[0.780×, 1.136×]` (max drift `±22.0%`). All numerical SNR gates: **PASS**.
+> **A/A Noise-Floor Band** (`timeless_fft_aa` / `timeless_fft`, 31 Fisher-Yates randomized interleaved rounds, median + BCa 95% CI): geomean `0.983×`, range `[0.780×, 1.136×]` (max drift `±22.0%`). All numerical SNR gates: **PASS**.
 
 ![Throughput — x86_64-sse42](./ci/x86_64-sse42/throughput_x86_64-sse42.png)
 
@@ -80,12 +80,12 @@ Measured directly on physical hardware using the **exact same v2 single-process 
 
 | Domain / Type | Peak `TimeLessFFT` | vs C++ `zldsp_fft` | vs C `PFFFT` (ordered) | vs `RustFFT` / `realfft` | vs `PhastFT 0.4` |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| `CFFT f32` | 17.83 GFLOPS | **0.914×** | **0.877×** | **1.354×** | **1.305×** |
-| `CFFT f64` | 11.03 GFLOPS | **1.006×** | **0.908×** | **1.357×** | **1.425×** |
-| `RFFT f32` | 19.79 GFLOPS | **1.083×** | **0.938×** | **2.036×** | **1.634×** |
-| `RFFT f64` | 11.25 GFLOPS | **1.086×** | **0.836×** | **1.655×** | **1.575×** |
+| `CFFT f32` | 17.95 GFLOPS | **0.935×** | **0.889×** | **1.354×** | **1.321×** |
+| `CFFT f64` | 11.08 GFLOPS | **1.024×** | **0.909×** | **1.368×** | **1.441×** |
+| `RFFT f32` | 19.72 GFLOPS | **1.084×** | **0.936×** | **2.022×** | **1.615×** |
+| `RFFT f64` | 10.71 GFLOPS | **1.096×** | **0.835×** | **1.659×** | **1.577×** |
 
-> **A/A Noise-Floor Band** (`timeless_fft_aa` / `timeless_fft`, 31 randomized interleaved rounds, median + BCa 95% CI): geomean `0.996×`, range `[0.891×, 1.055×]` (max drift `±10.9%`). All numerical SNR gates: **PASS**.
+> **A/A Noise-Floor Band** (`timeless_fft_aa` / `timeless_fft`, 31 Fisher-Yates randomized interleaved rounds, median + BCa 95% CI): geomean `1.001×`, range `[0.921×, 1.061×]` (max drift `±7.9%`). All numerical SNR gates: **PASS**.
 
 ![Throughput — cortex-a78-neon-128bit](./hosts/cortex-a78-neon-128bit/throughput_cortex-a78-neon-128bit.png)
 
@@ -99,12 +99,12 @@ Measured directly on physical hardware using the **exact same v2 single-process 
 
 | Domain / Type | Peak `TimeLessFFT` | vs C++ `zldsp_fft` | vs C `PFFFT` (ordered) | vs `RustFFT` / `realfft` | vs `PhastFT 0.4` |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| `CFFT f32` | 24.27 GFLOPS | **0.835×** | **0.872×** | **1.126×** | **1.399×** |
-| `CFFT f64` | 12.40 GFLOPS | **0.890×** | **0.984×** | **1.138×** | **1.496×** |
-| `RFFT f32` | 25.61 GFLOPS | **0.910×** | **0.853×** | **1.521×** | **1.675×** |
-| `RFFT f64` | 14.75 GFLOPS | **0.989×** | **0.911×** | **1.339×** | **1.727×** |
+| `CFFT f32` | 24.88 GFLOPS | **0.831×** | **0.873×** | **1.122×** | **1.374×** |
+| `CFFT f64` | 11.87 GFLOPS | **0.911×** | **0.986×** | **1.120×** | **1.490×** |
+| `RFFT f32` | 22.82 GFLOPS | **0.941×** | **0.882×** | **1.607×** | **1.722×** |
+| `RFFT f64` | 15.38 GFLOPS | **1.065×** | **0.986×** | **1.441×** | **1.845×** |
 
-> **A/A Noise-Floor Band** (`timeless_fft_aa` / `timeless_fft`, 31 randomized interleaved rounds, median + BCa 95% CI): geomean `1.004×`, range `[0.925×, 1.177×]` (max drift `±17.7%`). All numerical SNR gates: **PASS**.
+> **A/A Noise-Floor Band** (`timeless_fft_aa` / `timeless_fft`, 31 Fisher-Yates randomized interleaved rounds, median + BCa 95% CI): geomean `1.003×`, range `[0.857×, 1.194×]` (max drift `±19.4%`). All numerical SNR gates: **PASS**.
 
 ![Throughput — ryzen-2300u-zen1-avx2](./hosts/ryzen-2300u-zen1-avx2/throughput_ryzen-2300u-zen1-avx2.png)
 
