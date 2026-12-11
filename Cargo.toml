@@ -2,12 +2,20 @@
 name = "timeless-fft"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.88"
 license = "Apache-2.0"
+readme = "README.md"
 repository = "https://github.com/SalatielBM22/TimeLessFFT"
 documentation = "https://docs.rs/timeless-fft"
 description = "TimeLessFFT: safe, no_std, SIMD-accelerated power-of-two FFT/RFFT library in Rust using fearless_simd"
 keywords = ["fft", "dsp", "simd", "no-std", "audio"]
 categories = ["algorithms", "multimedia::audio", "no-std", "science"]
+exclude = [
+    "docs/benchmarks/**",
+    "benches/compare_cpp/**",
+    "scripts/**",
+    ".github/**",
+]
 
 [features]
 default = ["std"]

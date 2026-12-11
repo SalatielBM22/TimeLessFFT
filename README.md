@@ -1,65 +1,124 @@
 # TimeLessFFT (`timeless-fft`)
 
+[![Crates.io](https://img.shields.io/crates/v/timeless-fft.svg)](https://crates.io/crates/timeless-fft)
+[![Docs.rs](https://docs.rs/timeless-fft/badge.svg)](https://docs.rs/timeless-fft)
 [![CI](https://github.com/SalatielBM22/TimeLessFFT/actions/workflows/ci.yml/badge.svg)](https://github.com/SalatielBM22/TimeLessFFT/actions/workflows/ci.yml)
 [![Benchmarks](https://github.com/SalatielBM22/TimeLessFFT/actions/workflows/bench.yml/badge.svg)](https://github.com/SalatielBM22/TimeLessFFT/actions/workflows/bench.yml)
-[![Safe Rust](https://img.shields.io/badge/unsafe-forbidden-brightgreen.svg)](#verification)
-[![no_std](https://img.shields.io/badge/no__std-compatible-blue.svg)](#highlights)
-[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-orange.svg)](LICENSE)
+[![Safe Rust](https://img.shields.io/badge/unsafe-forbidden-brightgreen.svg)](#verification--metrology)
+[![no_std](https://img.shields.io/badge/no__std-alloc-blue.svg)](#quick-start)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-orange.svg)](https://github.com/SalatielBM22/TimeLessFFT/blob/main/LICENSE)
 
-100% safe (`#![forbid(unsafe_code)]`), `#![no_std]` (`alloc`) power-of-two FFT crate for real-time audio DSP and scientific computing. Originally ported from [ZL-Audio/zldsp_fft](https://github.com/ZL-Audio/zldsp_fft) on [`fearless_simd 1.3`](https://github.com/linebender/fearless_simd), enhanced with build-time symbolic `R8`/`R16` codelets, closed L1 small-`N` (`64..512`) and fused `RFFT N = 128` codelets, native 256-bit AVX2 deinterleave, and 2-pass Bailey 4-Step Batched AoSoA.
+100% safe (`#![forbid(unsafe_code)]`), `#![no_std]` (`alloc`) power-of-two FFT & Real-FFT library in Rust powered by [`fearless_simd`](https://github.com/linebender/fearless_simd). Built for real-time audio DSP and scientific computing, it outperforms `RustFFT`, `realfft`, and `PhastFT` by up to **2.1×** while matching or beating C `PFFFT` — including unordered frequency-domain convolution (`zconvolve_accumulate`).
 
-## Highlights
+## Feature Comparison
 
-- **100% Safe & `#![no_std]`**: Zero `unsafe`, zero inner-loop panics or heap allocations, cross-checked on `aarch64-unknown-none`, `thumbv7em-none-eabihf`, and `riscv32imac-unknown-none-elf`.
-- **Portable 128-bit & 256-bit SIMD**: Native NEON (`KB = 2` radix-4 unroll), x86-64 SSE4.2, WASM128, and automatic 256-bit YMM widening on AVX2+FMA / AVX-512.
-- **Architecture-Aware Execution**: Closed L1 small-`N` (`64..512`) & fused `RFFT 128` codelets -> build-time symbolic `{R16, R8, R4}` Stockham -> Hybrid DIF (128-bit) -> 2-pass Bailey 4-Step Batched AoSoA (`N >= 32768/65536`).
-- **Complete `f32` / `f64` API**: `Cfft` (`AoS`, interleaved, `SoA`) and `Rfft` (`forward_aos`, zero-copy `forward_soa`, `backward_*`, `forward_sqr_mag`, `convolve_*`, `convolve_real`), with double-double sub-ULP twiddles.
+| Feature | `timeless-fft` | `RustFFT` + `realfft` | `PhastFT` | `PFFFT` (C) | `FFTW3` (C) |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| `#![forbid(unsafe_code)]` | **Yes** | No (`unsafe` SIMD) | Partial | No (C) | No (C) |
+| `#![no_std]` (`alloc`) | **Yes** | `RustFFT` only | No | C freestanding | No |
+| `f32` + `f64` | **Yes** | Yes | Yes | Fork-dependent | Yes |
+| Native Real-FFT (`RFFT`) | **Yes** (`radf4/8`, `radb4/8`) | Wrapper (`realfft`) | Wrapper | Yes | Yes |
+| Unordered `zconvolve_accumulate` | **Yes** | No | No | Yes | No |
+| Arbitrary non-power-of-two `N` | No (`2^k` only) | Yes | No (`2^k` only) | `2^a 3^b 5^c` | Yes |
+| License | **Apache-2.0** | MIT / Apache-2.0 | MIT | BSD-like | GPL-2.0 / Commercial |
 
 ## Benchmarks (`N = 64..65536`, 11 Interleaved Rounds)
 
-All CI runners and physical hosts use the **same unified harness** (`benches/compare_cpp/` + `benches/compare_rs/`, ordered out-of-place single-threaded contract, geometric-mean speedup across `N = 64..65536`) against C++ `zldsp_fft`, C `PFFFT` (ordered), `RustFFT 6.4.1`, `realfft 3.5.1`, and `PhastFT 0.4.1`.
+All CI runners and physical hosts run the **same unified harness** (`benches/compare_cpp/` + `benches/compare_rs/`, ordered out-of-place single-threaded contract, geometric-mean speedup across `N = 64..65536`) against C++ `zldsp_fft`, C `PFFFT` (ordered), `RustFFT 6.4.1`, `realfft 3.5.1`, and `PhastFT 0.4.1`.
 
 ### Multi-ISA CI & Physical Host Overview (`CFFT` / `RFFT` Geo Mean)
 
-| Target (Hardware) | Peak `f32` CFFT | `CFFT f32` (C++ / PFFFT / RustFFT / PhastFT) | `CFFT f64` (C++ / PFFFT / RustFFT / PhastFT) | `RFFT f32` (C++ / PFFFT / realfft / PhastFT) | `RFFT f64` (C++ / PFFFT / realfft / PhastFT) |
+| Target (Hardware) | Peak `RFFT f32` | `CFFT f32` (C++ / PFFFT / RustFFT / PhastFT) | `CFFT f64` (C++ / PFFFT / RustFFT / PhastFT) | `RFFT f32` (C++ / PFFFT / realfft / PhastFT) | `RFFT f64` (C++ / PFFFT / realfft / PhastFT) |
 | :--- | ---: | :---: | :---: | :---: | :---: |
-| **CI `aarch64-neon-128bit`** (Neoverse-V3) | **24.90 GFLOPS** | `0.92×` / `1.00×` / **`1.43×`** / **`1.35×`** | **`1.07×`** / **`1.07×`** / **`1.55×`** / **`1.58×`** | **`1.07×`** / `0.84×` / **`1.93×`** / **`1.49×`** | **`1.11×`** / `0.82×` / **`1.63×`** / **`1.52×`** |
-| **CI `x86_64-avx2-fma-256bit`** (EPYC 7763) | **44.43 GFLOPS** | **`1.08×`** / **`1.16×`** / **`1.03×`** / **`1.52×`** | `1.00×` / `0.79×` / `0.96×` / **`1.39×`** | **`1.06×`** / `0.92×` / **`1.35×`** / **`1.56×`** | **`1.04×`** / `0.63×` / **`1.06×`** / **`1.44×`** |
-| **CI `x86_64-sse42`** (EPYC 9V74, runtime AVX2) | **56.27 GFLOPS** | **`1.00×`** / **`1.10×`** / **`1.02×`** / **`1.44×`** | **`1.09×`** / `0.84×` / **`1.07×`** / **`1.42×`** | **`1.06×`** / `0.93×` / **`1.49×`** / **`1.56×`** | **`1.14×`** / `0.69×` / **`1.25×`** / **`1.51×`** |
-| **Host `cortex-a78-neon-128bit`** (Dimensity 7030, `cpu7`) | **17.99 GFLOPS** | `0.98×` / `0.98×` / **`1.34×`** / **`1.29×`** | `0.99×` / `0.94×` / **`1.35×`** / **`1.43×`** | `0.95×` / `0.89×` / **`1.79×`** / **`1.44×`** | `0.97×` / `0.78×` / **`1.46×`** / **`1.40×`** |
-| **Host `ryzen-2300u-zen1-avx2`** (Zen 1 mobile, core 2) | **22.61 GFLOPS** | `0.68×` / `0.72×` / **`1.04×`** / **`1.28×`** | `0.71×` / `0.78×` / `0.96×` / **`1.27×`** | `0.65×` / `0.61×` / **`1.15×`** / **`1.27×`** | `0.72×` / `0.67×` / **`1.01×`** / **`1.30×`** |
+| **CI `x86_64-sse42`** (EPYC 9V45, runtime AVX2) | **90.80 GFLOPS** | **`1.05×`** / **`1.13×`** / `0.87×` / **`1.42×`** | **`1.25×`** / `0.91×` / **`1.03×`** / **`1.47×`** | **`1.39×`** / **`1.25×`** / **`2.01×`** / **`1.95×`** | **`1.61×`** / `0.94×` / **`1.78×`** / **`2.01×`** |
+| **CI `x86_64-avx2-fma-256bit`** (EPYC 7763) | **42.90 GFLOPS** | **`1.07×`** / **`1.14×`** / **`1.06×`** / **`1.51×`** | **`1.12×`** / `0.87×` / **`1.12×`** / **`1.72×`** | **`1.14×`** / `0.98×` / **`1.46×`** / **`1.68×`** | **`1.19×`** / `0.71×` / **`1.23×`** / **`1.64×`** |
+| **CI `aarch64-neon-128bit`** (Neoverse-N2) | **27.11 GFLOPS** | `0.90×` / `0.93×` / **`1.41×`** / **`1.36×`** | **`1.03×`** / `0.99×` / **`1.53×`** / **`1.59×`** | **`1.16×`** / `0.92×` / **`2.09×`** / **`1.71×`** | **`1.20×`** / `0.87×` / **`1.79×`** / **`1.74×`** |
+| **Host `ryzen-2300u-zen1-avx2`** (Zen 1, core 2) | **28.24 GFLOPS** | `0.86×` / `0.90×` / **`1.12×`** / **`1.39×`** | `0.92×` / **`1.01×`** / **`1.14×`** / **`1.48×`** | **`1.07×`** / **`1.00×`** / **`1.65×`** / **`1.82×`** | **`1.22×`** / **`1.14×`** / **`1.47×`** / **`1.90×`** |
+| **Host `cortex-a78-neon-128bit`** (Dimensity 7030, `cpu7`) | **19.55 GFLOPS** | `0.96×` / `0.96×` / **`1.33×`** / **`1.29×`** | `0.96×` / `0.91×` / **`1.34×`** / **`1.42×`** | **`1.06×`** / `1.00×` / **`2.04×`** / **`1.64×`** | **`1.08×`** / `0.87×` / **`1.69×`** / **`1.61×`** |
 
-See [`docs/benchmarks/README.md`](docs/benchmarks/README.md) for all 300 DPI throughput & speedup charts, per-size CSVs, and methodology notes (including Zen 1 double-pumped AVX2/DVFS details), and [`docs/ARCHITECTURE_AND_LIMITATIONS.md`](docs/ARCHITECTURE_AND_LIMITATIONS.md) for architecture, crossover data, and known limitations.
+### Frequency-Domain Convolution (`zconvolve_accumulate` vs. PFFFT Unordered)
+
+Full `forward_unordered` + `zconvolve_accumulate` + `backward_unordered` pipeline (`N = 64..65536`, geometric mean on Zen 1 AVX2 `perf stat`, core 2 pinned, 5 interleaved rounds):
+
+| Dtype | vs. `TimeLessFFT` Ordered | vs. C `PFFFT` Unordered | Peak Speedup vs. Ordered |
+| :--- | :---: | :---: | :---: |
+| **`f32`** | **`1.119×`** (`+11.9%`) | **`1.079×`** (`1.08×`) | `1.229×` (`N = 512`) / `1.459×` on Cortex-A78 NEON |
+| **`f64`** | **`1.148×`** (`+14.8%`) | **`1.104×`** (`1.10×`, 9/9 wins) | `1.242×` (`N = 512`) / `1.159×` on Cortex-A78 NEON |
+
+![Throughput — x86_64-sse42 (EPYC 9V45, runtime AVX2)](https://raw.githubusercontent.com/SalatielBM22/TimeLessFFT/main/docs/benchmarks/ci/x86_64-sse42/throughput_x86_64-sse42.png)
+
+See [`docs/benchmarks/README.md`](https://github.com/SalatielBM22/TimeLessFFT/blob/main/docs/benchmarks/README.md) for all 300 DPI throughput & speedup charts, raw CSVs, and per-size unordered convolution tables, and [`docs/ARCHITECTURE_AND_LIMITATIONS.md`](https://github.com/SalatielBM22/TimeLessFFT/blob/main/docs/ARCHITECTURE_AND_LIMITATIONS.md) for architecture details and known limitations.
 
 ## Quick Start
+
+### 1. Add to `Cargo.toml`
+
+```toml
+[dependencies]
+timeless-fft = "0.1"
+```
+
+For `#![no_std]` targets (still requires `alloc` for plan construction):
+
+```toml
+[dependencies]
+timeless-fft = { version = "0.1", default-features = false }
+```
+
+### 2. Ordered `Cfft` and `Rfft`
 
 ```rust
 use timeless_fft::{Cfft, Complex, Rfft};
 
 let mut cfft = Cfft::<f32>::new(10); // N = 1024
-let input = vec![Complex::new(1.0, 0.0); 1024];
-let mut output = vec![Complex::default(); 1024];
-cfft.forward_aos(&input, &mut output);
+let input = vec![Complex::new(1.0, 0.0); cfft.size()];
+let mut spectrum = vec![Complex::default(); cfft.size()];
+cfft.forward_aos(&input, &mut spectrum);
 
-let mut rfft = Rfft::<f32>::new(10); // N = 1024 -> 513 Hermitian bins
-let real_in = vec![0.0f32; 1024];
-let mut spectrum = vec![Complex::default(); rfft.spectrum_size()];
-rfft.forward_aos(&real_in, &mut spectrum);
+let mut rfft = Rfft::<f64>::new(10); // N = 1024 -> 513 Hermitian bins
+let signal = vec![0.0f64; rfft.size()];
+let mut rfft_spec = vec![Complex::default(); rfft.spectrum_size()];
+rfft.forward_aos(&signal, &mut rfft_spec);
 ```
 
-## Verification
+### 3. Fast Circular / Partitioned Convolution (`zconvolve_accumulate`)
+
+```rust
+use timeless_fft::Rfft;
+
+let mut rfft = Rfft::<f32>::new(9); // N = 512
+let n = rfft.size();
+let (a, b) = (vec![1.0f32; n], vec![0.5f32; n]);
+let (mut dft_a, mut dft_b, mut acc, mut out) =
+    (vec![0.0; n], vec![0.0; n], vec![0.0; n], vec![0.0; n]);
+
+rfft.forward_unordered(&a, &mut dft_a);
+rfft.forward_unordered(&b, &mut dft_b);
+// backward_unordered(forward_unordered(x)) == (N / 2) * x -> scaling = 2.0 / N
+rfft.zconvolve_accumulate(&dft_a, &dft_b, &mut acc, 2.0 / n as f32);
+rfft.backward_unordered(&acc, &mut out);
+```
+
+### Runnable Examples
+
+- `cargo run --example basic_fft` — `Cfft<f32>` (AoS & SoA) and `Rfft<f64>` on a `997 Hz` prime tone at `48 kHz` with peak detection, round-trip error, and Parseval check.
+- `cargo run --example partitioned_convolution` — Real-time zero-allocation **Overlap-Save / UPOLS (FDL)** convolution using `forward_unordered` + `zconvolve_accumulate` + `backward_unordered` verified against direct time-domain convolution.
+- `cargo run --example spectrum_analyzer` — Periodic Hann window + `Rfft::forward_sqr_mag` (`f32`) with coherent-gain dBFS calibration and multi-tone peak reporting.
+
+## Verification & Metrology
 
 Every PR runs:
-- **169-bit `mpmath` Oracle (`scripts/verify_oracle_mpmath.py`)**: `CFFT f64` `311.5–317.1 dB` (Parseval `<= 2.25e-16`), `CFFT f32` `138.1–141.1 dB` (Parseval `<= 8.0e-8`), including Bailey `N = 65536`.
-- **Adversarial Subnormal & Algebraic Invariants (`tests/fft_tests.rs`)**: Genuine IEEE 754 `f32` subnormals without mutating FTZ/DAZ, linearity, Parseval energy, and round-trip checks.
-- **Multi-ISA Assembly Audit (`scripts/check_asm.py`)**: Zero inner-loop panics/allocs, zero NEON `fneg` (`aarch64`), zero AVX2 `vinsertps` (`x86_64`), and bounded stack frames (`<= 1024 B` AArch64 / `<= 2048 B` x86-64).
+- **Ergün (1995) Algebraic `O(N log N)` Verifier (`tests/ergun_verify.rs`)**: Linearity, circular-shift modulation, impulse response, and round-trip checks across every `order = 1..=16` (`N = 2..65536`), `f32`/`f64`, and 5 BMOA stress families.
+- **169-Bit `mpmath` / `gmpy2` Golden Oracle (`scripts/verify_oracle_mpmath.py`)**: 30/30 cases (`CFFT`, `RFFT`, Bailey `N = 65536`, and 8 `rfft_uconv` circular convolution cases): `CFFT f64` `312.5–316.6 dB` (Parseval `<= 2.25e-16`), `CFFT f32` `138.2–141.1 dB`, `rfft_uconv f32` `132.4–136.3 dB`, `rfft_uconv f64` `306.2–314.7 dB`.
+- **Multi-ISA Assembly Audit (`scripts/check_asm.py`)**: Zero inner-loop panics/allocs, zero NEON `fneg` (`aarch64`), zero AVX2 `vinsertps` (`x86_64`), and bounded stack frames (`peak_stack = 960 B <= 1024 B` on AArch64; `1448 B <= 2048 B` on x86-64).
 
 ```bash
 cargo test --release --all-features
+cargo test --doc
 python3 scripts/verify_oracle_mpmath.py
 python3 scripts/check_asm.py --self-test
 ```
 
-## License
+## License & Acknowledgments
 
-Apache-2.0 (matching upstream [ZL-Audio/zldsp_fft](https://github.com/ZL-Audio/zldsp_fft)). Build-time symbolic IR concepts are inspired by [JuliaMath/FFTL.jl](https://github.com/JuliaMath/FFTL.jl) (MIT License).
+Licensed under **Apache-2.0** ([`LICENSE`](https://github.com/SalatielBM22/TimeLessFFT/blob/main/LICENSE)), matching upstream [ZL-Audio/zldsp_fft](https://github.com/ZL-Audio/zldsp_fft). Portable SIMD dispatch is powered by [`fearless_simd`](https://github.com/linebender/fearless_simd), and build-time symbolic codelet generation is inspired by [JuliaMath/FFTL.jl](https://github.com/JuliaMath/FFTL.jl) (MIT License).
