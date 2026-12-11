@@ -2,8 +2,9 @@
 
 | Domain / Type | Peak `TimeLessFFT` | vs C++ `zldsp_fft` | vs C `PFFFT` (ordered) | vs `RustFFT` / `realfft` | vs `PhastFT 0.4` |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| `CFFT f32` | 26.77 GFLOPS | **0.858×** | **0.901×** | **1.115×** | **1.391×** |
-| `CFFT f64` | 14.11 GFLOPS | **0.923×** | **1.014×** | **1.137×** | **1.481×** |
-| `RFFT f32` | 28.24 GFLOPS | **1.072×** | **1.003×** | **1.645×** | **1.823×** |
-| `RFFT f64` | 16.46 GFLOPS | **1.223×** | **1.138×** | **1.466×** | **1.898×** |
+| `CFFT f32` | 24.27 GFLOPS | **0.835×** | **0.872×** | **1.126×** | **1.399×** |
+| `CFFT f64` | 12.40 GFLOPS | **0.890×** | **0.984×** | **1.138×** | **1.496×** |
+| `RFFT f32` | 25.61 GFLOPS | **0.910×** | **0.853×** | **1.521×** | **1.675×** |
+| `RFFT f64` | 14.75 GFLOPS | **0.989×** | **0.911×** | **1.339×** | **1.727×** |
 
+> **A/A Noise-Floor Band** (`timeless_fft_aa` / `timeless_fft`, 31 randomized interleaved rounds, median + BCa 95% CI): geomean `1.004×`, range `[0.925×, 1.177×]` (max drift `±17.7%`). All numerical SNR gates: **PASS**.
