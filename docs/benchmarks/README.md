@@ -9,7 +9,7 @@ All CI and physical host benchmarks in this directory follow **one unified speci
 ## 1. Multi-ISA Comparative CI (`docs/benchmarks/ci/`)
 
 <!-- BENCH_SYNC:START -->
-Generated automatically by [`.github/workflows/bench.yml`](../../.github/workflows/bench.yml) (CI run `48814603951`).
+Generated automatically by [`.github/workflows/bench.yml`](../../.github/workflows/bench.yml) (CI run `48891895944`).
 
 ### 1.1 `aarch64-neon-128bit` — Neoverse-V3
 
@@ -19,18 +19,18 @@ Generated automatically by [`.github/workflows/bench.yml`](../../.github/workflo
 
 | Domain / Type | Peak `TimeLessFFT` | vs C++ `zldsp_fft` | vs C `PFFFT` (ordered) | vs `RustFFT` / `realfft` | vs `PhastFT 0.4` |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| `CFFT f32` | 24.96 GFLOPS | **0.922×** | **0.995×** | **1.431×** | **1.347×** |
-| `CFFT f64` | 14.71 GFLOPS | **1.066×** | **1.063×** | **1.539×** | **1.577×** |
-| `RFFT f32` | 26.37 GFLOPS | **1.184×** | **0.923×** | **2.117×** | **1.641×** |
-| `RFFT f64` | 14.87 GFLOPS | **1.238×** | **0.912×** | **1.807×** | **1.688×** |
+| `CFFT f32` | 24.88 GFLOPS | **0.922×** | **0.994×** | **1.425×** | **1.340×** |
+| `CFFT f64` | 14.72 GFLOPS | **1.072×** | **1.065×** | **1.537×** | **1.576×** |
+| `RFFT f32` | 26.34 GFLOPS | **1.186×** | **0.925×** | **2.115×** | **1.636×** |
+| `RFFT f64` | 14.49 GFLOPS | **1.230×** | **0.907×** | **1.792×** | **1.678×** |
 
-> **A/A Noise-Floor Band** (`timeless_fft_aa` / `timeless_fft`, 31 Fisher-Yates randomized interleaved rounds, median + BCa 95% CI): geomean `1.000×`, range `[0.994×, 1.007×]` (max drift `±0.7%`). All numerical SNR gates: **PASS**.
+> **A/A Noise-Floor Band** (`timeless_fft_aa` / `timeless_fft`, 31 Fisher-Yates randomized interleaved rounds, median + BCa 95% CI): geomean `1.000×`, range `[0.989×, 1.028×]` (max drift `±2.8%`). All numerical SNR gates: **PASS**.
 
 ![Throughput — aarch64-neon-128bit](./ci/aarch64-neon-128bit/throughput_aarch64-neon-128bit.png)
 
 ![Speedup — aarch64-neon-128bit](./ci/aarch64-neon-128bit/speedup_aarch64-neon-128bit.png)
 
-### 1.2 `x86_64-avx2-fma-256bit` — AMD EPYC 9V74 80-Core Processor (`x86-64-v3`)
+### 1.2 `x86_64-avx2-fma-256bit` — Intel(R) Xeon(R) 6973P-C (`x86-64-v3`)
 
 - Raw CSV: [`ci/x86_64-avx2-fma-256bit/bench_x86_64-avx2-fma-256bit.csv`](./ci/x86_64-avx2-fma-256bit/bench_x86_64-avx2-fma-256bit.csv)
 - Summary: [`ci/x86_64-avx2-fma-256bit/summary.md`](./ci/x86_64-avx2-fma-256bit/summary.md)
@@ -38,18 +38,18 @@ Generated automatically by [`.github/workflows/bench.yml`](../../.github/workflo
 
 | Domain / Type | Peak `TimeLessFFT` | vs C++ `zldsp_fft` | vs C `PFFFT` (ordered) | vs `RustFFT` / `realfft` | vs `PhastFT 0.4` |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| `CFFT f32` | 52.34 GFLOPS | **1.045×** | **1.138×** | **1.049×** | **1.462×** |
-| `CFFT f64` | 34.95 GFLOPS | **1.225×** | **0.938×** | **1.347×** | **1.562×** |
-| `RFFT f32` | 56.24 GFLOPS | **1.110×** | **1.054×** | **1.598×** | **1.644×** |
-| `RFFT f64` | 33.99 GFLOPS | **1.270×** | **0.791×** | **1.458×** | **1.679×** |
+| `CFFT f32` | 45.91 GFLOPS | **0.910×** | **0.955×** | **0.766×** | **1.386×** |
+| `CFFT f64` | 33.30 GFLOPS | **0.961×** | **0.680×** | **0.787×** | **1.183×** |
+| `RFFT f32` | 65.38 GFLOPS | **1.099×** | **1.042×** | **1.425×** | **1.777×** |
+| `RFFT f64` | 38.53 GFLOPS | **1.358×** | **0.797×** | **1.288×** | **1.698×** |
 
-> **A/A Noise-Floor Band** (`timeless_fft_aa` / `timeless_fft`, 31 Fisher-Yates randomized interleaved rounds, median + BCa 95% CI): geomean `0.987×`, range `[0.793×, 1.143×]` (max drift `±20.7%`). All numerical SNR gates: **PASS**.
+> **A/A Noise-Floor Band** (`timeless_fft_aa` / `timeless_fft`, 31 Fisher-Yates randomized interleaved rounds, median + BCa 95% CI): geomean `1.011×`, range `[0.774×, 1.362×]` (max drift `±36.2%`). All numerical SNR gates: **PASS**.
 
 ![Throughput — x86_64-avx2-fma-256bit](./ci/x86_64-avx2-fma-256bit/throughput_x86_64-avx2-fma-256bit.png)
 
 ![Speedup — x86_64-avx2-fma-256bit](./ci/x86_64-avx2-fma-256bit/speedup_x86_64-avx2-fma-256bit.png)
 
-### 1.3 `x86_64-sse42` — AMD EPYC 9V74 80-Core Processor (`+sse4.2` Binary + Runtime AVX2 Dispatch)
+### 1.3 `x86_64-sse42` — Intel(R) Xeon(R) 6975P-C (`+sse4.2` Binary + Runtime AVX2 Dispatch)
 
 - Raw CSV: [`ci/x86_64-sse42/bench_x86_64-sse42.csv`](./ci/x86_64-sse42/bench_x86_64-sse42.csv)
 - Summary: [`ci/x86_64-sse42/summary.md`](./ci/x86_64-sse42/summary.md)
@@ -57,12 +57,12 @@ Generated automatically by [`.github/workflows/bench.yml`](../../.github/workflo
 
 | Domain / Type | Peak `TimeLessFFT` | vs C++ `zldsp_fft` | vs C `PFFFT` (ordered) | vs `RustFFT` / `realfft` | vs `PhastFT 0.4` |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| `CFFT f32` | 54.41 GFLOPS | **1.058×** | **1.146×** | **1.088×** | **1.448×** |
-| `CFFT f64` | 33.79 GFLOPS | **1.217×** | **0.923×** | **1.379×** | **1.596×** |
-| `RFFT f32` | 56.03 GFLOPS | **1.099×** | **1.021×** | **1.588×** | **1.700×** |
-| `RFFT f64` | 33.28 GFLOPS | **1.273×** | **0.806×** | **1.436×** | **1.695×** |
+| `CFFT f32` | 43.29 GFLOPS | **0.898×** | **0.950×** | **0.756×** | **1.407×** |
+| `CFFT f64` | 31.67 GFLOPS | **0.988×** | **0.681×** | **0.796×** | **1.207×** |
+| `RFFT f32` | 61.89 GFLOPS | **1.123×** | **1.068×** | **1.433×** | **1.801×** |
+| `RFFT f64` | 37.41 GFLOPS | **1.372×** | **0.790×** | **1.307×** | **1.680×** |
 
-> **A/A Noise-Floor Band** (`timeless_fft_aa` / `timeless_fft`, 31 Fisher-Yates randomized interleaved rounds, median + BCa 95% CI): geomean `0.983×`, range `[0.780×, 1.136×]` (max drift `±22.0%`). All numerical SNR gates: **PASS**.
+> **A/A Noise-Floor Band** (`timeless_fft_aa` / `timeless_fft`, 31 Fisher-Yates randomized interleaved rounds, median + BCa 95% CI): geomean `1.011×`, range `[0.735×, 1.354×]` (max drift `±35.4%`). All numerical SNR gates: **PASS**.
 
 ![Throughput — x86_64-sse42](./ci/x86_64-sse42/throughput_x86_64-sse42.png)
 
