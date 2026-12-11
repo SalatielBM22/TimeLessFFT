@@ -64,6 +64,8 @@ def load_rows(csv_path: Path) -> tuple[dict[tuple[str, str, str, int], BenchRow]
         for r in reader:
             if not r.get("impl") or not r.get("N"):
                 continue
+            if r.get("mode", "").startswith("in_place_native"):
+                continue
             key = (r["impl"], r["domain"], r["dtype"], int(r["N"]))
             if is_v2:
                 median_s = float(r["median_s"])

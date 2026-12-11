@@ -138,3 +138,19 @@ Full circular convolution pipeline (`forward_unordered` → `zconvolve_accumulat
 | 16384 | 81.646 / 70.237 | **1.162×** | 158.096 / 155.615 | **1.016×** |
 | 32768 | 191.186 / 174.994 | **1.093×** | 414.782 / 425.487 | 0.975× |
 | 65536 | 472.603 / 433.192 | **1.091×** | 1 255.942 / 1 236.077 | **1.016×** |
+## 4. API Out-of-Place vs. Native In-Place Kernel & Per-Call Tail Latency
+
+To separate uniform out-of-place API comparisons from native in-place kernel throughput and measure real-time audio tail latency, `compare_rs` supports `--mode <out-of-place|native|both>` and `--latency-samples <K>` (summarized by `scripts/summarize_latency.py`).
+
+### 4.1 `cortex-a78-neon-128bit` — ARM Cortex-A78 (`N = 64..4096`, 31 rounds, 2 000 per-call latency samples)
+
+- Raw CSV: [`hosts/cortex-a78-neon-128bit/latency_and_native_mode.csv`](./hosts/cortex-a78-neon-128bit/latency_and_native_mode.csv)
+- Full Summary: [`hosts/cortex-a78-neon-128bit/latency_and_native_mode.md`](./hosts/cortex-a78-neon-128bit/latency_and_native_mode.md)
+- **Copy-Overhead Isolation (`N = 64..4096` geomean)**:
+  - `realfft` (`RFFT f32` / `f64`): removing `copy_from_slice` saves `6.3%` / `8.3%`; `TimeLessFFT` remains **1.900×** (`f32`) and **1.470×** (`f64`) faster than native in-place `realfft`.
+  - `PhastFT` (`CFFT f32` / `f64`): removing SoA input copy saves `8.4%` / `9.3%`; `TimeLessFFT` remains **1.370×** (`f32`) and **1.414×** (`f64`) faster than native in-place `PhastFT`.
+  - `RustFFT` (`CFFT f32` / `f64`): `process_outofplace_with_scratch` is `6.3%`–`7.2%` faster than `process_with_scratch` on Cortex-A78; `TimeLessFFT` is **1.320×** / **1.146×** vs. out-of-place and **1.411×** / **1.237×** vs. in-place native.
+- **Real-Time Per-Call Tail Latency (`TimeLessFFT` `RFFT f32`, 2 000 calls, Android `cntvct_el0` ~77 ns tick)**:
+  - `N = 512`: `p50 = 2 461 ns`, `p99 = 2 462 ns` (`p99/p50 = 1.00×`).
+  - `N = 1024`: `p50 = 5 461 ns`, `p99 = 5 539 ns` (`p99/p50 = 1.01×`).
+  - `N = 4096`: `p50 = 35 077 ns`, `p99 = 36 396.5 ns` (`p99/p50 = 1.04×`).

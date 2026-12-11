@@ -82,33 +82,37 @@
 //! }
 //! ```
 //!
-//! ## Fast Circular Convolution (`forward_unordered` + `zconvolve_accumulate`)
+//! ## Fast Circular Convolution (`UnorderedSpectrum` + Fallible API)
 //!
 //! ```rust
-//! use timeless_fft::Rfft;
+//! use timeless_fft::{FftError, Rfft};
 //!
-//! let mut rfft = Rfft::<f32>::new(8); // N = 256
-//! let n = rfft.size();
-//! let a: Vec<f32> = (0..n).map(|i| if i < 16 { 1.0 } else { 0.0 }).collect();
-//! let mut b = vec![0.0f32; n];
-//! b[0] = 0.5;
-//! b[4] = 0.5;
+//! fn run() -> Result<(), FftError> {
+//!     let mut rfft = Rfft::<f32>::try_new(8)?; // N = 256
+//!     let n = rfft.size();
+//!     let a: Vec<f32> = (0..n).map(|i| if i < 16 { 1.0 } else { 0.0 }).collect();
+//!     let mut b = vec![0.0f32; n];
+//!     b[0] = 0.5;
+//!     b[4] = 0.5;
 //!
-//! let mut dft_a = vec![0.0f32; n];
-//! let mut dft_b = vec![0.0f32; n];
-//! let mut dft_ab = vec![0.0f32; n];
-//! let mut out = vec![0.0f32; n];
+//!     let mut dft_a = rfft.alloc_unordered_spectrum();
+//!     let mut dft_b = rfft.alloc_unordered_spectrum();
+//!     let mut dft_ab = rfft.alloc_unordered_spectrum();
+//!     let mut out = vec![0.0f32; n];
 //!
-//! rfft.forward_unordered(&a, &mut dft_a);
-//! rfft.forward_unordered(&b, &mut dft_b);
-//! rfft.zconvolve_accumulate(&dft_a, &dft_b, &mut dft_ab, 2.0 / n as f32);
-//! rfft.backward_unordered(&dft_ab, &mut out);
+//!     rfft.try_forward_unordered_into(&a, &mut dft_a)?;
+//!     rfft.try_forward_unordered_into(&b, &mut dft_b)?;
+//!     rfft.try_zconvolve_accumulate_typed(&dft_a, &dft_b, &mut dft_ab, 2.0 / n as f32)?;
+//!     rfft.try_backward_unordered_from(&dft_ab, &mut out)?;
 //!
-//! // Circular convolution of a 16-sample box with 0.5*delta[0] + 0.5*delta[4]:
-//! assert!((out[0] - 0.5).abs() < 1e-5);
-//! assert!((out[4] - 1.0).abs() < 1e-5);
-//! assert!((out[16] - 0.5).abs() < 1e-5);
-//! assert!(out[20].abs() < 1e-5);
+//!     // Circular convolution of a 16-sample box with 0.5*delta[0] + 0.5*delta[4]:
+//!     assert!((out[0] - 0.5).abs() < 1e-5);
+//!     assert!((out[4] - 1.0).abs() < 1e-5);
+//!     assert!((out[16] - 0.5).abs() < 1e-5);
+//!     assert!(out[20].abs() < 1e-5);
+//!     Ok(())
+//! }
+//! run().unwrap();
 //! ```
 
 #![no_std]
@@ -122,6 +126,7 @@ use alloc::vec::Vec;
 pub use fearless_simd::Level;
 use fearless_simd::dispatch;
 
+mod error;
 mod kernels;
 use crate::kernels::rfft_native::{
     NativeRfftPlan, NativeRfftVec, execute_rfft_native_backward,
@@ -138,9 +143,14 @@ use crate::kernels::rfft_native::{
 };
 mod plan;
 mod simd;
+mod spectrum;
 mod types;
 
+pub use error::{FftError, MAX_FFT_ORDER};
+pub use spectrum::UnorderedSpectrum;
 pub use types::{Complex, Float};
+
+use error::{check_len, check_order, panic_fft_error};
 
 use kernels::execute::{
     SpectrumIn, execute_cfft, execute_rfft_backward_pre, execute_rfft_convolve,
@@ -173,16 +183,33 @@ where
     F: FloatSimdSealed,
 {
     /// Create a new `Cfft` plan of size `1 << order` using the best detected SIMD level.
+    ///
+    /// # Panics
+    /// Panics if `order > MAX_FFT_ORDER`. Prefer [`Cfft::try_new`] for fallible construction.
     pub fn new(order: usize) -> Self {
-        Self::with_level(order, detect_level())
+        Self::try_new(order).unwrap_or_else(|e| panic_fft_error(e))
     }
 
     /// Create a new `Cfft` plan of size `1 << order` with an explicit SIMD [`Level`].
+    ///
+    /// # Panics
+    /// Panics if `order > MAX_FFT_ORDER`. Prefer [`Cfft::try_with_level`] for fallible construction.
     pub fn with_level(order: usize, level: Level) -> Self {
-        Self {
+        Self::try_with_level(order, level).unwrap_or_else(|e| panic_fft_error(e))
+    }
+
+    /// Fallibly create a new `Cfft` plan of size `1 << order` using the best detected SIMD level.
+    pub fn try_new(order: usize) -> Result<Self, FftError> {
+        Self::try_with_level(order, detect_level())
+    }
+
+    /// Fallibly create a new `Cfft` plan of size `1 << order` with an explicit SIMD [`Level`].
+    pub fn try_with_level(order: usize, level: Level) -> Result<Self, FftError> {
+        check_order(order, 0)?;
+        Ok(Self {
             state: CfftState::new(order, level),
             level,
-        }
+        })
     }
 
     #[inline]
@@ -200,26 +227,78 @@ where
         self.level
     }
 
+    /// Fallible forward CFFT: AoS -> AoS.
+    pub fn try_forward_aos(
+        &mut self,
+        input: &[Complex<F>],
+        output: &mut [Complex<F>],
+    ) -> Result<(), FftError> {
+        let n = self.size();
+        check_len("input", input.len(), n)?;
+        check_len("output", output.len(), n)?;
+        self.run::<true>(ComplexIn::AoS(input), ComplexOut::AoS(output));
+        Ok(())
+    }
+
     /// Forward CFFT: AoS -> AoS.
     pub fn forward_aos(&mut self, input: &[Complex<F>], output: &mut [Complex<F>]) {
-        assert!(input.len() >= self.size() && output.len() >= self.size());
-        self.run::<true>(ComplexIn::AoS(input), ComplexOut::AoS(output));
+        self.try_forward_aos(input, output)
+            .unwrap_or_else(|e| panic_fft_error(e));
+    }
+
+    /// Fallible backward CFFT: AoS -> AoS.
+    pub fn try_backward_aos(
+        &mut self,
+        input: &[Complex<F>],
+        output: &mut [Complex<F>],
+    ) -> Result<(), FftError> {
+        let n = self.size();
+        check_len("input", input.len(), n)?;
+        check_len("output", output.len(), n)?;
+        self.run::<false>(ComplexIn::AoS(input), ComplexOut::AoS(output));
+        Ok(())
     }
 
     /// Backward CFFT: AoS -> AoS.
     pub fn backward_aos(&mut self, input: &[Complex<F>], output: &mut [Complex<F>]) {
-        assert!(input.len() >= self.size() && output.len() >= self.size());
-        self.run::<false>(ComplexIn::AoS(input), ComplexOut::AoS(output));
+        self.try_backward_aos(input, output)
+            .unwrap_or_else(|e| panic_fft_error(e));
+    }
+
+    /// Fallible forward CFFT: AoS -> SoA.
+    pub fn try_forward_aos_to_soa(
+        &mut self,
+        input: &[Complex<F>],
+        out_re: &mut [F],
+        out_im: &mut [F],
+    ) -> Result<(), FftError> {
+        let n = self.size();
+        check_len("input", input.len(), n)?;
+        check_len("out_re", out_re.len(), n)?;
+        check_len("out_im", out_im.len(), n)?;
+        self.run::<true>(ComplexIn::AoS(input), ComplexOut::SoA(out_re, out_im));
+        Ok(())
     }
 
     /// Forward CFFT: AoS -> SoA.
     pub fn forward_aos_to_soa(&mut self, input: &[Complex<F>], out_re: &mut [F], out_im: &mut [F]) {
-        assert!(
-            input.len() >= self.size()
-                && out_re.len() >= self.size()
-                && out_im.len() >= self.size()
-        );
-        self.run::<true>(ComplexIn::AoS(input), ComplexOut::SoA(out_re, out_im));
+        self.try_forward_aos_to_soa(input, out_re, out_im)
+            .unwrap_or_else(|e| panic_fft_error(e));
+    }
+
+    /// Fallible backward CFFT: AoS -> SoA.
+    pub fn try_backward_aos_to_soa(
+        &mut self,
+        input: &[Complex<F>],
+        out_re: &mut [F],
+        out_im: &mut [F],
+    ) -> Result<(), FftError> {
+        let n = self.size();
+        check_len("input", input.len(), n)?;
+        check_len("out_re", out_re.len(), n)?;
+        check_len("out_im", out_im.len(), n)?;
+        self.run::<false>(ComplexIn::AoS(input), ComplexOut::SoA(out_re, out_im));
+        Ok(())
     }
 
     /// Backward CFFT: AoS -> SoA.
@@ -229,56 +308,102 @@ where
         out_re: &mut [F],
         out_im: &mut [F],
     ) {
-        assert!(
-            input.len() >= self.size()
-                && out_re.len() >= self.size()
-                && out_im.len() >= self.size()
-        );
-        self.run::<false>(ComplexIn::AoS(input), ComplexOut::SoA(out_re, out_im));
+        self.try_backward_aos_to_soa(input, out_re, out_im)
+            .unwrap_or_else(|e| panic_fft_error(e));
+    }
+
+    /// Fallible forward CFFT: SoA -> AoS.
+    pub fn try_forward_soa_to_aos(
+        &mut self,
+        in_re: &[F],
+        in_im: &[F],
+        output: &mut [Complex<F>],
+    ) -> Result<(), FftError> {
+        let n = self.size();
+        check_len("in_re", in_re.len(), n)?;
+        check_len("in_im", in_im.len(), n)?;
+        check_len("output", output.len(), n)?;
+        self.run::<true>(ComplexIn::SoA(in_re, in_im), ComplexOut::AoS(output));
+        Ok(())
     }
 
     /// Forward CFFT: SoA -> AoS.
     pub fn forward_soa_to_aos(&mut self, in_re: &[F], in_im: &[F], output: &mut [Complex<F>]) {
-        assert!(
-            in_re.len() >= self.size() && in_im.len() >= self.size() && output.len() >= self.size()
-        );
-        self.run::<true>(ComplexIn::SoA(in_re, in_im), ComplexOut::AoS(output));
+        self.try_forward_soa_to_aos(in_re, in_im, output)
+            .unwrap_or_else(|e| panic_fft_error(e));
+    }
+
+    /// Fallible backward CFFT: SoA -> AoS.
+    pub fn try_backward_soa_to_aos(
+        &mut self,
+        in_re: &[F],
+        in_im: &[F],
+        output: &mut [Complex<F>],
+    ) -> Result<(), FftError> {
+        let n = self.size();
+        check_len("in_re", in_re.len(), n)?;
+        check_len("in_im", in_im.len(), n)?;
+        check_len("output", output.len(), n)?;
+        self.run::<false>(ComplexIn::SoA(in_re, in_im), ComplexOut::AoS(output));
+        Ok(())
     }
 
     /// Backward CFFT: SoA -> AoS.
     pub fn backward_soa_to_aos(&mut self, in_re: &[F], in_im: &[F], output: &mut [Complex<F>]) {
-        assert!(
-            in_re.len() >= self.size() && in_im.len() >= self.size() && output.len() >= self.size()
-        );
-        self.run::<false>(ComplexIn::SoA(in_re, in_im), ComplexOut::AoS(output));
+        self.try_backward_soa_to_aos(in_re, in_im, output)
+            .unwrap_or_else(|e| panic_fft_error(e));
     }
 
-    /// Forward CFFT: SoA -> SoA.
-    pub fn forward_soa(&mut self, in_re: &[F], in_im: &[F], out_re: &mut [F], out_im: &mut [F]) {
-        assert!(
-            in_re.len() >= self.size()
-                && in_im.len() >= self.size()
-                && out_re.len() >= self.size()
-                && out_im.len() >= self.size()
-        );
+    /// Fallible forward CFFT: SoA -> SoA.
+    pub fn try_forward_soa(
+        &mut self,
+        in_re: &[F],
+        in_im: &[F],
+        out_re: &mut [F],
+        out_im: &mut [F],
+    ) -> Result<(), FftError> {
+        let n = self.size();
+        check_len("in_re", in_re.len(), n)?;
+        check_len("in_im", in_im.len(), n)?;
+        check_len("out_re", out_re.len(), n)?;
+        check_len("out_im", out_im.len(), n)?;
         self.run::<true>(
             ComplexIn::SoA(in_re, in_im),
             ComplexOut::SoA(out_re, out_im),
         );
+        Ok(())
     }
 
-    /// Backward CFFT: SoA -> SoA.
-    pub fn backward_soa(&mut self, in_re: &[F], in_im: &[F], out_re: &mut [F], out_im: &mut [F]) {
-        assert!(
-            in_re.len() >= self.size()
-                && in_im.len() >= self.size()
-                && out_re.len() >= self.size()
-                && out_im.len() >= self.size()
-        );
+    /// Forward CFFT: SoA -> SoA.
+    pub fn forward_soa(&mut self, in_re: &[F], in_im: &[F], out_re: &mut [F], out_im: &mut [F]) {
+        self.try_forward_soa(in_re, in_im, out_re, out_im)
+            .unwrap_or_else(|e| panic_fft_error(e));
+    }
+
+    /// Fallible backward CFFT: SoA -> SoA.
+    pub fn try_backward_soa(
+        &mut self,
+        in_re: &[F],
+        in_im: &[F],
+        out_re: &mut [F],
+        out_im: &mut [F],
+    ) -> Result<(), FftError> {
+        let n = self.size();
+        check_len("in_re", in_re.len(), n)?;
+        check_len("in_im", in_im.len(), n)?;
+        check_len("out_re", out_re.len(), n)?;
+        check_len("out_im", out_im.len(), n)?;
         self.run::<false>(
             ComplexIn::SoA(in_re, in_im),
             ComplexOut::SoA(out_re, out_im),
         );
+        Ok(())
+    }
+
+    /// Backward CFFT: SoA -> SoA.
+    pub fn backward_soa(&mut self, in_re: &[F], in_im: &[F], out_re: &mut [F], out_im: &mut [F]) {
+        self.try_backward_soa(in_re, in_im, out_re, out_im)
+            .unwrap_or_else(|e| panic_fft_error(e));
     }
 
     #[inline(always)]
@@ -315,13 +440,31 @@ where
     F: FloatSimdSealed,
 {
     /// Create a new `Rfft` plan of size `1 << order` (`order >= 1`) using the best detected SIMD level.
+    ///
+    /// # Panics
+    /// Panics if `order < 1` or `order > MAX_FFT_ORDER`. Prefer [`Rfft::try_new`] for fallible construction.
     pub fn new(order: usize) -> Self {
-        Self::with_level(order, detect_level())
+        Self::try_new(order).unwrap_or_else(|e| panic_fft_error(e))
     }
 
     /// Create a new `Rfft` plan of size `1 << order` (`order >= 1`) with an explicit SIMD [`Level`].
+    ///
+    /// # Panics
+    /// Panics if `order < 1` or `order > MAX_FFT_ORDER`. Prefer [`Rfft::try_with_level`] for fallible construction.
     pub fn with_level(order: usize, level: Level) -> Self {
-        assert!(order >= 1, "Rfft requires order >= 1 (size >= 2)");
+        Self::try_with_level(order, level).unwrap_or_else(|e| panic_fft_error(e))
+    }
+
+    /// Fallibly create a new `Rfft` plan of size `1 << order` (`1..=MAX_FFT_ORDER`)
+    /// using the best detected SIMD level.
+    pub fn try_new(order: usize) -> Result<Self, FftError> {
+        Self::try_with_level(order, detect_level())
+    }
+
+    /// Fallibly create a new `Rfft` plan of size `1 << order` (`1..=MAX_FFT_ORDER`)
+    /// with an explicit SIMD [`Level`].
+    pub fn try_with_level(order: usize, level: Level) -> Result<Self, FftError> {
+        check_order(order, 1)?;
         let rfft_size = 1usize << order;
         let cfft_order = order - 1;
         let mut state = CfftState::new(cfft_order, level);
@@ -346,7 +489,7 @@ where
         } else {
             (Vec::new(), Vec::new())
         };
-        Self {
+        Ok(Self {
             state,
             rfft_size,
             rfft_w,
@@ -356,7 +499,7 @@ where
             unordered_im,
             native_plan,
             level,
-        }
+        })
     }
 
     #[inline]
@@ -379,9 +522,14 @@ where
         self.level
     }
 
-    /// Forward RFFT: real input (`size`) -> AoS complex spectrum (`size / 2 + 1`).
-    pub fn forward_aos(&mut self, input: &[F], output: &mut [Complex<F>]) {
-        assert!(input.len() >= self.rfft_size && output.len() >= self.spectrum_size());
+    /// Fallible forward RFFT: real input (`size`) -> AoS complex spectrum (`size / 2 + 1`).
+    pub fn try_forward_aos(
+        &mut self,
+        input: &[F],
+        output: &mut [Complex<F>],
+    ) -> Result<(), FftError> {
+        check_len("input", input.len(), self.rfft_size)?;
+        check_len("output", output.len(), self.spectrum_size())?;
         let cfft_size = self.state.cfft_size;
         let mut out = ComplexOut::AoS(output);
         if let Some(ref plan) = self.native_plan
@@ -394,7 +542,7 @@ where
                 &mut out,
             )
         {
-            return;
+            return Ok(());
         }
         F::dispatch_rfft_forward(
             self.level,
@@ -405,15 +553,25 @@ where
             &mut out,
             &self.rfft_w,
         );
+        Ok(())
     }
 
-    /// Forward RFFT: real input (`size`) -> SoA complex spectrum (`size / 2 + 1` each).
-    pub fn forward_soa(&mut self, input: &[F], out_re: &mut [F], out_im: &mut [F]) {
-        assert!(
-            input.len() >= self.rfft_size
-                && out_re.len() >= self.spectrum_size()
-                && out_im.len() >= self.spectrum_size()
-        );
+    /// Forward RFFT: real input (`size`) -> AoS complex spectrum (`size / 2 + 1`).
+    pub fn forward_aos(&mut self, input: &[F], output: &mut [Complex<F>]) {
+        self.try_forward_aos(input, output)
+            .unwrap_or_else(|e| panic_fft_error(e));
+    }
+
+    /// Fallible forward RFFT: real input (`size`) -> SoA complex spectrum (`size / 2 + 1` each).
+    pub fn try_forward_soa(
+        &mut self,
+        input: &[F],
+        out_re: &mut [F],
+        out_im: &mut [F],
+    ) -> Result<(), FftError> {
+        check_len("input", input.len(), self.rfft_size)?;
+        check_len("out_re", out_re.len(), self.spectrum_size())?;
+        check_len("out_im", out_im.len(), self.spectrum_size())?;
         let cfft_size = self.state.cfft_size;
         let mut out = ComplexOut::SoA(out_re, out_im);
         if let Some(ref plan) = self.native_plan
@@ -426,7 +584,7 @@ where
                 &mut out,
             )
         {
-            return;
+            return Ok(());
         }
         F::dispatch_rfft_forward(
             self.level,
@@ -437,11 +595,23 @@ where
             &mut out,
             &self.rfft_w,
         );
+        Ok(())
     }
 
-    /// Backward RFFT: AoS complex spectrum (`size / 2 + 1`) -> real output (`size`).
-    pub fn backward_aos(&mut self, input: &[Complex<F>], output: &mut [F]) {
-        assert!(input.len() >= self.spectrum_size() && output.len() >= self.rfft_size);
+    /// Forward RFFT: real input (`size`) -> SoA complex spectrum (`size / 2 + 1` each).
+    pub fn forward_soa(&mut self, input: &[F], out_re: &mut [F], out_im: &mut [F]) {
+        self.try_forward_soa(input, out_re, out_im)
+            .unwrap_or_else(|e| panic_fft_error(e));
+    }
+
+    /// Fallible backward RFFT: AoS complex spectrum (`size / 2 + 1`) -> real output (`size`).
+    pub fn try_backward_aos(
+        &mut self,
+        input: &[Complex<F>],
+        output: &mut [F],
+    ) -> Result<(), FftError> {
+        check_len("input", input.len(), self.spectrum_size())?;
+        check_len("output", output.len(), self.rfft_size)?;
         let inp = ComplexIn::AoS(input);
         if let Some(ref native) = self.native_plan
             && F::dispatch_rfft_native_backward(
@@ -453,7 +623,7 @@ where
                 output,
             )
         {
-            return;
+            return Ok(());
         }
         let cfft_size = self.state.cfft_size;
         F::dispatch_rfft_backward(
@@ -465,15 +635,25 @@ where
             output,
             &self.rfft_w,
         );
+        Ok(())
     }
 
-    /// Backward RFFT: SoA complex spectrum (`size / 2 + 1` each) -> real output (`size`).
-    pub fn backward_soa(&mut self, in_re: &[F], in_im: &[F], output: &mut [F]) {
-        assert!(
-            in_re.len() >= self.spectrum_size()
-                && in_im.len() >= self.spectrum_size()
-                && output.len() >= self.rfft_size
-        );
+    /// Backward RFFT: AoS complex spectrum (`size / 2 + 1`) -> real output (`size`).
+    pub fn backward_aos(&mut self, input: &[Complex<F>], output: &mut [F]) {
+        self.try_backward_aos(input, output)
+            .unwrap_or_else(|e| panic_fft_error(e));
+    }
+
+    /// Fallible backward RFFT: SoA complex spectrum (`size / 2 + 1` each) -> real output (`size`).
+    pub fn try_backward_soa(
+        &mut self,
+        in_re: &[F],
+        in_im: &[F],
+        output: &mut [F],
+    ) -> Result<(), FftError> {
+        check_len("in_re", in_re.len(), self.spectrum_size())?;
+        check_len("in_im", in_im.len(), self.spectrum_size())?;
+        check_len("output", output.len(), self.rfft_size)?;
         let inp = ComplexIn::SoA(in_re, in_im);
         if let Some(ref native) = self.native_plan
             && F::dispatch_rfft_native_backward(
@@ -485,7 +665,7 @@ where
                 output,
             )
         {
-            return;
+            return Ok(());
         }
         let cfft_size = self.state.cfft_size;
         F::dispatch_rfft_backward(
@@ -497,11 +677,19 @@ where
             output,
             &self.rfft_w,
         );
+        Ok(())
     }
 
-    /// Forward RFFT computing squared magnitudes (`|X[k]|^2`) for `size / 2 + 1` bins.
-    pub fn forward_sqr_mag(&mut self, input: &[F], output: &mut [F]) {
-        assert!(input.len() >= self.rfft_size && output.len() >= self.spectrum_size());
+    /// Backward RFFT: SoA complex spectrum (`size / 2 + 1` each) -> real output (`size`).
+    pub fn backward_soa(&mut self, in_re: &[F], in_im: &[F], output: &mut [F]) {
+        self.try_backward_soa(in_re, in_im, output)
+            .unwrap_or_else(|e| panic_fft_error(e));
+    }
+
+    /// Fallible forward RFFT computing squared magnitudes (`|X[k]|^2`) for `size / 2 + 1` bins.
+    pub fn try_forward_sqr_mag(&mut self, input: &[F], output: &mut [F]) -> Result<(), FftError> {
+        check_len("input", input.len(), self.rfft_size)?;
+        check_len("output", output.len(), self.spectrum_size())?;
         let cfft_size = self.state.cfft_size;
         F::dispatch_rfft_sqr_mag(
             self.level,
@@ -512,6 +700,13 @@ where
             output,
             &self.rfft_w,
         );
+        Ok(())
+    }
+
+    /// Forward RFFT computing squared magnitudes (`|X[k]|^2`) for `size / 2 + 1` bins.
+    pub fn forward_sqr_mag(&mut self, input: &[F], output: &mut [F]) {
+        self.try_forward_sqr_mag(input, output)
+            .unwrap_or_else(|e| panic_fft_error(e));
     }
 
     #[inline]
@@ -565,53 +760,75 @@ where
         );
     }
 
-    /// Fused RFFT circular convolution with an AoS complex spectrum (`size / 2 + 1`).
-    pub fn convolve_aos(&mut self, input: &[F], spectrum: &[Complex<F>], output: &mut [F]) {
-        assert!(
-            input.len() >= self.rfft_size
-                && spectrum.len() >= self.spectrum_size()
-                && output.len() >= self.rfft_size
-        );
+    /// Fallible fused RFFT circular convolution with an AoS complex spectrum (`size / 2 + 1`).
+    pub fn try_convolve_aos(
+        &mut self,
+        input: &[F],
+        spectrum: &[Complex<F>],
+        output: &mut [F],
+    ) -> Result<(), FftError> {
+        check_len("input", input.len(), self.rfft_size)?;
+        check_len("spectrum", spectrum.len(), self.spectrum_size())?;
+        check_len("output", output.len(), self.rfft_size)?;
         let spec = SpectrumIn::Complex(ComplexIn::AoS(spectrum));
         self.convolve_impl(input, &spec, output);
+        Ok(())
+    }
+
+    /// Fused RFFT circular convolution with an AoS complex spectrum (`size / 2 + 1`).
+    pub fn convolve_aos(&mut self, input: &[F], spectrum: &[Complex<F>], output: &mut [F]) {
+        self.try_convolve_aos(input, spectrum, output)
+            .unwrap_or_else(|e| panic_fft_error(e));
+    }
+
+    /// Fallible fused RFFT circular convolution with a SoA complex spectrum (`size / 2 + 1` each).
+    pub fn try_convolve_soa(
+        &mut self,
+        input: &[F],
+        spec_re: &[F],
+        spec_im: &[F],
+        output: &mut [F],
+    ) -> Result<(), FftError> {
+        check_len("input", input.len(), self.rfft_size)?;
+        check_len("spec_re", spec_re.len(), self.spectrum_size())?;
+        check_len("spec_im", spec_im.len(), self.spectrum_size())?;
+        check_len("output", output.len(), self.rfft_size)?;
+        let spec = SpectrumIn::Complex(ComplexIn::SoA(spec_re, spec_im));
+        self.convolve_impl(input, &spec, output);
+        Ok(())
     }
 
     /// Fused RFFT circular convolution with a SoA complex spectrum (`size / 2 + 1` each).
     pub fn convolve_soa(&mut self, input: &[F], spec_re: &[F], spec_im: &[F], output: &mut [F]) {
-        assert!(
-            input.len() >= self.rfft_size
-                && spec_re.len() >= self.spectrum_size()
-                && spec_im.len() >= self.spectrum_size()
-                && output.len() >= self.rfft_size
-        );
-        let spec = SpectrumIn::Complex(ComplexIn::SoA(spec_re, spec_im));
+        self.try_convolve_soa(input, spec_re, spec_im, output)
+            .unwrap_or_else(|e| panic_fft_error(e));
+    }
+
+    /// Fallible fused RFFT circular convolution with a purely real spectrum (`size / 2 + 1`).
+    pub fn try_convolve_real(
+        &mut self,
+        input: &[F],
+        spectrum: &[F],
+        output: &mut [F],
+    ) -> Result<(), FftError> {
+        check_len("input", input.len(), self.rfft_size)?;
+        check_len("spectrum", spectrum.len(), self.spectrum_size())?;
+        check_len("output", output.len(), self.rfft_size)?;
+        let spec = SpectrumIn::Real(spectrum);
         self.convolve_impl(input, &spec, output);
+        Ok(())
     }
 
     /// Fused RFFT circular convolution with a purely real spectrum (`size / 2 + 1`).
     pub fn convolve_real(&mut self, input: &[F], spectrum: &[F], output: &mut [F]) {
-        assert!(
-            input.len() >= self.rfft_size
-                && spectrum.len() >= self.spectrum_size()
-                && output.len() >= self.rfft_size
-        );
-        let spec = SpectrumIn::Real(spectrum);
-        self.convolve_impl(input, &spec, output);
+        self.try_convolve_real(input, spectrum, output)
+            .unwrap_or_else(|e| panic_fft_error(e));
     }
 
-    /// Forward RFFT into an opaque, plan-specific unordered frequency-domain layout (`size` floats).
-    ///
-    /// Intended for fast frequency-domain convolution pipelines paired with
-    /// [`Rfft::zconvolve_accumulate`] and [`Rfft::backward_unordered`].
-    ///
-    /// # Scaling & Layout
-    /// - `backward_unordered(forward_unordered(x)) == (size / 2) * x`, so passing
-    ///   `scaling = 2.0 / (size as F)` to [`Rfft::zconvolve_accumulate`] produces unitary
-    ///   circular convolution.
-    /// - The layout of `output[..size]` is opaque and specific to this `Rfft<F>` plan
-    ///   (order and SIMD [`Level`]). Do not mix unordered buffers across different plans.
-    pub fn forward_unordered(&mut self, input: &[F], output: &mut [F]) {
-        assert!(input.len() >= self.rfft_size && output.len() >= self.rfft_size);
+    /// Fallible forward RFFT into an opaque, plan-specific unordered frequency-domain layout (`size` floats).
+    pub fn try_forward_unordered(&mut self, input: &[F], output: &mut [F]) -> Result<(), FftError> {
+        check_len("input", input.len(), self.rfft_size)?;
+        check_len("output", output.len(), self.rfft_size)?;
         let order = self.state.cfft_order + 1;
         if let Some(ref plan) = self.native_plan
             && F::dispatch_rfft_native_forward_unordered(
@@ -623,7 +840,7 @@ where
                 output,
             )
         {
-            return;
+            return Ok(());
         }
         let cfft_size = self.state.cfft_size;
         {
@@ -645,14 +862,34 @@ where
             output[2..2 + half].copy_from_slice(&self.unordered_re[1..cfft_size]);
             output[2 + half..self.rfft_size].copy_from_slice(&self.unordered_im[1..cfft_size]);
         }
+        Ok(())
     }
 
-    /// Backward RFFT from the opaque unordered frequency-domain layout (`size` floats)
-    /// produced by [`Rfft::forward_unordered`] / [`Rfft::zconvolve_accumulate`] to real output (`size`).
+    /// Forward RFFT into an opaque, plan-specific unordered frequency-domain layout (`size` floats).
     ///
-    /// Unnormalized convention: `backward_unordered(forward_unordered(x)) == (size / 2) * x`.
-    pub fn backward_unordered(&mut self, input: &[F], output: &mut [F]) {
-        assert!(input.len() >= self.rfft_size && output.len() >= self.rfft_size);
+    /// Intended for fast frequency-domain convolution pipelines paired with
+    /// [`Rfft::zconvolve_accumulate`] and [`Rfft::backward_unordered`].
+    ///
+    /// # Scaling & Layout
+    /// - `backward_unordered(forward_unordered(x)) == (size / 2) * x`, so passing
+    ///   `scaling = 2.0 / (size as F)` to [`Rfft::zconvolve_accumulate`] produces unitary
+    ///   circular convolution.
+    /// - The layout of `output[..size]` is opaque and specific to this `Rfft<F>` plan
+    ///   (order and SIMD [`Level`]). Do not mix unordered buffers across different plans.
+    pub fn forward_unordered(&mut self, input: &[F], output: &mut [F]) {
+        self.try_forward_unordered(input, output)
+            .unwrap_or_else(|e| panic_fft_error(e));
+    }
+
+    /// Fallible backward RFFT from the opaque unordered frequency-domain layout (`size` floats)
+    /// to real output (`size`).
+    pub fn try_backward_unordered(
+        &mut self,
+        input: &[F],
+        output: &mut [F],
+    ) -> Result<(), FftError> {
+        check_len("input", input.len(), self.rfft_size)?;
+        check_len("output", output.len(), self.rfft_size)?;
         let order = self.state.cfft_order + 1;
         if let Some(ref plan) = self.native_plan
             && F::dispatch_rfft_native_backward_unordered(
@@ -664,7 +901,7 @@ where
                 output,
             )
         {
-            return;
+            return Ok(());
         }
         let cfft_size = self.state.cfft_size;
         let half = cfft_size - 1;
@@ -686,22 +923,30 @@ where
             output,
             &self.rfft_w,
         );
+        Ok(())
     }
 
-    /// Frequency-domain complex multiply-accumulate on opaque unordered spectra:
-    /// `dft_ab[..size] += (dft_a[..size] * dft_b[..size]) * scaling`.
+    /// Backward RFFT from the opaque unordered frequency-domain layout (`size` floats)
+    /// produced by [`Rfft::forward_unordered`] / [`Rfft::zconvolve_accumulate`] to real output (`size`).
     ///
-    /// All three slices must have length `>= self.size()` and must originate from
-    /// [`Rfft::forward_unordered`] (or zero-initialized accumulators) using the same plan
-    /// configuration. With `scaling = 2.0 / (self.size() as F)`, calling
-    /// [`Rfft::backward_unordered`] on `dft_ab` yields exact unitary circular convolution
-    /// (supporting multi-partition UPOLS/FDL accumulation).
-    pub fn zconvolve_accumulate(&self, dft_a: &[F], dft_b: &[F], dft_ab: &mut [F], scaling: F) {
-        assert!(
-            dft_a.len() >= self.rfft_size
-                && dft_b.len() >= self.rfft_size
-                && dft_ab.len() >= self.rfft_size
-        );
+    /// Unnormalized convention: `backward_unordered(forward_unordered(x)) == (size / 2) * x`.
+    pub fn backward_unordered(&mut self, input: &[F], output: &mut [F]) {
+        self.try_backward_unordered(input, output)
+            .unwrap_or_else(|e| panic_fft_error(e));
+    }
+
+    /// Fallible frequency-domain complex multiply-accumulate on opaque unordered spectra:
+    /// `dft_ab[..size] += (dft_a[..size] * dft_b[..size]) * scaling`.
+    pub fn try_zconvolve_accumulate(
+        &self,
+        dft_a: &[F],
+        dft_b: &[F],
+        dft_ab: &mut [F],
+        scaling: F,
+    ) -> Result<(), FftError> {
+        check_len("dft_a", dft_a.len(), self.rfft_size)?;
+        check_len("dft_b", dft_b.len(), self.rfft_size)?;
+        check_len("dft_ab", dft_ab.len(), self.rfft_size)?;
         let order = self.state.cfft_order + 1;
         let native_lanes = self.native_plan.as_ref().map(|p| p.last_lanes);
         F::dispatch_zconvolve_accumulate(
@@ -713,6 +958,91 @@ where
             dft_ab,
             scaling,
         );
+        Ok(())
+    }
+
+    /// Frequency-domain complex multiply-accumulate on opaque unordered spectra:
+    /// `dft_ab[..size] += (dft_a[..size] * dft_b[..size]) * scaling`.
+    ///
+    /// All three slices must have length `>= self.size()` and must originate from
+    /// [`Rfft::forward_unordered`] (or zero-initialized accumulators) using the same plan
+    /// configuration. With `scaling = 2.0 / (self.size() as F)`, calling
+    /// [`Rfft::backward_unordered`] on `dft_ab` yields exact unitary circular convolution
+    /// (supporting multi-partition UPOLS/FDL accumulation).
+    pub fn zconvolve_accumulate(&self, dft_a: &[F], dft_b: &[F], dft_ab: &mut [F], scaling: F) {
+        self.try_zconvolve_accumulate(dft_a, dft_b, dft_ab, scaling)
+            .unwrap_or_else(|e| panic_fft_error(e));
+    }
+
+    #[inline]
+    fn unordered_layout_id(&self) -> u8 {
+        match self.native_plan {
+            None => 0,
+            Some(ref plan) => {
+                let lanes_bits = (plan.last_lanes as u8) & 0x1F;
+                let wide_bit = u8::from(level_uses_256(self.level)) << 5;
+                let fallback_bit = u8::from(self.level.is_fallback()) << 6;
+                0x80 | fallback_bit | wide_bit | lanes_bits
+            }
+        }
+    }
+
+    #[inline(always)]
+    fn check_spectrum(&self, spec: &UnorderedSpectrum<F>) -> Result<(), FftError> {
+        let expected_order = self.order();
+        let expected_layout = self.unordered_layout_id();
+        if spec.order != expected_order || spec.layout_id != expected_layout {
+            return Err(FftError::IncompatibleSpectrum {
+                expected_order,
+                actual_order: spec.order,
+                expected_layout,
+                actual_layout: spec.layout_id,
+            });
+        }
+        Ok(())
+    }
+
+    /// Pre-allocate a plan-tagged [`UnorderedSpectrum<F>`] zeroed to length `self.size()`.
+    ///
+    /// Call outside real-time audio callbacks and reuse across blocks via
+    /// [`UnorderedSpectrum::clear`].
+    pub fn alloc_unordered_spectrum(&self) -> UnorderedSpectrum<F> {
+        UnorderedSpectrum::new(self.order(), self.unordered_layout_id())
+    }
+
+    /// Plan-checked forward unordered RFFT into a typed [`UnorderedSpectrum<F>`].
+    pub fn try_forward_unordered_into(
+        &mut self,
+        input: &[F],
+        spectrum: &mut UnorderedSpectrum<F>,
+    ) -> Result<(), FftError> {
+        self.check_spectrum(spectrum)?;
+        self.try_forward_unordered(input, &mut spectrum.data)
+    }
+
+    /// Plan-checked backward unordered RFFT from a typed [`UnorderedSpectrum<F>`].
+    pub fn try_backward_unordered_from(
+        &mut self,
+        spectrum: &UnorderedSpectrum<F>,
+        output: &mut [F],
+    ) -> Result<(), FftError> {
+        self.check_spectrum(spectrum)?;
+        self.try_backward_unordered(&spectrum.data, output)
+    }
+
+    /// Plan-checked unordered frequency-domain complex multiply-accumulate:
+    /// `acc += (a * b) * scaling`.
+    pub fn try_zconvolve_accumulate_typed(
+        &self,
+        a: &UnorderedSpectrum<F>,
+        b: &UnorderedSpectrum<F>,
+        acc: &mut UnorderedSpectrum<F>,
+        scaling: F,
+    ) -> Result<(), FftError> {
+        self.check_spectrum(a)?;
+        self.check_spectrum(b)?;
+        self.check_spectrum(acc)?;
+        self.try_zconvolve_accumulate(&a.data, &b.data, &mut acc.data, scaling)
     }
 }
 
