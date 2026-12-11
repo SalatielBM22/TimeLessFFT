@@ -27,9 +27,13 @@ use fearless_simd::dispatch;
 mod kernels;
 use crate::kernels::rfft_native::{
     NativeRfftPlan, NativeRfftVec, execute_rfft_native_backward,
-    execute_rfft_native_backward_order6, execute_rfft_native_forward,
+    execute_rfft_native_backward_order6, execute_rfft_native_backward_unordered,
+    execute_rfft_native_backward_unordered_order6, execute_rfft_native_forward,
     execute_rfft_native_forward_order6, execute_rfft_native_forward_order8,
-    execute_rfft_native_forward_order9,
+    execute_rfft_native_forward_order9, execute_rfft_native_forward_unordered,
+    execute_rfft_native_forward_unordered_order6, execute_rfft_native_forward_unordered_order8,
+    execute_rfft_native_forward_unordered_order9, execute_rfft_native_spec_mul,
+    execute_zconvolve_accumulate_native, execute_zconvolve_accumulate_soa_fallback,
 };
 mod plan;
 mod simd;
@@ -199,6 +203,8 @@ pub struct Rfft<F: Float> {
     rfft_w: Vec<F>,
     rfft_buf_re: Vec<F>,
     rfft_buf_im: Vec<F>,
+    unordered_re: Vec<F>,
+    unordered_im: Vec<F>,
     native_plan: Option<NativeRfftPlan<F>>,
     level: Level,
 }
@@ -233,12 +239,20 @@ where
                 state.workspace.resize(need, F::ZERO);
             }
         }
+        let (unordered_re, unordered_im) = if native_plan.is_none() {
+            let spec_len = state.cfft_size + 1;
+            (vec![F::ZERO; spec_len], vec![F::ZERO; spec_len])
+        } else {
+            (Vec::new(), Vec::new())
+        };
         Self {
             state,
             rfft_size,
             rfft_w,
             rfft_buf_re: vec![F::ZERO; buf_len],
             rfft_buf_im: vec![F::ZERO; buf_len],
+            unordered_re,
+            unordered_im,
             native_plan,
             level,
         }
@@ -399,6 +413,57 @@ where
         );
     }
 
+    #[inline]
+    fn convolve_impl(&mut self, input: &[F], spec: &SpectrumIn<'_, F>, output: &mut [F]) {
+        let cfft_size = self.state.cfft_size;
+        let spec_len = cfft_size + 1;
+        if let Some(ref plan) = self.native_plan {
+            let order = self.state.cfft_order + 1;
+            let mut out = ComplexOut::SoA(
+                &mut self.rfft_buf_re[..spec_len],
+                &mut self.rfft_buf_im[..spec_len],
+            );
+            if F::dispatch_rfft_native_forward(
+                self.level,
+                order,
+                plan,
+                &mut self.state.workspace,
+                input,
+                &mut out,
+            ) {
+                F::dispatch_rfft_native_spec_mul(
+                    self.level,
+                    cfft_size,
+                    &mut self.rfft_buf_re[..spec_len],
+                    &mut self.rfft_buf_im[..spec_len],
+                    spec,
+                );
+                let inp =
+                    ComplexIn::SoA(&self.rfft_buf_re[..spec_len], &self.rfft_buf_im[..spec_len]);
+                if F::dispatch_rfft_native_backward(
+                    self.level,
+                    order,
+                    plan,
+                    &mut self.state.workspace,
+                    &inp,
+                    output,
+                ) {
+                    return;
+                }
+            }
+        }
+        F::dispatch_rfft_convolve(
+            self.level,
+            &mut self.state,
+            input,
+            spec,
+            &mut self.rfft_buf_re[..cfft_size],
+            &mut self.rfft_buf_im[..cfft_size],
+            output,
+            &self.rfft_w,
+        );
+    }
+
     /// Fused RFFT circular convolution with an AoS complex spectrum (`size / 2 + 1`).
     pub fn convolve_aos(&mut self, input: &[F], spectrum: &[Complex<F>], output: &mut [F]) {
         assert!(
@@ -406,18 +471,8 @@ where
                 && spectrum.len() >= self.spectrum_size()
                 && output.len() >= self.rfft_size
         );
-        let cfft_size = self.state.cfft_size;
         let spec = SpectrumIn::Complex(ComplexIn::AoS(spectrum));
-        F::dispatch_rfft_convolve(
-            self.level,
-            &mut self.state,
-            input,
-            &spec,
-            &mut self.rfft_buf_re[..cfft_size],
-            &mut self.rfft_buf_im[..cfft_size],
-            output,
-            &self.rfft_w,
-        );
+        self.convolve_impl(input, &spec, output);
     }
 
     /// Fused RFFT circular convolution with a SoA complex spectrum (`size / 2 + 1` each).
@@ -428,18 +483,8 @@ where
                 && spec_im.len() >= self.spectrum_size()
                 && output.len() >= self.rfft_size
         );
-        let cfft_size = self.state.cfft_size;
         let spec = SpectrumIn::Complex(ComplexIn::SoA(spec_re, spec_im));
-        F::dispatch_rfft_convolve(
-            self.level,
-            &mut self.state,
-            input,
-            &spec,
-            &mut self.rfft_buf_re[..cfft_size],
-            &mut self.rfft_buf_im[..cfft_size],
-            output,
-            &self.rfft_w,
-        );
+        self.convolve_impl(input, &spec, output);
     }
 
     /// Fused RFFT circular convolution with a purely real spectrum (`size / 2 + 1`).
@@ -449,17 +494,123 @@ where
                 && spectrum.len() >= self.spectrum_size()
                 && output.len() >= self.rfft_size
         );
-        let cfft_size = self.state.cfft_size;
         let spec = SpectrumIn::Real(spectrum);
-        F::dispatch_rfft_convolve(
+        self.convolve_impl(input, &spec, output);
+    }
+
+    /// Forward RFFT into an opaque, plan-specific unordered frequency-domain layout (`size` floats).
+    ///
+    /// Intended for fast frequency-domain convolution pipelines paired with
+    /// [`Rfft::zconvolve_accumulate`] and [`Rfft::backward_unordered`].
+    ///
+    /// # Scaling & Layout
+    /// - `backward_unordered(forward_unordered(x)) == (size / 2) * x`, so passing
+    ///   `scaling = 2.0 / (size as F)` to [`Rfft::zconvolve_accumulate`] produces unitary
+    ///   circular convolution.
+    /// - The layout of `output[..size]` is opaque and specific to this `Rfft<F>` plan
+    ///   (order and SIMD [`Level`]). Do not mix unordered buffers across different plans.
+    pub fn forward_unordered(&mut self, input: &[F], output: &mut [F]) {
+        assert!(input.len() >= self.rfft_size && output.len() >= self.rfft_size);
+        let order = self.state.cfft_order + 1;
+        if let Some(ref plan) = self.native_plan
+            && F::dispatch_rfft_native_forward_unordered(
+                self.level,
+                order,
+                plan,
+                &mut self.state.workspace,
+                input,
+                output,
+            )
+        {
+            return;
+        }
+        let cfft_size = self.state.cfft_size;
+        {
+            let mut out = ComplexOut::SoA(&mut self.unordered_re, &mut self.unordered_im);
+            F::dispatch_rfft_forward(
+                self.level,
+                &mut self.state,
+                input,
+                &mut self.rfft_buf_re[..cfft_size],
+                &mut self.rfft_buf_im[..cfft_size],
+                &mut out,
+                &self.rfft_w,
+            );
+        }
+        let half = cfft_size - 1;
+        output[0] = self.unordered_re[0];
+        output[1] = self.unordered_re[cfft_size];
+        if half > 0 {
+            output[2..2 + half].copy_from_slice(&self.unordered_re[1..cfft_size]);
+            output[2 + half..self.rfft_size].copy_from_slice(&self.unordered_im[1..cfft_size]);
+        }
+    }
+
+    /// Backward RFFT from the opaque unordered frequency-domain layout (`size` floats)
+    /// produced by [`Rfft::forward_unordered`] / [`Rfft::zconvolve_accumulate`] to real output (`size`).
+    ///
+    /// Unnormalized convention: `backward_unordered(forward_unordered(x)) == (size / 2) * x`.
+    pub fn backward_unordered(&mut self, input: &[F], output: &mut [F]) {
+        assert!(input.len() >= self.rfft_size && output.len() >= self.rfft_size);
+        let order = self.state.cfft_order + 1;
+        if let Some(ref plan) = self.native_plan
+            && F::dispatch_rfft_native_backward_unordered(
+                self.level,
+                order,
+                plan,
+                &mut self.state.workspace,
+                input,
+                output,
+            )
+        {
+            return;
+        }
+        let cfft_size = self.state.cfft_size;
+        let half = cfft_size - 1;
+        self.unordered_re[0] = input[0];
+        self.unordered_im[0] = F::ZERO;
+        self.unordered_re[cfft_size] = input[1];
+        self.unordered_im[cfft_size] = F::ZERO;
+        if half > 0 {
+            self.unordered_re[1..cfft_size].copy_from_slice(&input[2..2 + half]);
+            self.unordered_im[1..cfft_size].copy_from_slice(&input[2 + half..self.rfft_size]);
+        }
+        let inp = ComplexIn::SoA(&self.unordered_re, &self.unordered_im);
+        F::dispatch_rfft_backward(
             self.level,
             &mut self.state,
-            input,
-            &spec,
+            &inp,
             &mut self.rfft_buf_re[..cfft_size],
             &mut self.rfft_buf_im[..cfft_size],
             output,
             &self.rfft_w,
+        );
+    }
+
+    /// Frequency-domain complex multiply-accumulate on opaque unordered spectra:
+    /// `dft_ab[..size] += (dft_a[..size] * dft_b[..size]) * scaling`.
+    ///
+    /// All three slices must have length `>= self.size()` and must originate from
+    /// [`Rfft::forward_unordered`] (or zero-initialized accumulators) using the same plan
+    /// configuration. With `scaling = 2.0 / (self.size() as F)`, calling
+    /// [`Rfft::backward_unordered`] on `dft_ab` yields exact unitary circular convolution
+    /// (supporting multi-partition UPOLS/FDL accumulation).
+    pub fn zconvolve_accumulate(&self, dft_a: &[F], dft_b: &[F], dft_ab: &mut [F], scaling: F) {
+        assert!(
+            dft_a.len() >= self.rfft_size
+                && dft_b.len() >= self.rfft_size
+                && dft_ab.len() >= self.rfft_size
+        );
+        let order = self.state.cfft_order + 1;
+        let native_lanes = self.native_plan.as_ref().map(|p| p.last_lanes);
+        F::dispatch_zconvolve_accumulate(
+            self.level,
+            order,
+            native_lanes,
+            dft_a,
+            dft_b,
+            dft_ab,
+            scaling,
         );
     }
 }
@@ -491,6 +642,31 @@ pub trait FloatSimdSealed: Float {
         input: &ComplexIn<'_, Self>,
         output: &mut [Self],
     ) -> bool;
+    fn dispatch_rfft_native_forward_unordered(
+        level: Level,
+        order: usize,
+        plan: &NativeRfftPlan<Self>,
+        workspace: &mut [Self],
+        input: &[Self],
+        output: &mut [Self],
+    ) -> bool;
+    fn dispatch_rfft_native_backward_unordered(
+        level: Level,
+        order: usize,
+        plan: &NativeRfftPlan<Self>,
+        workspace: &mut [Self],
+        input: &[Self],
+        output: &mut [Self],
+    ) -> bool;
+    fn dispatch_zconvolve_accumulate(
+        level: Level,
+        order: usize,
+        native_lanes: Option<usize>,
+        dft_a: &[Self],
+        dft_b: &[Self],
+        dft_ab: &mut [Self],
+        scaling: Self,
+    );
     fn dispatch_rfft_forward(
         level: Level,
         state: &mut CfftState<Self>,
@@ -519,6 +695,14 @@ pub trait FloatSimdSealed: Float {
         buf_im: &mut [Self],
         output: &mut [Self],
         rfft_w: &[Self],
+    );
+
+    fn dispatch_rfft_native_spec_mul(
+        level: Level,
+        half: usize,
+        re: &mut [Self],
+        im: &mut [Self],
+        spectrum: &SpectrumIn<'_, Self>,
     );
 
     #[allow(clippy::too_many_arguments)]
@@ -645,6 +829,173 @@ where
         execute_rfft_native_backward::<S, F, F::Vec256>(simd, order, plan, workspace, input, output)
     } else {
         execute_rfft_native_backward::<S, F, F::Vec>(simd, order, plan, workspace, input, output)
+    }
+}
+
+#[inline(always)]
+fn run_rfft_native_forward_unordered_order6_simd<S: SimdPreferredWidth, F: FloatSimd<S>>(
+    simd: S,
+    plan: &NativeRfftPlan<F>,
+    input: &[F],
+    output: &mut [F],
+) -> bool
+where
+    F::Vec: NativeRfftVec<S, F>,
+    F::Vec256: NativeRfftVec<S, F>,
+{
+    if S::USE_256 {
+        execute_rfft_native_forward_unordered_order6::<S, F, F::Vec256>(simd, plan, input, output)
+    } else {
+        execute_rfft_native_forward_unordered_order6::<S, F, F::Vec>(simd, plan, input, output)
+    }
+}
+
+#[inline(always)]
+fn run_rfft_native_forward_unordered_order8_simd<S: SimdPreferredWidth, F: FloatSimd<S>>(
+    simd: S,
+    plan: &NativeRfftPlan<F>,
+    workspace: &mut [F],
+    input: &[F],
+    output: &mut [F],
+) -> bool
+where
+    F::Vec: NativeRfftVec<S, F>,
+    F::Vec256: NativeRfftVec<S, F>,
+{
+    if S::USE_256 {
+        execute_rfft_native_forward_unordered_order8::<S, F, F::Vec256>(
+            simd, plan, workspace, input, output,
+        )
+    } else {
+        execute_rfft_native_forward_unordered_order8::<S, F, F::Vec>(
+            simd, plan, workspace, input, output,
+        )
+    }
+}
+
+#[inline(always)]
+fn run_rfft_native_forward_unordered_order9_simd<S: SimdPreferredWidth, F: FloatSimd<S>>(
+    simd: S,
+    plan: &NativeRfftPlan<F>,
+    workspace: &mut [F],
+    input: &[F],
+    output: &mut [F],
+) -> bool
+where
+    F::Vec: NativeRfftVec<S, F>,
+    F::Vec256: NativeRfftVec<S, F>,
+{
+    if S::USE_256 {
+        execute_rfft_native_forward_unordered_order9::<S, F, F::Vec256>(
+            simd, plan, workspace, input, output,
+        )
+    } else {
+        execute_rfft_native_forward_unordered_order9::<S, F, F::Vec>(
+            simd, plan, workspace, input, output,
+        )
+    }
+}
+
+#[inline(always)]
+fn run_rfft_native_forward_unordered_simd<S: SimdPreferredWidth, F: FloatSimd<S>>(
+    simd: S,
+    order: usize,
+    plan: &NativeRfftPlan<F>,
+    workspace: &mut [F],
+    input: &[F],
+    output: &mut [F],
+) -> bool
+where
+    F::Vec: NativeRfftVec<S, F>,
+    F::Vec256: NativeRfftVec<S, F>,
+{
+    if S::USE_256 {
+        execute_rfft_native_forward_unordered::<S, F, F::Vec256>(
+            simd, order, plan, workspace, input, output,
+        )
+    } else {
+        execute_rfft_native_forward_unordered::<S, F, F::Vec>(
+            simd, order, plan, workspace, input, output,
+        )
+    }
+}
+
+#[inline(always)]
+fn run_rfft_native_backward_unordered_order6_simd<S: SimdPreferredWidth, F: FloatSimd<S>>(
+    simd: S,
+    plan: &NativeRfftPlan<F>,
+    input: &[F],
+    output: &mut [F],
+) -> bool
+where
+    F::Vec: NativeRfftVec<S, F>,
+    F::Vec256: NativeRfftVec<S, F>,
+{
+    if S::USE_256 {
+        execute_rfft_native_backward_unordered_order6::<S, F, F::Vec256>(simd, plan, input, output)
+    } else {
+        execute_rfft_native_backward_unordered_order6::<S, F, F::Vec>(simd, plan, input, output)
+    }
+}
+
+#[inline(always)]
+fn run_rfft_native_backward_unordered_simd<S: SimdPreferredWidth, F: FloatSimd<S>>(
+    simd: S,
+    order: usize,
+    plan: &NativeRfftPlan<F>,
+    workspace: &mut [F],
+    input: &[F],
+    output: &mut [F],
+) -> bool
+where
+    F::Vec: NativeRfftVec<S, F>,
+    F::Vec256: NativeRfftVec<S, F>,
+{
+    if S::USE_256 {
+        execute_rfft_native_backward_unordered::<S, F, F::Vec256>(
+            simd, order, plan, workspace, input, output,
+        )
+    } else {
+        execute_rfft_native_backward_unordered::<S, F, F::Vec>(
+            simd, order, plan, workspace, input, output,
+        )
+    }
+}
+
+#[inline(always)]
+fn run_zconvolve_accumulate_simd<S: SimdPreferredWidth, F: FloatSimd<S>>(
+    simd: S,
+    order: usize,
+    native_lanes: Option<usize>,
+    dft_a: &[F],
+    dft_b: &[F],
+    dft_ab: &mut [F],
+    scaling: F,
+) {
+    match native_lanes {
+        Some(lanes) => {
+            if S::USE_256 && lanes == <F::Vec256 as crate::simd::SimdVec<S, F>>::LANES {
+                execute_zconvolve_accumulate_native::<S, F, F::Vec256>(
+                    simd, order, dft_a, dft_b, dft_ab, scaling,
+                );
+            } else {
+                execute_zconvolve_accumulate_native::<S, F, F::Vec>(
+                    simd, order, dft_a, dft_b, dft_ab, scaling,
+                );
+            }
+        }
+        None => {
+            let n = 1usize << order;
+            if S::USE_256 {
+                execute_zconvolve_accumulate_soa_fallback::<S, F, F::Vec256>(
+                    simd, n, dft_a, dft_b, dft_ab, scaling,
+                );
+            } else {
+                execute_zconvolve_accumulate_soa_fallback::<S, F, F::Vec>(
+                    simd, n, dft_a, dft_b, dft_ab, scaling,
+                );
+            }
+        }
     }
 }
 
@@ -803,7 +1154,22 @@ fn run_rfft_sqr_mag_simd<S: SimdPreferredWidth, F: FloatSimd<S>>(
 }
 
 #[inline(always)]
+fn run_rfft_native_spec_mul_simd<S: SimdPreferredWidth, F: FloatSimd<S>>(
+    simd: S,
+    half: usize,
+    re: &mut [F],
+    im: &mut [F],
+    spectrum: &SpectrumIn<'_, F>,
+) {
+    if S::USE_256 {
+        execute_rfft_native_spec_mul::<S, F, F::Vec256>(simd, half, re, im, spectrum);
+    } else {
+        execute_rfft_native_spec_mul::<S, F, F::Vec>(simd, half, re, im, spectrum);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
+#[inline(always)]
 fn run_rfft_convolve_simd<S: SimdPreferredWidth, F: FloatSimd<S>>(
     simd: S,
     state: &mut CfftState<F>,
@@ -947,6 +1313,109 @@ macro_rules! impl_float_simd_dispatch {
                 }
             }
 
+            fn dispatch_rfft_native_forward_unordered(
+                level: Level,
+                order: usize,
+                plan: &NativeRfftPlan<Self>,
+                workspace: &mut [Self],
+                input: &[Self],
+                output: &mut [Self],
+            ) -> bool {
+                #[inline(never)]
+                fn run_order6(
+                    level: Level,
+                    plan: &NativeRfftPlan<$ty>,
+                    input: &[$ty],
+                    output: &mut [$ty],
+                ) -> bool {
+                    dispatch!(level, simd => run_rfft_native_forward_unordered_order6_simd::<_, $ty>(simd, plan, input, output))
+                }
+                #[inline(never)]
+                fn run_order8(
+                    level: Level,
+                    plan: &NativeRfftPlan<$ty>,
+                    workspace: &mut [$ty],
+                    input: &[$ty],
+                    output: &mut [$ty],
+                ) -> bool {
+                    dispatch!(level, simd => run_rfft_native_forward_unordered_order8_simd::<_, $ty>(simd, plan, workspace, input, output))
+                }
+                #[inline(never)]
+                fn run_order9(
+                    level: Level,
+                    plan: &NativeRfftPlan<$ty>,
+                    workspace: &mut [$ty],
+                    input: &[$ty],
+                    output: &mut [$ty],
+                ) -> bool {
+                    dispatch!(level, simd => run_rfft_native_forward_unordered_order9_simd::<_, $ty>(simd, plan, workspace, input, output))
+                }
+                #[inline(never)]
+                fn run_generic(
+                    level: Level,
+                    order: usize,
+                    plan: &NativeRfftPlan<$ty>,
+                    workspace: &mut [$ty],
+                    input: &[$ty],
+                    output: &mut [$ty],
+                ) -> bool {
+                    dispatch!(level, simd => run_rfft_native_forward_unordered_simd::<_, $ty>(simd, order, plan, workspace, input, output))
+                }
+                match order {
+                    6 => run_order6(level, plan, input, output),
+                    8 => run_order8(level, plan, workspace, input, output),
+                    9 => run_order9(level, plan, workspace, input, output),
+                    _ => run_generic(level, order, plan, workspace, input, output),
+                }
+            }
+
+            fn dispatch_rfft_native_backward_unordered(
+                level: Level,
+                order: usize,
+                plan: &NativeRfftPlan<Self>,
+                workspace: &mut [Self],
+                input: &[Self],
+                output: &mut [Self],
+            ) -> bool {
+                #[inline(never)]
+                fn run_order6(
+                    level: Level,
+                    plan: &NativeRfftPlan<$ty>,
+                    input: &[$ty],
+                    output: &mut [$ty],
+                ) -> bool {
+                    dispatch!(level, simd => run_rfft_native_backward_unordered_order6_simd::<_, $ty>(simd, plan, input, output))
+                }
+                #[inline(never)]
+                fn run_generic(
+                    level: Level,
+                    order: usize,
+                    plan: &NativeRfftPlan<$ty>,
+                    workspace: &mut [$ty],
+                    input: &[$ty],
+                    output: &mut [$ty],
+                ) -> bool {
+                    dispatch!(level, simd => run_rfft_native_backward_unordered_simd::<_, $ty>(simd, order, plan, workspace, input, output))
+                }
+                if order == 6 {
+                    run_order6(level, plan, input, output)
+                } else {
+                    run_generic(level, order, plan, workspace, input, output)
+                }
+            }
+
+            fn dispatch_zconvolve_accumulate(
+                level: Level,
+                order: usize,
+                native_lanes: Option<usize>,
+                dft_a: &[Self],
+                dft_b: &[Self],
+                dft_ab: &mut [Self],
+                scaling: Self,
+            ) {
+                dispatch!(level, simd => run_zconvolve_accumulate_simd::<_, $ty>(simd, order, native_lanes, dft_a, dft_b, dft_ab, scaling));
+            }
+
             fn dispatch_rfft_forward(
                 level: Level,
                 state: &mut CfftState<Self>,
@@ -981,6 +1450,16 @@ macro_rules! impl_float_simd_dispatch {
                 rfft_w: &[Self],
             ) {
                 dispatch!(level, simd => run_rfft_sqr_mag_simd::<_, $ty>(simd, state, input, buf_re, buf_im, output, rfft_w));
+            }
+
+            fn dispatch_rfft_native_spec_mul(
+                level: Level,
+                half: usize,
+                re: &mut [Self],
+                im: &mut [Self],
+                spectrum: &SpectrumIn<'_, Self>,
+            ) {
+                dispatch!(level, simd => run_rfft_native_spec_mul_simd::<_, $ty>(simd, half, re, im, spectrum));
             }
 
             fn dispatch_rfft_convolve(
