@@ -174,7 +174,7 @@ fn norm_inv(p: f64) -> f64 {
         -3.969683028665376e+01,
         2.209460984245205e+02,
         -2.759285104469687e+02,
-        1.383577518672690e+02,
+        1.383_577_518_672_69e2,
         -3.066479806614716e+01,
         2.506628277459239e+00,
     ];
@@ -456,6 +456,7 @@ struct BenchEntry<'a> {
     run_batch: Box<dyn FnMut(usize) + 'a>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_interleaved_group(
     domain: &str,
     dtype: &str,
