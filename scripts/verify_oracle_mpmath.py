@@ -22,8 +22,14 @@ from pathlib import Path
 
 import mpmath as mp
 
+try:
+    import gmpy2  # type: ignore[import-not-found]
+except ImportError:
+    gmpy2 = None
+
 # 50 decimal digits ~= 166-169 bits of significand (strictly > IEEE-754 binary128).
 mp.mp.dps = 50
+GMPY2_PREC_BITS = 169
 
 
 def deterministic_complex_input(n: int, dtype: str) -> list[tuple[float, float]]:
@@ -87,13 +93,50 @@ def mpmath_fft_128(x: list[mp.mpc]) -> list[mp.mpc]:
     return a
 
 
+def gmpy2_fft_169(x_pairs: list[tuple[float, float]]) -> list[mp.mpc]:
+    """Exact iterative radix-2 Cooley-Tukey forward FFT in 169-bit gmpy2.mpc."""
+    assert gmpy2 is not None
+    n = len(x_pairs)
+    assert n > 0 and (n & (n - 1)) == 0
+    bits = n.bit_length() - 1
+    with gmpy2.local_context(precision=GMPY2_PREC_BITS):
+        a = [gmpy2.mpc(0, 0)] * n
+        for i, (re, im) in enumerate(x_pairs):
+            rev = int(f"{i:0{bits}b}"[::-1], 2) if bits > 0 else 0
+            a[rev] = gmpy2.mpc(gmpy2.mpfr(re), gmpy2.mpfr(im))
+
+        two_pi = 2 * gmpy2.const_pi()
+        size = 2
+        while size <= n:
+            half = size >> 1
+            step = -two_pi / size
+            w_table = [gmpy2.mpc(gmpy2.cos(step * j), gmpy2.sin(step * j)) for j in range(half)]
+            for start in range(0, n, size):
+                for j in range(half):
+                    u = a[start + j]
+                    v = a[start + j + half] * w_table[j]
+                    a[start + j] = u + v
+                    a[start + j + half] = u - v
+            size <<= 1
+        return [mp.mpc(mp.mpf(str(z.real)), mp.mpf(str(z.imag))) for z in a]
+
+
+def fft_169bit(x_pairs: list[tuple[float, float]]) -> list[mp.mpc]:
+    """169-bit exact DFT via gmpy2 (fast C MPFR/MPC) with mpmath radix-2 fallback."""
+    if gmpy2 is not None:
+        return gmpy2_fft_169(x_pairs)
+    x_mp = [mp.mpc(mp.mpf(re), mp.mpf(im)) for re, im in x_pairs]
+    return mpmath_fft_128(x_mp)
+
+
 def self_test_mpmath_oracle() -> None:
-    """Verify 169-bit mpmath Cooley-Tukey against direct O(N^2) mpmath DFT at N=64."""
-    inp = [mp.mpc(mp.mpf(re), mp.mpf(im)) for re, im in deterministic_complex_input(64, "f64")]
+    """Verify 169-bit Cooley-Tukey (gmpy2/mpmath) against direct O(N^2) mpmath DFT at N=64."""
+    inp_pairs = deterministic_complex_input(64, "f64")
+    inp = [mp.mpc(mp.mpf(re), mp.mpf(im)) for re, im in inp_pairs]
     ref_naive = mpmath_dft_naive(inp)
-    ref_fft = mpmath_fft_128(inp)
+    ref_fft = fft_169bit(inp_pairs)
     max_err = max(abs(a - b) for a, b in zip(ref_naive, ref_fft))
-    assert max_err < mp.mpf("1e-45"), f"mpmath oracle self-test failed: max_err={max_err}"
+    assert max_err < mp.mpf("1e-45"), f"169-bit oracle self-test failed: max_err={max_err}"
 
 
 def snr_db_mp(dut: list[mp.mpc], ref: list[mp.mpc]) -> float:
@@ -230,29 +273,53 @@ def audit_rfft_uconv(bin_path: Path, dtype: str, order: int) -> float:
     return snr_db_mp(dut, ref)
 
 
-def audit_bailey_65536(bin_path: Path, dtype: str) -> tuple[float, float, float]:
-    """Validate Bailey 4-Step (N=65536) against exact analytical 169-bit mpmath multi-tone spectrum."""
+def audit_bailey_65536(bin_path: Path, dtype: str, stimulus: str = "multitone") -> tuple[float, float, float]:
+    """Validate Bailey 4-Step (N=65536) against exact 169-bit DFT of the quantized input x_q."""
     order = 16
     n = 1 << order
     fmt = "<f" if dtype == "f32" else "<d"
     elem_bytes = 4 if dtype == "f32" else 8
 
-    # Exact multi-tone complex exponential sum quantized to target IEEE-754 dtype:
-    # For pure tones, quantization of input introduces tiny noise; we compute the exact
-    # analytical 169-bit mpmath spectrum of the unquantized tones AND check roundtrip + Parseval.
-    tones = [(7, mp.mpf("1.0")), (53117, mp.mpf("-0.5"))]
-    two_pi_over_n = 2 * mp.pi / n
     inp_q: list[tuple[float, float]] = []
     x_mp: list[mp.mpc] = []
-    for idx in range(n):
-        z = mp.mpc(0, 0)
-        for k, amp in tones:
-            ang = two_pi_over_n * ((idx * k) % n)
-            z += amp * mp.mpc(mp.cos(ang), mp.sin(ang))
-        re = struct.unpack(fmt, struct.pack(fmt, float(z.real)))[0]
-        im = struct.unpack(fmt, struct.pack(fmt, float(z.imag)))[0]
-        inp_q.append((re, im))
-        x_mp.append(mp.mpc(mp.mpf(re), mp.mpf(im)))
+    if stimulus == "dyadic":
+        # Bit-exact dyadic tones: k in {0, N/4, N/2, 3N/4} where exp(2*pi*i*n*k/N) in {1, i, -1, -i}.
+        # Every sample is exact in IEEE-754 f32 and f64 (zero input quantization error).
+        c0, c1, c2, c3 = 0.5, 1.0, -0.75, 0.25
+        for idx in range(n):
+            m4 = idx & 3
+            # k=0: +c0; k=N/2: +c2*(-1)^idx
+            re = c0 + (c2 if (idx & 1) == 0 else -c2)
+            im = 0.0
+            # k=N/4: +c1 * i^idx; k=3N/4: +c3 * (-i)^idx
+            if m4 == 0:
+                re += c1 + c3
+            elif m4 == 1:
+                im += c1 - c3
+            elif m4 == 2:
+                re -= c1 + c3
+            else:
+                im -= c1 - c3
+            re_q = struct.unpack(fmt, struct.pack(fmt, re))[0]
+            im_q = struct.unpack(fmt, struct.pack(fmt, im))[0]
+            inp_q.append((re_q, im_q))
+            x_mp.append(mp.mpc(mp.mpf(re_q), mp.mpf(im_q)))
+    else:
+        # General multi-tone stimulus quantized to target IEEE-754 dtype;
+        # ref_fwd is computed as exact 169-bit DFT(x_q) so SNR measures purely FFT rounding error.
+        tones = [(7, 1.0), (53117, -0.5)]
+        two_pi_over_n = 2.0 * math.pi / n
+        for idx in range(n):
+            re_raw = 0.0
+            im_raw = 0.0
+            for k, amp in tones:
+                ang = two_pi_over_n * ((idx * k) % n)
+                re_raw += amp * math.cos(ang)
+                im_raw += amp * math.sin(ang)
+            re_q = struct.unpack(fmt, struct.pack(fmt, re_raw))[0]
+            im_q = struct.unpack(fmt, struct.pack(fmt, im_raw))[0]
+            inp_q.append((re_q, im_q))
+            x_mp.append(mp.mpc(mp.mpf(re_q), mp.mpf(im_q)))
 
     raw_in = b"".join(struct.pack(fmt, re) + struct.pack(fmt, im) for re, im in inp_q)
     raw_out = run_rust_oracle_dump(bin_path, "cfft", dtype, order, raw_in)
@@ -275,10 +342,7 @@ def audit_bailey_65536(bin_path: Path, dtype: str) -> tuple[float, float, float]
         for i in range(n)
     ]
 
-    ref_fwd = [mp.mpc(0, 0)] * n
-    for k, amp in tones:
-        ref_fwd[k] = mp.mpc(amp * n, mp.mpf(0))
-
+    ref_fwd = fft_169bit(inp_q)
     snr_fwd = snr_db_mp(dut_fwd, ref_fwd)
     snr_rt = snr_db_mp(dut_rt, x_mp)
     pars = parseval_rel_err_mp(x_mp, dut_fwd, is_rfft=False)
@@ -381,17 +445,20 @@ def main() -> int:
             failed = True
         print(f"{kind:<6} {dtype:<4} {1 << order:>6} | {snr_fwd:>13.2f} | {snr_rt:>12.2f} | {pars:>13.3e} | {status}")
 
-    # Bailey 4-Step N=65536 (f32 & f64) against 169-bit mpmath multi-tone analytical oracle
-    for dtype in ("f32", "f64"):
-        snr_fwd, snr_rt, pars = audit_bailey_65536(bin_path, dtype)
-        min_fwd = 115.0 if dtype == "f32" else 280.0
-        min_rt = 115.0 if dtype == "f32" else 280.0
-        max_pars = 1e-5 if dtype == "f32" else 1e-13
-        ok = (snr_fwd >= min_fwd) and (snr_rt >= min_rt) and (pars < max_pars)
-        status = "PASS" if ok else "FAIL"
-        if not ok:
-            failed = True
-        print(f"{'bailey':<6} {dtype:<4} {65536:>6} | {snr_fwd:>13.2f} | {snr_rt:>12.2f} | {pars:>13.3e} | {status}")
+    # Bailey 4-Step N=65536 (f32 & f64): exact 169-bit DFT over quantized input (multi-tone + bit-exact dyadic)
+    backend = "gmpy2" if gmpy2 is not None else "mpmath"
+    print(f"# Bailey N=65536 exact 169-bit DFT(x_q) backend: {backend}")
+    for stimulus, label in (("multitone", "bailey"), ("dyadic", "b-dyad")):
+        for dtype in ("f32", "f64"):
+            snr_fwd, snr_rt, pars = audit_bailey_65536(bin_path, dtype, stimulus=stimulus)
+            min_fwd = 115.0 if dtype == "f32" else 280.0
+            min_rt = 115.0 if dtype == "f32" else 280.0
+            max_pars = 1e-5 if dtype == "f32" else 1e-13
+            ok = (snr_fwd >= min_fwd) and (snr_rt >= min_rt) and (pars < max_pars)
+            status = "PASS" if ok else "FAIL"
+            if not ok:
+                failed = True
+            print(f"{label:<6} {dtype:<4} {65536:>6} | {snr_fwd:>13.2f} | {snr_rt:>12.2f} | {pars:>13.3e} | {status}")
 
     # Unordered RFFT + zconvolve_accumulate circular convolution against 169-bit mpmath
     for dtype in ("f32", "f64"):
