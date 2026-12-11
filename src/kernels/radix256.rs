@@ -591,24 +591,12 @@ pub(crate) fn execute_stockham_cfft_256<
             let mut in_is_buf0 = false;
 
             for i in 1..(stages.len() - 1) {
-                match stages[i] {
-                    StageType::Radix8 if V::LANES == 8 => {
-                        if in_is_buf0 {
-                            radix8_stage_256::<S, F, V>(simd, buf0, buf1, n, width, &w[w_off..]);
-                        } else {
-                            radix8_stage_256::<S, F, V>(simd, buf1, buf0, n, width, &w[w_off..]);
-                        }
-                        width <<= 3;
-                    }
-                    _ => {
-                        if in_is_buf0 {
-                            radix4_stage_256::<S, F, V>(simd, buf0, buf1, n, width, &w[w_off..]);
-                        } else {
-                            radix4_stage_256::<S, F, V>(simd, buf1, buf0, n, width, &w[w_off..]);
-                        }
-                        width <<= 2;
-                    }
+                if in_is_buf0 {
+                    radix4_stage_256::<S, F, V>(simd, buf0, buf1, n, width, &w[w_off..]);
+                } else {
+                    radix4_stage_256::<S, F, V>(simd, buf1, buf0, n, width, &w[w_off..]);
                 }
+                width <<= 2;
                 w_off += w_strides[i];
                 in_is_buf0 = !in_is_buf0;
             }
