@@ -26,7 +26,95 @@ use crate::simd::{FloatSimd, SimdVec};
 use crate::types::{Complex, ComplexIn, ComplexOut, Float};
 
 pub(crate) const NATIVE_RFFT_MIN_ORDER: usize = 6; // N = 64
-pub(crate) const NATIVE_RFFT_MAX_ORDER: usize = 16; // N = 65536
+/// Cache-line color slots (+512 B) reserved in `workspace` to eliminate 4K-aliasing
+/// (store-to-load forwarding false dependencies) between `input`, `workspace`, and `output`.
+pub(crate) const NATIVE_RFFT_COLOR_SLOTS: usize = 8;
+
+/// Architecture- and precision-aware upper cutoff for native Stockham `radf4`/`radf8` RFFT:
+/// - `aarch64` (64 KiB 4-way L1D on Cortex-A78 / Neoverse, no Zen 4K-aliasing penalty):
+///   `f32`: `order <= 14` (`N <= 16384`), `f64`: `order <= 13` (`N <= 8192`).
+/// - `x86_64` and other targets (32 KiB 8-way L1D + 4K-aliasing store-to-load forwarding):
+///   `f32`: `order <= 13` (`N <= 8192`), `f64`: `order <= 10` (`N <= 1024`).
+///
+/// Above this cutoff, `Rfft<F>` routes through `Cfft(N/2)` (AoSoA + Hybrid/Bailey) + vectorized
+/// post/pre-processing, eliminating L1D set thrashing and 4K-aliasing stalls.
+#[inline(always)]
+pub(crate) const fn native_rfft_max_order<F: Float>() -> usize {
+    if cfg!(target_arch = "aarch64") {
+        if F::IS_F32 { 14 } else { 13 }
+    } else if F::IS_F32 {
+        13
+    } else {
+        10
+    }
+}
+
+/// Minimum `workspace` length (in scalar elements) required by `rfft_native` including
+/// `NATIVE_RFFT_COLOR_SLOTS` 64-byte cache-color slots.
+#[inline(always)]
+pub(crate) fn native_rfft_workspace_len<F: Float>(n: usize) -> usize {
+    2 * get_cfft_stride::<F>(n) + NATIVE_RFFT_COLOR_SLOTS * (64 / F::BYTE_SIZE)
+}
+
+#[inline(always)]
+fn aliases_4k(a: usize, b: usize) -> bool {
+    let d = a.wrapping_sub(b) & 4095;
+    !(128..=4096 - 128).contains(&d)
+}
+
+#[inline(always)]
+fn complex_out_addr<F: Float>(out: &ComplexOut<'_, F>) -> usize {
+    match out {
+        ComplexOut::AoS(s) => s.as_ptr() as usize,
+        ComplexOut::SoA(re, _) => re.as_ptr() as usize,
+        ComplexOut::Interleaved(s) => s.as_ptr() as usize,
+    }
+}
+
+#[inline(always)]
+fn complex_in_addr<F: Float>(inp: &ComplexIn<'_, F>) -> usize {
+    match inp {
+        ComplexIn::AoS(s) => s.as_ptr() as usize,
+        ComplexIn::SoA(re, _) => re.as_ptr() as usize,
+        ComplexIn::Interleaved(s) => s.as_ptr() as usize,
+    }
+}
+
+/// Split `workspace` into `(buf0, rest)` with a 64-byte-aligned base offset chosen to avoid
+/// 4K-aliasing (`±128 B mod 4096 B`) against `input_addr` and `output_addr`.
+#[inline(always)]
+fn split_colored_workspace<F: Float>(
+    workspace: &mut [F],
+    n: usize,
+    input_addr: usize,
+    output_addr: usize,
+) -> Option<(&mut [F], &mut [F])> {
+    let stride = get_cfft_stride::<F>(n);
+    if workspace.len() < 2 * stride {
+        return None;
+    }
+    let cache_line_elems = 64 / F::BYTE_SIZE;
+    let slack = workspace.len() - 2 * stride;
+    let max_slots = (slack / cache_line_elems).min(NATIVE_RFFT_COLOR_SLOTS);
+    let ws_addr = workspace.as_ptr() as usize;
+    let stride_bytes = stride * F::BYTE_SIZE;
+    let mut best_slot = 0usize;
+    for slot in 0..=max_slots {
+        let b0_addr = ws_addr.wrapping_add(slot * 64);
+        let b1_addr = b0_addr.wrapping_add(stride_bytes);
+        if !aliases_4k(b0_addr, input_addr)
+            && !aliases_4k(b0_addr, output_addr)
+            && !aliases_4k(b1_addr, input_addr)
+            && !aliases_4k(b1_addr, output_addr)
+        {
+            best_slot = slot;
+            break;
+        }
+    }
+    let base = best_slot * cache_line_elems;
+    let (buf0, rest) = workspace[base..].split_at_mut(stride);
+    Some((buf0, rest))
+}
 
 /// Precomputed twiddle tables for native Stockham DIT `radf4` / `radf8` forward RFFT.
 pub(crate) struct NativeRfftPlan<F: Float> {
@@ -44,7 +132,7 @@ pub(crate) struct NativeRfftPlan<F: Float> {
 
 impl<F: Float> NativeRfftPlan<F> {
     pub(crate) fn new(order: usize, lanes: usize) -> Option<Self> {
-        if !(NATIVE_RFFT_MIN_ORDER..=NATIVE_RFFT_MAX_ORDER).contains(&order) {
+        if !(NATIVE_RFFT_MIN_ORDER..=native_rfft_max_order::<F>()).contains(&order) {
             return None;
         }
         let n = 1usize << order;
@@ -959,11 +1047,17 @@ where
     F: FloatSimd<S>,
     V: NativeRfftVec<S, F>,
 {
-    let stride = get_cfft_stride::<F>(128);
-    if workspace.len() < 2 * stride || plan.last_lanes != V::LANES {
+    if plan.last_lanes != V::LANES {
         return false;
     }
-    let (buf0, rest) = workspace.split_at_mut(stride);
+    let Some((buf0, rest)) = split_colored_workspace(
+        workspace,
+        128,
+        input.as_ptr() as usize,
+        complex_out_addr(output),
+    ) else {
+        return false;
+    };
     let (Ok(b0), Ok(b1)) = (
         <&mut [F; 128]>::try_from(&mut buf0[..128]),
         <&mut [F; 128]>::try_from(&mut rest[..128]),
@@ -994,11 +1088,17 @@ where
     F: FloatSimd<S>,
     V: NativeRfftVec<S, F>,
 {
-    let stride = get_cfft_stride::<F>(256);
-    if workspace.len() < 2 * stride || plan.last_lanes != V::LANES {
+    if plan.last_lanes != V::LANES {
         return false;
     }
-    let (buf0, rest) = workspace.split_at_mut(stride);
+    let Some((buf0, rest)) = split_colored_workspace(
+        workspace,
+        256,
+        input.as_ptr() as usize,
+        complex_out_addr(output),
+    ) else {
+        return false;
+    };
     let (Ok(b0), Ok(b1)) = (
         <&mut [F; 256]>::try_from(&mut buf0[..256]),
         <&mut [F; 256]>::try_from(&mut rest[..256]),
@@ -1030,11 +1130,17 @@ where
     F: FloatSimd<S>,
     V: NativeRfftVec<S, F>,
 {
-    let stride = get_cfft_stride::<F>(512);
-    if workspace.len() < 2 * stride || plan.last_lanes != V::LANES {
+    if plan.last_lanes != V::LANES {
         return false;
     }
-    let (buf0, rest) = workspace.split_at_mut(stride);
+    let Some((buf0, rest)) = split_colored_workspace(
+        workspace,
+        512,
+        input.as_ptr() as usize,
+        complex_out_addr(output),
+    ) else {
+        return false;
+    };
     let (Ok(b0), Ok(b1)) = (
         <&mut [F; 512]>::try_from(&mut buf0[..512]),
         <&mut [F; 512]>::try_from(&mut rest[..512]),
@@ -1066,11 +1172,17 @@ where
     F: FloatSimd<S>,
     V: NativeRfftVec<S, F>,
 {
-    let stride = get_cfft_stride::<F>(1024);
-    if workspace.len() < 2 * stride || plan.last_lanes != V::LANES {
+    if plan.last_lanes != V::LANES {
         return false;
     }
-    let (buf0, rest) = workspace.split_at_mut(stride);
+    let Some((buf0, rest)) = split_colored_workspace(
+        workspace,
+        1024,
+        input.as_ptr() as usize,
+        complex_out_addr(output),
+    ) else {
+        return false;
+    };
     let (Ok(b0), Ok(b1)) = (
         <&mut [F; 1024]>::try_from(&mut buf0[..1024]),
         <&mut [F; 1024]>::try_from(&mut rest[..1024]),
@@ -1103,11 +1215,17 @@ where
     F: FloatSimd<S>,
     V: NativeRfftVec<S, F>,
 {
-    let stride = get_cfft_stride::<F>(2048);
-    if workspace.len() < 2 * stride || plan.last_lanes != V::LANES {
+    if plan.last_lanes != V::LANES {
         return false;
     }
-    let (buf0, rest) = workspace.split_at_mut(stride);
+    let Some((buf0, rest)) = split_colored_workspace(
+        workspace,
+        2048,
+        input.as_ptr() as usize,
+        complex_out_addr(output),
+    ) else {
+        return false;
+    };
     let (Ok(b0), Ok(b1)) = (
         <&mut [F; 2048]>::try_from(&mut buf0[..2048]),
         <&mut [F; 2048]>::try_from(&mut rest[..2048]),
@@ -1142,12 +1260,17 @@ where
     V: NativeRfftVec<S, F>,
 {
     let n = 1usize << order;
-    let stride = get_cfft_stride::<F>(n);
-    if workspace.len() < 2 * stride || plan.last_lanes != V::LANES {
+    if plan.last_lanes != V::LANES {
         return false;
     }
-
-    let (buf0, rest) = workspace.split_at_mut(stride);
+    let Some((buf0, rest)) = split_colored_workspace(
+        workspace,
+        n,
+        input.as_ptr() as usize,
+        complex_out_addr(output),
+    ) else {
+        return false;
+    };
     let buf0 = &mut buf0[..n];
     let buf1 = &mut rest[..n];
 
@@ -2062,11 +2185,17 @@ where
     F: FloatSimd<S>,
     V: NativeRfftVec<S, F>,
 {
-    let stride = get_cfft_stride::<F>(128);
-    if workspace.len() < 2 * stride || plan.last_lanes != V::LANES {
+    if plan.last_lanes != V::LANES {
         return false;
     }
-    let (buf0, rest) = workspace.split_at_mut(stride);
+    let Some((buf0, rest)) = split_colored_workspace(
+        workspace,
+        128,
+        complex_in_addr(input),
+        output.as_ptr() as usize,
+    ) else {
+        return false;
+    };
     let (Ok(b0), Ok(b1)) = (
         <&mut [F; 128]>::try_from(&mut buf0[..128]),
         <&mut [F; 128]>::try_from(&mut rest[..128]),
@@ -2097,11 +2226,17 @@ where
     F: FloatSimd<S>,
     V: NativeRfftVec<S, F>,
 {
-    let stride = get_cfft_stride::<F>(1024);
-    if workspace.len() < 2 * stride || plan.last_lanes != V::LANES {
+    if plan.last_lanes != V::LANES {
         return false;
     }
-    let (buf0, rest) = workspace.split_at_mut(stride);
+    let Some((buf0, rest)) = split_colored_workspace(
+        workspace,
+        1024,
+        complex_in_addr(input),
+        output.as_ptr() as usize,
+    ) else {
+        return false;
+    };
     let (Ok(b0), Ok(b1)) = (
         <&mut [F; 1024]>::try_from(&mut buf0[..1024]),
         <&mut [F; 1024]>::try_from(&mut rest[..1024]),
@@ -2134,11 +2269,17 @@ where
     F: FloatSimd<S>,
     V: NativeRfftVec<S, F>,
 {
-    let stride = get_cfft_stride::<F>(2048);
-    if workspace.len() < 2 * stride || plan.last_lanes != V::LANES {
+    if plan.last_lanes != V::LANES {
         return false;
     }
-    let (buf0, rest) = workspace.split_at_mut(stride);
+    let Some((buf0, rest)) = split_colored_workspace(
+        workspace,
+        2048,
+        complex_in_addr(input),
+        output.as_ptr() as usize,
+    ) else {
+        return false;
+    };
     let (Ok(b0), Ok(b1)) = (
         <&mut [F; 2048]>::try_from(&mut buf0[..2048]),
         <&mut [F; 2048]>::try_from(&mut rest[..2048]),
@@ -2173,12 +2314,17 @@ where
     V: NativeRfftVec<S, F>,
 {
     let n = 1usize << order;
-    let stride = get_cfft_stride::<F>(n);
-    if workspace.len() < 2 * stride || plan.last_lanes != V::LANES {
+    if plan.last_lanes != V::LANES {
         return false;
     }
-
-    let (buf0, rest) = workspace.split_at_mut(stride);
+    let Some((buf0, rest)) = split_colored_workspace(
+        workspace,
+        n,
+        complex_in_addr(input),
+        output.as_ptr() as usize,
+    ) else {
+        return false;
+    };
     let buf0 = &mut buf0[..n];
     let buf1 = &mut rest[..n];
 
@@ -2550,11 +2696,17 @@ where
     F: FloatSimd<S>,
     V: NativeRfftVec<S, F>,
 {
-    let stride = get_cfft_stride::<F>(256);
-    if workspace.len() < 2 * stride || plan.last_lanes != V::LANES {
+    if plan.last_lanes != V::LANES {
         return false;
     }
-    let (buf0, rest) = workspace.split_at_mut(stride);
+    let Some((buf0, rest)) = split_colored_workspace(
+        workspace,
+        256,
+        input.as_ptr() as usize,
+        output.as_ptr() as usize,
+    ) else {
+        return false;
+    };
     let (Ok(b0), Ok(b1)) = (
         <&mut [F; 256]>::try_from(&mut buf0[..256]),
         <&mut [F; 256]>::try_from(&mut rest[..256]),
@@ -2586,11 +2738,17 @@ where
     F: FloatSimd<S>,
     V: NativeRfftVec<S, F>,
 {
-    let stride = get_cfft_stride::<F>(512);
-    if workspace.len() < 2 * stride || plan.last_lanes != V::LANES {
+    if plan.last_lanes != V::LANES {
         return false;
     }
-    let (buf0, rest) = workspace.split_at_mut(stride);
+    let Some((buf0, rest)) = split_colored_workspace(
+        workspace,
+        512,
+        input.as_ptr() as usize,
+        output.as_ptr() as usize,
+    ) else {
+        return false;
+    };
     let (Ok(b0), Ok(b1)) = (
         <&mut [F; 512]>::try_from(&mut buf0[..512]),
         <&mut [F; 512]>::try_from(&mut rest[..512]),
@@ -2624,12 +2782,17 @@ where
     V: NativeRfftVec<S, F>,
 {
     let n = 1usize << order;
-    let stride = get_cfft_stride::<F>(n);
-    if workspace.len() < 2 * stride || plan.last_lanes != V::LANES {
+    if plan.last_lanes != V::LANES {
         return false;
     }
-
-    let (buf0, rest) = workspace.split_at_mut(stride);
+    let Some((buf0, rest)) = split_colored_workspace(
+        workspace,
+        n,
+        input.as_ptr() as usize,
+        output.as_ptr() as usize,
+    ) else {
+        return false;
+    };
     let buf0 = &mut buf0[..n];
     let buf1 = &mut rest[..n];
 
@@ -2738,12 +2901,17 @@ where
     V: NativeRfftVec<S, F>,
 {
     let n = 1usize << order;
-    let stride = get_cfft_stride::<F>(n);
-    if workspace.len() < 2 * stride || plan.last_lanes != V::LANES {
+    if plan.last_lanes != V::LANES {
         return false;
     }
-
-    let (buf0, rest) = workspace.split_at_mut(stride);
+    let Some((buf0, rest)) = split_colored_workspace(
+        workspace,
+        n,
+        input.as_ptr() as usize,
+        output.as_ptr() as usize,
+    ) else {
+        return false;
+    };
     let buf0 = &mut buf0[..n];
     let buf1 = &mut rest[..n];
 
