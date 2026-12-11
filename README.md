@@ -130,4 +130,4 @@ python3 scripts/check_asm.py --self-test
 
 ## License & Acknowledgments
 
-Licensed under **Apache-2.0** ([`LICENSE`](https://github.com/SalatielBM22/TimeLessFFT/blob/main/LICENSE)), matching upstream [ZL-Audio/zldsp_fft](https://github.com/ZL-Audio/zldsp_fft). Portable SIMD dispatch is powered by [`fearless_simd`](https://github.com/linebender/fearless_simd), and build-time symbolic codelet generation is inspired by [JuliaMath/FFTL.jl](https://github.com/JuliaMath/FFTL.jl) (MIT License).
+Licensed under **Apache-2.0** ([`LICENSE`](https://github.com/SalatielBM22/TimeLessFFT/blob/main/LICENSE)), base code is from [ZL-Audio/zldsp_fft](https://github.com/ZL-Audio/zldsp_fft). Portable SIMD dispatch is powered by [`fearless_simd`](https://github.com/linebender/fearless_simd), and build-time symbolic codelet generation is inspired by [JuliaMath/FFTL.jl](https://github.com/JuliaMath/FFTL.jl) (MIT License).
