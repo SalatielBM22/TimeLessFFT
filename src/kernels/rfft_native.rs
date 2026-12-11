@@ -130,7 +130,7 @@ fn split_colored_workspace<F: Float>(
         }
     }
     let base = best_slot * cache_line_elems;
-    let (buf0, rest) = workspace[base..].split_at_mut(stride);
+    let (buf0, rest) = workspace.get_mut(base..)?.split_at_mut_checked(stride)?;
     Some((buf0, rest))
 }
 
@@ -359,25 +359,29 @@ impl<S: Simd> NativeRfftVec<S, f64> for f64x4<S> {
 }
 
 /// Split a buffer into 4 quadrant slices of length `q` spaced by `qs >= q`.
+type QuadSlices<'a, F> = (&'a [F], &'a [F], &'a [F], &'a [F]);
+type QuadSlicesMut<'a, F> = (&'a mut [F], &'a mut [F], &'a mut [F], &'a mut [F]);
+
 #[inline(always)]
-fn split_quads<F: Float>(buf: &[F], q: usize, qs: usize) -> (&[F], &[F], &[F], &[F]) {
-    let (s0, rest) = buf.split_at(qs);
-    let (s1, rest) = rest.split_at(qs);
-    let (s2, s3) = rest.split_at(qs);
-    (&s0[..q], &s1[..q], &s2[..q], &s3[..q])
+fn split_quads<F: Float>(buf: &[F], q: usize, qs: usize) -> Option<QuadSlices<'_, F>> {
+    let (s0, rest) = buf.split_at_checked(qs)?;
+    let (s1, rest) = rest.split_at_checked(qs)?;
+    let (s2, s3) = rest.split_at_checked(qs)?;
+    Some((s0.get(..q)?, s1.get(..q)?, s2.get(..q)?, s3.get(..q)?))
 }
 
 /// Split a mutable buffer into 4 quadrant slices of length `q` spaced by `qs >= q`.
 #[inline(always)]
-fn split_quads_mut<F: Float>(
-    buf: &mut [F],
-    q: usize,
-    qs: usize,
-) -> (&mut [F], &mut [F], &mut [F], &mut [F]) {
-    let (s0, rest) = buf.split_at_mut(qs);
-    let (s1, rest) = rest.split_at_mut(qs);
-    let (s2, s3) = rest.split_at_mut(qs);
-    (&mut s0[..q], &mut s1[..q], &mut s2[..q], &mut s3[..q])
+fn split_quads_mut<F: Float>(buf: &mut [F], q: usize, qs: usize) -> Option<QuadSlicesMut<'_, F>> {
+    let (s0, rest) = buf.split_at_mut_checked(qs)?;
+    let (s1, rest) = rest.split_at_mut_checked(qs)?;
+    let (s2, s3) = rest.split_at_mut_checked(qs)?;
+    Some((
+        s0.get_mut(..q)?,
+        s1.get_mut(..q)?,
+        s2.get_mut(..q)?,
+        s3.get_mut(..q)?,
+    ))
 }
 
 /// Stage 1 for even orders (`m = 1 -> 4`, `l1_out = n / 4`).
@@ -394,7 +398,9 @@ fn radf4_first<S: Simd, F: Float, V: SimdVec<S, F>>(
     let (x1_s, rest) = rest.split_at(l1_out);
     let (x2_s, x3_s) = rest.split_at(l1_out);
 
-    let (d0_s, d1_s, d2_s, d3_s) = split_quads_mut(dst, l1_out, qs);
+    let Some((d0_s, d1_s, d2_s, d3_s)) = split_quads_mut(dst, l1_out, qs) else {
+        return;
+    };
 
     let w = V::LANES;
     for (((((((x0c, x1c), x2c), x3c), d0c), d1c), d2c), d3c) in x0_s
@@ -446,7 +452,9 @@ fn radf8_first<S: Simd, F: Float, V: SimdVec<S, F>>(
     let (x5_s, rest) = rest.split_at(l1_out);
     let (x6_s, x7_s) = rest.split_at(l1_out);
 
-    let (dq0, dq1, dq2, dq3) = split_quads_mut(dst, q, qs);
+    let Some((dq0, dq1, dq2, dq3)) = split_quads_mut(dst, q, qs) else {
+        return;
+    };
     let (d0_s, d1_s) = dq0.split_at_mut(l1_out);
     let (d2_s, d3_s) = dq1.split_at_mut(l1_out);
     let (d4_s, d5_s) = dq2.split_at_mut(l1_out);
@@ -536,8 +544,12 @@ fn radf4_stage<S: Simd, F: Float, V: SimdVec<S, F>>(
     let l1 = l1_out * 4;
     let half_m = m / 2;
     let q = m * l1_out; // n / 4
-    let (sq0, sq1, sq2, sq3) = split_quads(src, q, qs);
-    let (q0, q1, q2, q3) = split_quads_mut(dst, q, qs);
+    let Some((sq0, sq1, sq2, sq3)) = split_quads(src, q, qs) else {
+        return;
+    };
+    let Some((q0, q1, q2, q3)) = split_quads_mut(dst, q, qs) else {
+        return;
+    };
     let w = V::LANES;
 
     // 1. k = 0 (DC plane -> planes 0, m, 2m, 3m)
@@ -1064,7 +1076,9 @@ fn radf4_last_strided<S: Simd, F: Float, V: NativeRfftVec<S, F>>(
     let n_vec = count / w;
     let b_split = (q_m - 1) / w;
     let tail_w_off = n_vec * 6 * w;
-    let (sq0, sq1, sq2, sq3) = split_quads(src, m, qs);
+    let Some((sq0, sq1, sq2, sq3)) = split_quads(src, m, qs) else {
+        return;
+    };
 
     let (dc, q1_0, nyq) = {
         let p = &sq0[0..4];
