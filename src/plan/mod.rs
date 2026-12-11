@@ -224,7 +224,11 @@ fn init_stockham_cfft_state<F: Float>(
             } else {
                 stages.push(StageType::Radix8FirstPass);
                 let mut rem = order - 3;
-                if rem == 3 {
+                if rem == 3 || (order >= 10 && !rem.is_multiple_of(2)) {
+                    while rem > 3 {
+                        stages.push(StageType::Radix4);
+                        rem -= 2;
+                    }
                     stages.push(StageType::Radix8LastPass);
                 } else {
                     if !rem.is_multiple_of(2) {
