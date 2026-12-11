@@ -19,6 +19,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 use fearless_simd::{Simd, SimdBase, SimdCombine, SimdSplit, f32x4, f32x8, f64x2, f64x4};
 
+use crate::kernels::execute::SpectrumIn;
 use crate::plan::get_cfft_stride;
 use crate::plan::twiddle::generate_radix4;
 use crate::simd::{FloatSimd, SimdVec};
@@ -2677,5 +2678,78 @@ pub(crate) fn execute_zconvolve_accumulate_soa_fallback<S, F, V>(
         let (br, bi) = (b_re[i], b_im[i]);
         ab_re[i] = ab_re[i] + (ar * br - ai * bi) * scaling;
         ab_im[i] = ab_im[i] + (ar * bi + ai * br) * scaling;
+    }
+}
+
+/// In-place spectral multiplication on SoA complex spectrum (`re[0..=half]`, `im[0..=half]`):
+/// `X[k] *= H[k]` with purely real DC (`k = 0`) and Nyquist (`k = half`).
+#[inline(always)]
+pub(crate) fn execute_rfft_native_spec_mul<S, F, V>(
+    simd: S,
+    half: usize,
+    re: &mut [F],
+    im: &mut [F],
+    spectrum: &SpectrumIn<'_, F>,
+) where
+    S: Simd,
+    F: Float,
+    V: SimdVec<S, F>,
+{
+    let w = V::LANES;
+    let re_body = &mut re[..half];
+    let im_body = &mut im[..half];
+
+    match spectrum {
+        SpectrumIn::Real(h) => {
+            for ((rc, ic), hc) in re_body
+                .chunks_exact_mut(w)
+                .zip(im_body.chunks_exact_mut(w))
+                .zip(h[..half].chunks_exact(w))
+            {
+                let vr = V::load_slice(simd, rc);
+                let vi = V::load_slice(simd, ic);
+                let vh = V::load_slice(simd, hc);
+                (vr * vh).store_slice_at(rc);
+                (vi * vh).store_slice_at(ic);
+            }
+            im[0] = F::ZERO;
+            re[half] = re[half] * h[half];
+            im[half] = F::ZERO;
+        }
+        SpectrumIn::Complex(ComplexIn::SoA(hr, hi)) => {
+            for (((rc, ic), hrc), hic) in re_body
+                .chunks_exact_mut(w)
+                .zip(im_body.chunks_exact_mut(w))
+                .zip(hr[..half].chunks_exact(w))
+                .zip(hi[..half].chunks_exact(w))
+            {
+                let xr = V::load_slice(simd, rc);
+                let xi = V::load_slice(simd, ic);
+                let br = V::load_slice(simd, hrc);
+                let bi = V::load_slice(simd, hic);
+                xi.nmadd(bi, xr * br).store_slice_at(rc);
+                xi.madd(br, xr * bi).store_slice_at(ic);
+            }
+            im[0] = F::ZERO;
+            re[half] = re[half] * hr[half];
+            im[half] = F::ZERO;
+        }
+        SpectrumIn::Complex(ComplexIn::AoS(h)) => {
+            for ((rc, ic), hc) in re_body
+                .chunks_exact_mut(w)
+                .zip(im_body.chunks_exact_mut(w))
+                .zip(h[..half].chunks_exact(w))
+            {
+                let xr = V::load_slice(simd, rc);
+                let xi = V::load_slice(simd, ic);
+                let (br, bi) = V::load_aos_slice::<true>(simd, hc);
+                xi.nmadd(bi, xr * br).store_slice_at(rc);
+                xi.madd(br, xr * bi).store_slice_at(ic);
+            }
+            im[0] = F::ZERO;
+            re[half] = re[half] * h[half].re;
+            im[half] = F::ZERO;
+        }
+        SpectrumIn::Complex(ComplexIn::Interleaved(_)) => {}
     }
 }

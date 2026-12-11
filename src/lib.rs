@@ -32,8 +32,8 @@ use crate::kernels::rfft_native::{
     execute_rfft_native_forward_order6, execute_rfft_native_forward_order8,
     execute_rfft_native_forward_order9, execute_rfft_native_forward_unordered,
     execute_rfft_native_forward_unordered_order6, execute_rfft_native_forward_unordered_order8,
-    execute_rfft_native_forward_unordered_order9, execute_zconvolve_accumulate_native,
-    execute_zconvolve_accumulate_soa_fallback,
+    execute_rfft_native_forward_unordered_order9, execute_rfft_native_spec_mul,
+    execute_zconvolve_accumulate_native, execute_zconvolve_accumulate_soa_fallback,
 };
 mod plan;
 mod simd;
@@ -413,6 +413,57 @@ where
         );
     }
 
+    #[inline]
+    fn convolve_impl(&mut self, input: &[F], spec: &SpectrumIn<'_, F>, output: &mut [F]) {
+        let cfft_size = self.state.cfft_size;
+        let spec_len = cfft_size + 1;
+        if let Some(ref plan) = self.native_plan {
+            let order = self.state.cfft_order + 1;
+            let mut out = ComplexOut::SoA(
+                &mut self.rfft_buf_re[..spec_len],
+                &mut self.rfft_buf_im[..spec_len],
+            );
+            if F::dispatch_rfft_native_forward(
+                self.level,
+                order,
+                plan,
+                &mut self.state.workspace,
+                input,
+                &mut out,
+            ) {
+                F::dispatch_rfft_native_spec_mul(
+                    self.level,
+                    cfft_size,
+                    &mut self.rfft_buf_re[..spec_len],
+                    &mut self.rfft_buf_im[..spec_len],
+                    spec,
+                );
+                let inp =
+                    ComplexIn::SoA(&self.rfft_buf_re[..spec_len], &self.rfft_buf_im[..spec_len]);
+                if F::dispatch_rfft_native_backward(
+                    self.level,
+                    order,
+                    plan,
+                    &mut self.state.workspace,
+                    &inp,
+                    output,
+                ) {
+                    return;
+                }
+            }
+        }
+        F::dispatch_rfft_convolve(
+            self.level,
+            &mut self.state,
+            input,
+            spec,
+            &mut self.rfft_buf_re[..cfft_size],
+            &mut self.rfft_buf_im[..cfft_size],
+            output,
+            &self.rfft_w,
+        );
+    }
+
     /// Fused RFFT circular convolution with an AoS complex spectrum (`size / 2 + 1`).
     pub fn convolve_aos(&mut self, input: &[F], spectrum: &[Complex<F>], output: &mut [F]) {
         assert!(
@@ -420,18 +471,8 @@ where
                 && spectrum.len() >= self.spectrum_size()
                 && output.len() >= self.rfft_size
         );
-        let cfft_size = self.state.cfft_size;
         let spec = SpectrumIn::Complex(ComplexIn::AoS(spectrum));
-        F::dispatch_rfft_convolve(
-            self.level,
-            &mut self.state,
-            input,
-            &spec,
-            &mut self.rfft_buf_re[..cfft_size],
-            &mut self.rfft_buf_im[..cfft_size],
-            output,
-            &self.rfft_w,
-        );
+        self.convolve_impl(input, &spec, output);
     }
 
     /// Fused RFFT circular convolution with a SoA complex spectrum (`size / 2 + 1` each).
@@ -442,18 +483,8 @@ where
                 && spec_im.len() >= self.spectrum_size()
                 && output.len() >= self.rfft_size
         );
-        let cfft_size = self.state.cfft_size;
         let spec = SpectrumIn::Complex(ComplexIn::SoA(spec_re, spec_im));
-        F::dispatch_rfft_convolve(
-            self.level,
-            &mut self.state,
-            input,
-            &spec,
-            &mut self.rfft_buf_re[..cfft_size],
-            &mut self.rfft_buf_im[..cfft_size],
-            output,
-            &self.rfft_w,
-        );
+        self.convolve_impl(input, &spec, output);
     }
 
     /// Fused RFFT circular convolution with a purely real spectrum (`size / 2 + 1`).
@@ -463,18 +494,8 @@ where
                 && spectrum.len() >= self.spectrum_size()
                 && output.len() >= self.rfft_size
         );
-        let cfft_size = self.state.cfft_size;
         let spec = SpectrumIn::Real(spectrum);
-        F::dispatch_rfft_convolve(
-            self.level,
-            &mut self.state,
-            input,
-            &spec,
-            &mut self.rfft_buf_re[..cfft_size],
-            &mut self.rfft_buf_im[..cfft_size],
-            output,
-            &self.rfft_w,
-        );
+        self.convolve_impl(input, &spec, output);
     }
 
     /// Forward RFFT into an opaque, plan-specific unordered frequency-domain layout (`size` floats).
@@ -674,6 +695,14 @@ pub trait FloatSimdSealed: Float {
         buf_im: &mut [Self],
         output: &mut [Self],
         rfft_w: &[Self],
+    );
+
+    fn dispatch_rfft_native_spec_mul(
+        level: Level,
+        half: usize,
+        re: &mut [Self],
+        im: &mut [Self],
+        spectrum: &SpectrumIn<'_, Self>,
     );
 
     #[allow(clippy::too_many_arguments)]
@@ -1125,7 +1154,22 @@ fn run_rfft_sqr_mag_simd<S: SimdPreferredWidth, F: FloatSimd<S>>(
 }
 
 #[inline(always)]
+fn run_rfft_native_spec_mul_simd<S: SimdPreferredWidth, F: FloatSimd<S>>(
+    simd: S,
+    half: usize,
+    re: &mut [F],
+    im: &mut [F],
+    spectrum: &SpectrumIn<'_, F>,
+) {
+    if S::USE_256 {
+        execute_rfft_native_spec_mul::<S, F, F::Vec256>(simd, half, re, im, spectrum);
+    } else {
+        execute_rfft_native_spec_mul::<S, F, F::Vec>(simd, half, re, im, spectrum);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
+#[inline(always)]
 fn run_rfft_convolve_simd<S: SimdPreferredWidth, F: FloatSimd<S>>(
     simd: S,
     state: &mut CfftState<F>,
@@ -1406,6 +1450,16 @@ macro_rules! impl_float_simd_dispatch {
                 rfft_w: &[Self],
             ) {
                 dispatch!(level, simd => run_rfft_sqr_mag_simd::<_, $ty>(simd, state, input, buf_re, buf_im, output, rfft_w));
+            }
+
+            fn dispatch_rfft_native_spec_mul(
+                level: Level,
+                half: usize,
+                re: &mut [Self],
+                im: &mut [Self],
+                spectrum: &SpectrumIn<'_, Self>,
+            ) {
+                dispatch!(level, simd => run_rfft_native_spec_mul_simd::<_, $ty>(simd, half, re, im, spectrum));
             }
 
             fn dispatch_rfft_convolve(
