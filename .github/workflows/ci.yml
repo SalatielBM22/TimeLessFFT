@@ -25,6 +25,8 @@ jobs:
       - run: RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features
       - run: cargo test --no-default-features
       - run: cargo test --release --all-features
+      - name: Verify benchmark docs sync
+        run: python3 scripts/sync_bench_docs.py --check
       - name: 128-bit mpmath Metrological Oracle
         run: |
           python3 -m pip install --quiet mpmath gmpy2

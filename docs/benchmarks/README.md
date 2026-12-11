@@ -8,55 +8,57 @@ All CI and physical host benchmarks in this directory follow **one unified speci
 
 ## 1. Multi-ISA Comparative CI (`docs/benchmarks/ci/`)
 
-Generated automatically by [`.github/workflows/bench.yml`](../../.github/workflows/bench.yml) (post-Phase 7, CI run `48681790339`).
+<!-- BENCH_SYNC:START -->
+Generated automatically by [`.github/workflows/bench.yml`](../../.github/workflows/bench.yml) (synced directly from `docs/benchmarks/ci/*/summary.md`).
 
-### 1.1 `aarch64-neon-128bit` — ARM Neoverse-N2
+### 1.1 `aarch64-neon-128bit` — Neoverse-N2
 
 - Raw CSV: [`ci/aarch64-neon-128bit/bench_aarch64-neon-128bit.csv`](./ci/aarch64-neon-128bit/bench_aarch64-neon-128bit.csv)
 - Summary: [`ci/aarch64-neon-128bit/summary.md`](./ci/aarch64-neon-128bit/summary.md)
 
 | Domain / Type | Peak `TimeLessFFT` | vs C++ `zldsp_fft` | vs C `PFFFT` (ordered) | vs `RustFFT` / `realfft` | vs `PhastFT 0.4` |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| `CFFT f32` | 24.61 GFLOPS | **0.897×** | **0.927×** | **1.413×** | **1.356×** |
-| `CFFT f64` | 15.25 GFLOPS | **1.031×** | **0.994×** | **1.527×** | **1.589×** |
-| `RFFT f32` | 27.11 GFLOPS | **1.157×** | **0.922×** | **2.094×** | **1.710×** |
-| `RFFT f64` | 14.91 GFLOPS | **1.195×** | **0.872×** | **1.790×** | **1.742×** |
+| `CFFT f32` | 24.64 GFLOPS | **0.901×** | **0.930×** | **1.410×** | **1.354×** |
+| `CFFT f64` | 15.22 GFLOPS | **1.040×** | **1.005×** | **1.521×** | **1.578×** |
+| `RFFT f32` | 27.62 GFLOPS | **1.186×** | **0.942×** | **2.141×** | **1.747×** |
+| `RFFT f64` | 16.03 GFLOPS | **1.238×** | **0.901×** | **1.850×** | **1.779×** |
 
 ![Throughput — aarch64-neon-128bit](./ci/aarch64-neon-128bit/throughput_aarch64-neon-128bit.png)
 
 ![Speedup — aarch64-neon-128bit](./ci/aarch64-neon-128bit/speedup_aarch64-neon-128bit.png)
 
-### 1.2 `x86_64-avx2-fma-256bit` — AMD EPYC 7763 (`x86-64-v3`)
+### 1.2 `x86_64-avx2-fma-256bit` — AMD EPYC 9V45 96-Core Processor (`x86-64-v3`)
 
 - Raw CSV: [`ci/x86_64-avx2-fma-256bit/bench_x86_64-avx2-fma-256bit.csv`](./ci/x86_64-avx2-fma-256bit/bench_x86_64-avx2-fma-256bit.csv)
 - Summary: [`ci/x86_64-avx2-fma-256bit/summary.md`](./ci/x86_64-avx2-fma-256bit/summary.md)
 
 | Domain / Type | Peak `TimeLessFFT` | vs C++ `zldsp_fft` | vs C `PFFFT` (ordered) | vs `RustFFT` / `realfft` | vs `PhastFT 0.4` |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| `CFFT f32` | 46.70 GFLOPS | **1.068×** | **1.142×** | **1.062×** | **1.510×** |
-| `CFFT f64` | 26.39 GFLOPS | **1.119×** | **0.873×** | **1.117×** | **1.720×** |
-| `RFFT f32` | 42.90 GFLOPS | **1.135×** | **0.979×** | **1.462×** | **1.677×** |
-| `RFFT f64` | 28.74 GFLOPS | **1.191×** | **0.708×** | **1.234×** | **1.644×** |
+| `CFFT f32` | 83.97 GFLOPS | **1.200×** | **1.285×** | **0.941×** | **1.551×** |
+| `CFFT f64` | 53.07 GFLOPS | **1.371×** | **0.974×** | **1.078×** | **1.557×** |
+| `RFFT f32` | 96.51 GFLOPS | **1.387×** | **1.291×** | **1.931×** | **1.921×** |
+| `RFFT f64` | 65.66 GFLOPS | **1.685×** | **0.969×** | **1.742×** | **2.012×** |
 
 ![Throughput — x86_64-avx2-fma-256bit](./ci/x86_64-avx2-fma-256bit/throughput_x86_64-avx2-fma-256bit.png)
 
 ![Speedup — x86_64-avx2-fma-256bit](./ci/x86_64-avx2-fma-256bit/speedup_x86_64-avx2-fma-256bit.png)
 
-### 1.3 `x86_64-sse42` — AMD EPYC 9V45 (`+sse4.2` Binary + Runtime AVX2 Dispatch)
+### 1.3 `x86_64-sse42` — AMD EPYC 9V45 96-Core Processor (`+sse4.2` Binary + Runtime AVX2 Dispatch)
 
 - Raw CSV: [`ci/x86_64-sse42/bench_x86_64-sse42.csv`](./ci/x86_64-sse42/bench_x86_64-sse42.csv)
 - Summary: [`ci/x86_64-sse42/summary.md`](./ci/x86_64-sse42/summary.md)
 
 | Domain / Type | Peak `TimeLessFFT` | vs C++ `zldsp_fft` | vs C `PFFFT` (ordered) | vs `RustFFT` / `realfft` | vs `PhastFT 0.4` |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| `CFFT f32` | 74.17 GFLOPS | **1.053×** | **1.132×** | **0.868×** | **1.420×** |
-| `CFFT f64` | 48.76 GFLOPS | **1.254×** | **0.905×** | **1.027×** | **1.468×** |
-| `RFFT f32` | 90.80 GFLOPS | **1.387×** | **1.254×** | **2.006×** | **1.948×** |
-| `RFFT f64` | 65.18 GFLOPS | **1.611×** | **0.935×** | **1.784×** | **2.008×** |
+| `CFFT f32` | 74.04 GFLOPS | **1.141×** | **1.223×** | **0.906×** | **1.461×** |
+| `CFFT f64` | 50.07 GFLOPS | **1.354×** | **0.987×** | **1.056×** | **1.664×** |
+| `RFFT f32` | 92.01 GFLOPS | **1.392×** | **1.285×** | **2.033×** | **1.925×** |
+| `RFFT f64` | 60.97 GFLOPS | **1.677×** | **1.000×** | **1.831×** | **1.966×** |
 
 ![Throughput — x86_64-sse42](./ci/x86_64-sse42/throughput_x86_64-sse42.png)
 
 ![Speedup — x86_64-sse42](./ci/x86_64-sse42/speedup_x86_64-sse42.png)
+<!-- BENCH_SYNC:END -->
 
 ## 2. Physical Host Benchmarks (`docs/benchmarks/hosts/`)
 
