@@ -6,7 +6,14 @@
 Compares TimeLessFFT (Safe Rust) against C++ zldsp_fft (Google Highway),
 C PFFFT (ordered SIMD), RustFFT 6.4 / realfft 3.5, and PhastFT 0.4
 (single-threaded) using an Okabe-Ito colorblind-safe palette, 300 DPI output,
-readable power-of-two ticks, and collision-free legends.
+BCa 95% confidence bands, A/A noise-floor band, readable power-of-two ticks,
+and collision-free legends.
+
+Supports both the rigorous v2 CSV schema:
+  impl,domain,dtype,N,mode,rounds,seed,median_s,iqr_s,ci95_low_s,ci95_high_s,
+  gflops_median,snr_db,status,p50_ns,p95_ns,p99_ns,p999_ns,max_ns
+and the legacy v1 CSV schema:
+  impl,domain,dtype,N,median_us,iqr_us,p95_us,mflops,status
 """
 
 from __future__ import annotations
@@ -14,12 +21,29 @@ from __future__ import annotations
 import argparse
 import csv
 import math
+from dataclasses import dataclass
 from pathlib import Path
 
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 from matplotlib.ticker import FixedFormatter, FixedLocator
+
+
+@dataclass(frozen=True)
+class BenchRow:
+    median_s: float
+    iqr_s: float
+    ci95_low_s: float
+    ci95_high_s: float
+    gflops_median: float
+    gflops_low: float
+    gflops_high: float
+    snr_db: float | None
+    status: str
+    mode: str
+    rounds: int | None
+    seed: int | None
 
 
 def geomean(vals: list[float]) -> float:
@@ -30,15 +54,58 @@ def fmt_n(n: int) -> str:
     return f"{n // 1024}k" if n >= 1024 and n % 1024 == 0 else str(n)
 
 
-def load_rows(csv_path: Path) -> dict[tuple[str, str, str, int], tuple[float, float]]:
-    data: dict[tuple[str, str, str, int], tuple[float, float]] = {}
+def load_rows(csv_path: Path) -> tuple[dict[tuple[str, str, str, int], BenchRow], bool]:
+    data: dict[tuple[str, str, str, int], BenchRow] = {}
+    is_v2 = False
     with csv_path.open(newline="", encoding="utf-8") as f:
-        for r in csv.DictReader(f):
-            data[(r["impl"], r["domain"], r["dtype"], int(r["N"]))] = (
-                float(r["median_us"]),
-                float(r["mflops"]),
+        reader = csv.DictReader(f)
+        fields = set(reader.fieldnames or [])
+        is_v2 = "median_s" in fields
+        for r in reader:
+            if not r.get("impl") or not r.get("N"):
+                continue
+            key = (r["impl"], r["domain"], r["dtype"], int(r["N"]))
+            if is_v2:
+                median_s = float(r["median_s"])
+                iqr_s = float(r["iqr_s"])
+                ci_lo = float(r["ci95_low_s"])
+                ci_hi = float(r["ci95_high_s"])
+                gflops = float(r["gflops_median"])
+                gf_lo = gflops * (median_s / ci_hi) if ci_hi > 0.0 else gflops
+                gf_hi = gflops * (median_s / ci_lo) if ci_lo > 0.0 else gflops
+                snr_db = float(r["snr_db"]) if r.get("snr_db") else None
+                rounds = int(r["rounds"]) if r.get("rounds") else None
+                seed = int(r["seed"]) if r.get("seed") else None
+                mode = r.get("mode", "out_of_place_ordered")
+                status = r.get("status", "PASS")
+            else:
+                median_s = float(r["median_us"]) * 1e-6
+                iqr_s = float(r["iqr_us"]) * 1e-6
+                ci_lo = median_s
+                ci_hi = median_s
+                gflops = float(r["mflops"]) / 1000.0
+                gf_lo = gflops
+                gf_hi = gflops
+                snr_db = None
+                rounds = 11
+                seed = None
+                mode = "out_of_place_ordered"
+                status = r.get("status", "OK")
+            data[key] = BenchRow(
+                median_s=median_s,
+                iqr_s=iqr_s,
+                ci95_low_s=ci_lo,
+                ci95_high_s=ci_hi,
+                gflops_median=gflops,
+                gflops_low=gf_lo,
+                gflops_high=gf_hi,
+                snr_db=snr_db,
+                status=status,
+                mode=mode,
+                rounds=rounds,
+                seed=seed,
             )
-    return data
+    return data, is_v2
 
 
 def apply_common_axes(ax: plt.Axes, ns_all: list[int]) -> None:
@@ -56,8 +123,21 @@ def apply_common_axes(ax: plt.Axes, ns_all: list[int]) -> None:
 
 
 def render_arch_charts(csv_path: Path, label: str, cpu: str, out_dir: Path) -> str:
-    data = load_rows(csv_path)
+    data, is_v2 = load_rows(csv_path)
+    if not data:
+        raise ValueError(f"No benchmark rows found in {csv_path}")
+
+    failed = [k for k, v in data.items() if v.status not in ("PASS", "OK")]
+    if failed:
+        raise RuntimeError(f"Benchmark CSV contains failing numerical gates: {failed[:5]}")
+
     ns_all = sorted({k[3] for k in data})
+    sample_row = next(iter(data.values()))
+    rounds_txt = (
+        f"{sample_row.rounds} randomized interleaved rounds, median + BCa 95% CI"
+        if is_v2 and sample_row.rounds
+        else "11 interleaved rounds, median"
+    )
     out_dir.mkdir(parents=True, exist_ok=True)
 
     plt.rcParams.update({
@@ -65,7 +145,7 @@ def render_arch_charts(csv_path: Path, label: str, cpu: str, out_dir: Path) -> s
         "font.size": 10,
         "axes.titlesize": 10.8,
         "axes.labelsize": 9.5,
-        "legend.fontsize": 8.0,
+        "legend.fontsize": 7.8,
     })
 
     # Okabe-Ito colorblind-safe palette (5 SIMD libraries)
@@ -89,14 +169,18 @@ def render_arch_charts(csv_path: Path, label: str, cpu: str, out_dir: Path) -> s
     for ax, domain, dtype, title in panels:
         ymax = 0.0
         for impl_key, (disp, color, marker, ls, lw, zo) in styles.items():
-            xs, ys = [], []
+            xs, ys, ylo, yhi = [], [], [], []
             for n in ns_all:
                 val = data.get((impl_key, domain, dtype, n))
                 if val is not None:
                     xs.append(n)
-                    ys.append(val[1] / 1000.0)
+                    ys.append(val.gflops_median)
+                    ylo.append(val.gflops_low)
+                    yhi.append(val.gflops_high)
             if xs:
-                ymax = max(ymax, max(ys))
+                ymax = max(ymax, max(yhi))
+                if is_v2:
+                    ax.fill_between(xs, ylo, yhi, color=color, alpha=0.14, linewidth=0, zorder=zo - 0.5)
                 ax.plot(
                     xs, ys,
                     label=disp, color=color, marker=marker, linestyle=ls,
@@ -120,7 +204,7 @@ def render_arch_charts(csv_path: Path, label: str, cpu: str, out_dir: Path) -> s
     )
     fig.text(
         0.5, -0.022,
-        f"Source: TimeLessFFT Multi-ISA CI ({label}, 11 interleaved rounds, median, ordered out-of-place, N = {ns_all[0]}..{ns_all[-1]}). Higher is faster.",
+        f"Source: TimeLessFFT Multi-ISA CI ({label}, {rounds_txt}, ordered out-of-place, N = {ns_all[0]}..{ns_all[-1]}). Higher is faster.",
         ha="center", va="top", fontsize=8.4, color="#555555",
     )
     fig.savefig(out_dir / f"throughput_{label}.png", dpi=300, bbox_inches="tight", pad_inches=0.18)
@@ -141,20 +225,40 @@ def render_arch_charts(csv_path: Path, label: str, cpu: str, out_dir: Path) -> s
         ("realfft", "vs realfft 3.5", "#009E73", "^", "-", 2.1, 3),
         ("phastft", "vs PhastFT 0.4", "#CC79A7", "D", ":", 1.9, 2),
     ]
+    all_aa_ratios: list[float] = []
     for ax, domain, dtype, title in speedup_panels:
         ymin, ymax = 0.85, 1.15
+        panel_aa: list[float] = []
+        for n in ns_all:
+            rs_v = data.get(("timeless_fft", domain, dtype, n))
+            aa_v = data.get(("timeless_fft_aa", domain, dtype, n))
+            if rs_v and aa_v and rs_v.median_s > 0:
+                ratio = aa_v.median_s / rs_v.median_s
+                panel_aa.append(ratio)
+                all_aa_ratios.append(ratio)
+        if panel_aa:
+            aa_lo = min(panel_aa)
+            aa_hi = max(panel_aa)
+            ax.axhspan(
+                aa_lo, aa_hi, color="#7F8C8D", alpha=0.22, zorder=1,
+                label=f"A/A noise ({aa_lo:.3f}–{aa_hi:.3f}×)",
+            )
         for ref_impl, lbl, color, marker, ls, lw, zo in ref_styles:
-            xs, ys = [], []
+            xs, ys, ylo, yhi = [], [], [], []
             for n in ns_all:
                 rs_v = data.get(("timeless_fft", domain, dtype, n))
                 ref_v = data.get((ref_impl, domain, dtype, n))
-                if rs_v and ref_v and rs_v[0] > 0:
+                if rs_v and ref_v and rs_v.median_s > 0:
                     xs.append(n)
-                    ys.append(ref_v[0] / rs_v[0])
+                    ys.append(ref_v.median_s / rs_v.median_s)
+                    ylo.append(ref_v.ci95_low_s / rs_v.ci95_high_s if rs_v.ci95_high_s > 0 else ys[-1])
+                    yhi.append(ref_v.ci95_high_s / rs_v.ci95_low_s if rs_v.ci95_low_s > 0 else ys[-1])
             if xs:
-                ymin = min(ymin, min(ys))
-                ymax = max(ymax, max(ys))
+                ymin = min(ymin, min(ylo))
+                ymax = max(ymax, max(yhi))
                 gm = geomean(ys)
+                if is_v2:
+                    ax.fill_between(xs, ylo, yhi, color=color, alpha=0.11, linewidth=0, zorder=zo - 0.5)
                 ax.plot(
                     xs, ys,
                     label=f"{lbl} (geo {gm:.2f}×)",
@@ -183,13 +287,13 @@ def render_arch_charts(csv_path: Path, label: str, cpu: str, out_dir: Path) -> s
     )
     fig.text(
         0.5, -0.022,
-        f"Source: TimeLessFFT Multi-ISA CI ({label}, 11 interleaved rounds, median, ordered out-of-place, N = {ns_all[0]}..{ns_all[-1]}). Shaded green (>1.0×) = TimeLessFFT wins.",
+        f"Source: TimeLessFFT Multi-ISA CI ({label}, {rounds_txt}, ordered out-of-place, N = {ns_all[0]}..{ns_all[-1]}). Shaded green (>1.0×) = TimeLessFFT wins.",
         ha="center", va="top", fontsize=8.4, color="#555555",
     )
     fig.savefig(out_dir / f"speedup_{label}.png", dpi=300, bbox_inches="tight", pad_inches=0.18)
     plt.close(fig)
 
-    # Build concise Markdown summary table for GITHUB_STEP_SUMMARY
+    # Build concise Markdown summary table for GITHUB_STEP_SUMMARY and docs sync
     md = [
         f"### Architecture: `{label}` ({cpu})",
         "",
@@ -199,16 +303,16 @@ def render_arch_charts(csv_path: Path, label: str, cpu: str, out_dir: Path) -> s
     for domain in ("CFFT", "RFFT"):
         rust_ref = "rustfft" if domain == "CFFT" else "realfft"
         for dtype in ("f32", "f64"):
-            rs_mfs = [
-                data[("timeless_fft", domain, dtype, n)][1] / 1000.0
+            rs_gfs = [
+                data[("timeless_fft", domain, dtype, n)].gflops_median
                 for n in ns_all
                 if ("timeless_fft", domain, dtype, n) in data
             ]
-            peak = f"{max(rs_mfs):.2f} GFLOPS" if rs_mfs else "—"
+            peak = f"{max(rs_gfs):.2f} GFLOPS" if rs_gfs else "—"
 
             def gm_vs(ref: str) -> str:
                 ratios = [
-                    data[(ref, domain, dtype, n)][0] / data[("timeless_fft", domain, dtype, n)][0]
+                    data[(ref, domain, dtype, n)].median_s / data[("timeless_fft", domain, dtype, n)].median_s
                     for n in ns_all
                     if (ref, domain, dtype, n) in data and ("timeless_fft", domain, dtype, n) in data
                 ]
@@ -217,6 +321,19 @@ def render_arch_charts(csv_path: Path, label: str, cpu: str, out_dir: Path) -> s
             md.append(
                 f"| `{domain} {dtype}` | {peak} | {gm_vs('zldsp_cpp')} | {gm_vs('pffft_c')} | {gm_vs(rust_ref)} | {gm_vs('phastft')} |"
             )
+
+    if all_aa_ratios:
+        aa_gm = geomean(all_aa_ratios)
+        aa_lo = min(all_aa_ratios)
+        aa_hi = max(all_aa_ratios)
+        max_drift = max(abs(r - 1.0) for r in all_aa_ratios) * 100.0
+        md.append("")
+        md.append(
+            f"> **A/A Noise-Floor Band** (`timeless_fft_aa` / `timeless_fft`, {rounds_txt}): "
+            f"geomean `{aa_gm:.3f}×`, range `[{aa_lo:.3f}×, {aa_hi:.3f}×]` (max drift `±{max_drift:.1f}%`). "
+            f"All numerical SNR gates: **PASS**."
+        )
+
     return "\n".join(md) + "\n"
 
 
