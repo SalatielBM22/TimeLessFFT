@@ -113,6 +113,23 @@ mod cpp_ffi {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BenchMode {
+    OutOfPlace,
+    Native,
+    Both,
+}
+
+impl BenchMode {
+    fn run_out_of_place(self) -> bool {
+        matches!(self, Self::OutOfPlace | Self::Both)
+    }
+
+    fn run_native(self) -> bool {
+        matches!(self, Self::Native | Self::Both)
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Config {
     rounds: usize,
@@ -120,6 +137,7 @@ struct Config {
     latency_samples: usize,
     min_order: usize,
     max_order: usize,
+    mode: BenchMode,
 }
 
 /// Deterministic SplitMix64 PRNG for Fisher-Yates interleaving and BCa bootstrap.
@@ -675,18 +693,103 @@ fn bench_cfft_f32(order: usize, iters: usize, cfg: Config, any_failed: &mut bool
         });
     }
 
-    run_interleaved_group(
-        "CFFT",
-        "f32",
-        n,
-        flops,
-        round_iters,
-        MIN_SNR_F32_DB,
-        cfg,
-        0x1000 + (order as u64),
-        &mut entries,
-        any_failed,
-    );
+    if cfg.mode.run_out_of_place() {
+        run_interleaved_group(
+            "CFFT",
+            "f32",
+            n,
+            flops,
+            round_iters,
+            MIN_SNR_F32_DB,
+            cfg,
+            0x1000 + (order as u64),
+            &mut entries,
+            any_failed,
+        );
+    }
+    drop(entries);
+
+    if cfg.mode.run_native() {
+        // Validate RustFFT in-place on real signal before timing loop
+        let mut rf_inplace_val = rf_in.clone();
+        let mut rf_inplace_scratch =
+            vec![RustComplex::new(0.0f32, 0.0f32); rf_fft.get_inplace_scratch_len()];
+        rf_fft.process_with_scratch(&mut rf_inplace_val, &mut rf_inplace_scratch);
+        let rf_in_spec: Vec<(f64, f64)> = rf_inplace_val
+            .iter()
+            .map(|c| (c.re as f64, c.im as f64))
+            .collect();
+        let rf_in_snr = snr_db_complex(&rf_in_spec, &ref_spec);
+        // Zero-initialized work buffers prevent Inf/NaN growth across repeated unnormalized in-place calls
+        let mut rf_work = vec![RustComplex::new(0.0f32, 0.0f32); n];
+        let mut ph_work_re = vec![0.0f32; n];
+        let mut ph_work_im = vec![0.0f32; n];
+
+        let mut native_entries: Vec<BenchEntry<'_>> = vec![
+            BenchEntry {
+                name: "timeless_fft",
+                mode: "out_of_place_ordered",
+                snr_db: tl_snr,
+                run_batch: Box::new(|iters| {
+                    for _ in 0..iters {
+                        tl_fft.forward_aos(black_box(&tl_in), black_box(&mut tl_out));
+                    }
+                }),
+            },
+            BenchEntry {
+                name: "timeless_fft_aa",
+                mode: "out_of_place_ordered",
+                snr_db: aa_snr,
+                run_batch: Box::new(|iters| {
+                    for _ in 0..iters {
+                        tl_aa_fft.forward_aos(black_box(&tl_in), black_box(&mut tl_aa_out));
+                    }
+                }),
+            },
+            BenchEntry {
+                name: "rustfft",
+                mode: "in_place_native",
+                snr_db: rf_in_snr,
+                run_batch: Box::new(|iters| {
+                    for _ in 0..iters {
+                        rf_fft.process_with_scratch(
+                            black_box(&mut rf_work),
+                            black_box(&mut rf_inplace_scratch),
+                        );
+                    }
+                }),
+            },
+            BenchEntry {
+                name: "phastft",
+                mode: "in_place_native_soa",
+                snr_db: ph_snr,
+                run_batch: Box::new(|iters| {
+                    for _ in 0..iters {
+                        fft_f32_dit_with_planner_and_opts(
+                            black_box(&mut ph_work_re),
+                            black_box(&mut ph_work_im),
+                            Direction::Forward,
+                            &ph_plan,
+                            &ph_opts,
+                        );
+                    }
+                }),
+            },
+        ];
+
+        run_interleaved_group(
+            "CFFT",
+            "f32",
+            n,
+            flops,
+            round_iters,
+            MIN_SNR_F32_DB,
+            cfg,
+            0x5000 + (order as u64),
+            &mut native_entries,
+            any_failed,
+        );
+    }
 }
 
 fn bench_cfft_f64(order: usize, iters: usize, cfg: Config, any_failed: &mut bool) {
@@ -841,18 +944,98 @@ fn bench_cfft_f64(order: usize, iters: usize, cfg: Config, any_failed: &mut bool
         });
     }
 
-    run_interleaved_group(
-        "CFFT",
-        "f64",
-        n,
-        flops,
-        round_iters,
-        MIN_SNR_F64_DB,
-        cfg,
-        0x2000 + (order as u64),
-        &mut entries,
-        any_failed,
-    );
+    if cfg.mode.run_out_of_place() {
+        run_interleaved_group(
+            "CFFT",
+            "f64",
+            n,
+            flops,
+            round_iters,
+            MIN_SNR_F64_DB,
+            cfg,
+            0x2000 + (order as u64),
+            &mut entries,
+            any_failed,
+        );
+    }
+    drop(entries);
+
+    if cfg.mode.run_native() {
+        let mut rf_inplace_val = rf_in.clone();
+        let mut rf_inplace_scratch =
+            vec![RustComplex::new(0.0f64, 0.0f64); rf_fft.get_inplace_scratch_len()];
+        rf_fft.process_with_scratch(&mut rf_inplace_val, &mut rf_inplace_scratch);
+        let rf_in_spec: Vec<(f64, f64)> = rf_inplace_val.iter().map(|c| (c.re, c.im)).collect();
+        let rf_in_snr = snr_db_complex(&rf_in_spec, &ref_spec);
+        let mut rf_work = vec![RustComplex::new(0.0f64, 0.0f64); n];
+        let mut ph_work_re = vec![0.0f64; n];
+        let mut ph_work_im = vec![0.0f64; n];
+
+        let mut native_entries: Vec<BenchEntry<'_>> = vec![
+            BenchEntry {
+                name: "timeless_fft",
+                mode: "out_of_place_ordered",
+                snr_db: tl_snr,
+                run_batch: Box::new(|iters| {
+                    for _ in 0..iters {
+                        tl_fft.forward_aos(black_box(&tl_in), black_box(&mut tl_out));
+                    }
+                }),
+            },
+            BenchEntry {
+                name: "timeless_fft_aa",
+                mode: "out_of_place_ordered",
+                snr_db: aa_snr,
+                run_batch: Box::new(|iters| {
+                    for _ in 0..iters {
+                        tl_aa_fft.forward_aos(black_box(&tl_in), black_box(&mut tl_aa_out));
+                    }
+                }),
+            },
+            BenchEntry {
+                name: "rustfft",
+                mode: "in_place_native",
+                snr_db: rf_in_snr,
+                run_batch: Box::new(|iters| {
+                    for _ in 0..iters {
+                        rf_fft.process_with_scratch(
+                            black_box(&mut rf_work),
+                            black_box(&mut rf_inplace_scratch),
+                        );
+                    }
+                }),
+            },
+            BenchEntry {
+                name: "phastft",
+                mode: "in_place_native_soa",
+                snr_db: ph_snr,
+                run_batch: Box::new(|iters| {
+                    for _ in 0..iters {
+                        fft_f64_dit_with_planner_and_opts(
+                            black_box(&mut ph_work_re),
+                            black_box(&mut ph_work_im),
+                            Direction::Forward,
+                            &ph_plan,
+                            &ph_opts,
+                        );
+                    }
+                }),
+            },
+        ];
+
+        run_interleaved_group(
+            "CFFT",
+            "f64",
+            n,
+            flops,
+            round_iters,
+            MIN_SNR_F64_DB,
+            cfg,
+            0x6000 + (order as u64),
+            &mut native_entries,
+            any_failed,
+        );
+    }
 }
 
 fn bench_rfft_f32(order: usize, iters: usize, cfg: Config, any_failed: &mut bool) {
@@ -1007,18 +1190,91 @@ fn bench_rfft_f32(order: usize, iters: usize, cfg: Config, any_failed: &mut bool
         });
     }
 
-    run_interleaved_group(
-        "RFFT",
-        "f32",
-        n,
-        flops,
-        round_iters,
-        MIN_SNR_F32_DB,
-        cfg,
-        0x3000 + (order as u64),
-        &mut entries,
-        any_failed,
-    );
+    if cfg.mode.run_out_of_place() {
+        run_interleaved_group(
+            "RFFT",
+            "f32",
+            n,
+            flops,
+            round_iters,
+            MIN_SNR_F32_DB,
+            cfg,
+            0x3000 + (order as u64),
+            &mut entries,
+            any_failed,
+        );
+    }
+    drop(entries);
+
+    if cfg.mode.run_native() {
+        let mut re_native_work = vec![0.0f32; n];
+        let mut native_entries: Vec<BenchEntry<'_>> = vec![
+            BenchEntry {
+                name: "timeless_fft",
+                mode: "out_of_place_ordered",
+                snr_db: tl_snr,
+                run_batch: Box::new(|iters| {
+                    for _ in 0..iters {
+                        tl_rfft.forward_aos(black_box(&inp), black_box(&mut tl_out));
+                    }
+                }),
+            },
+            BenchEntry {
+                name: "timeless_fft_aa",
+                mode: "out_of_place_ordered",
+                snr_db: aa_snr,
+                run_batch: Box::new(|iters| {
+                    for _ in 0..iters {
+                        tl_aa_rfft.forward_aos(black_box(&inp), black_box(&mut tl_aa_out));
+                    }
+                }),
+            },
+            BenchEntry {
+                name: "realfft",
+                mode: "in_place_native",
+                snr_db: re_snr,
+                run_batch: Box::new(|iters| {
+                    for _ in 0..iters {
+                        re_r2c
+                            .process_with_scratch(
+                                black_box(&mut re_native_work),
+                                black_box(&mut re_out),
+                                black_box(&mut re_scratch),
+                            )
+                            .unwrap();
+                    }
+                }),
+            },
+            BenchEntry {
+                name: "phastft",
+                mode: "out_of_place_ordered_soa",
+                snr_db: ph_snr,
+                run_batch: Box::new(|iters| {
+                    for _ in 0..iters {
+                        r2c_fft_f32_with_planner(
+                            black_box(&inp),
+                            black_box(&mut ph_re),
+                            black_box(&mut ph_im),
+                            &ph_plan,
+                        );
+                    }
+                }),
+            },
+        ];
+
+        run_interleaved_group(
+            "RFFT",
+            "f32",
+            n,
+            flops,
+            round_iters,
+            MIN_SNR_F32_DB,
+            cfg,
+            0x7000 + (order as u64),
+            &mut native_entries,
+            any_failed,
+        );
+    }
 }
 
 fn bench_rfft_f64(order: usize, iters: usize, cfg: Config, any_failed: &mut bool) {
@@ -1163,18 +1419,91 @@ fn bench_rfft_f64(order: usize, iters: usize, cfg: Config, any_failed: &mut bool
         });
     }
 
-    run_interleaved_group(
-        "RFFT",
-        "f64",
-        n,
-        flops,
-        round_iters,
-        MIN_SNR_F64_DB,
-        cfg,
-        0x4000 + (order as u64),
-        &mut entries,
-        any_failed,
-    );
+    if cfg.mode.run_out_of_place() {
+        run_interleaved_group(
+            "RFFT",
+            "f64",
+            n,
+            flops,
+            round_iters,
+            MIN_SNR_F64_DB,
+            cfg,
+            0x4000 + (order as u64),
+            &mut entries,
+            any_failed,
+        );
+    }
+    drop(entries);
+
+    if cfg.mode.run_native() {
+        let mut re_native_work = vec![0.0f64; n];
+        let mut native_entries: Vec<BenchEntry<'_>> = vec![
+            BenchEntry {
+                name: "timeless_fft",
+                mode: "out_of_place_ordered",
+                snr_db: tl_snr,
+                run_batch: Box::new(|iters| {
+                    for _ in 0..iters {
+                        tl_rfft.forward_aos(black_box(&inp), black_box(&mut tl_out));
+                    }
+                }),
+            },
+            BenchEntry {
+                name: "timeless_fft_aa",
+                mode: "out_of_place_ordered",
+                snr_db: aa_snr,
+                run_batch: Box::new(|iters| {
+                    for _ in 0..iters {
+                        tl_aa_rfft.forward_aos(black_box(&inp), black_box(&mut tl_aa_out));
+                    }
+                }),
+            },
+            BenchEntry {
+                name: "realfft",
+                mode: "in_place_native",
+                snr_db: re_snr,
+                run_batch: Box::new(|iters| {
+                    for _ in 0..iters {
+                        re_r2c
+                            .process_with_scratch(
+                                black_box(&mut re_native_work),
+                                black_box(&mut re_out),
+                                black_box(&mut re_scratch),
+                            )
+                            .unwrap();
+                    }
+                }),
+            },
+            BenchEntry {
+                name: "phastft",
+                mode: "out_of_place_ordered_soa",
+                snr_db: ph_snr,
+                run_batch: Box::new(|iters| {
+                    for _ in 0..iters {
+                        r2c_fft_f64_with_planner(
+                            black_box(&inp),
+                            black_box(&mut ph_re),
+                            black_box(&mut ph_im),
+                            &ph_plan,
+                        );
+                    }
+                }),
+            },
+        ];
+
+        run_interleaved_group(
+            "RFFT",
+            "f64",
+            n,
+            flops,
+            round_iters,
+            MIN_SNR_F64_DB,
+            cfg,
+            0x8000 + (order as u64),
+            &mut native_entries,
+            any_failed,
+        );
+    }
 }
 
 fn parse_args() -> Config {
@@ -1184,6 +1513,7 @@ fn parse_args() -> Config {
         latency_samples: 0,
         min_order: 6,
         max_order: 16,
+        mode: BenchMode::OutOfPlace,
     };
     let args: Vec<String> = std::env::args().collect();
     let mut i = 1;
@@ -1207,6 +1537,15 @@ fn parse_args() -> Config {
             }
             "--max-order" if i + 1 < args.len() => {
                 cfg.max_order = args[i + 1].parse().expect("invalid --max-order");
+                i += 2;
+            }
+            "--mode" if i + 1 < args.len() => {
+                cfg.mode = match args[i + 1].as_str() {
+                    "out-of-place" => BenchMode::OutOfPlace,
+                    "native" => BenchMode::Native,
+                    "both" => BenchMode::Both,
+                    other => panic!("invalid --mode `{other}` (expected out-of-place|native|both)"),
+                };
                 i += 2;
             }
             other => {
