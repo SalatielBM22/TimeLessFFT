@@ -7,4 +7,4 @@
 | `RFFT f32` | 56.24 GFLOPS | **1.110×** | **1.054×** | **1.598×** | **1.644×** |
 | `RFFT f64` | 33.99 GFLOPS | **1.270×** | **0.791×** | **1.458×** | **1.679×** |
 
-> **A/A Noise-Floor Band** (`timeless_fft_aa` / `timeless_fft`, 31 randomized interleaved rounds, median + BCa 95% CI): geomean `0.987×`, range `[0.793×, 1.143×]` (max drift `±20.7%`). All numerical SNR gates: **PASS**.
+> **A/A Noise-Floor Band** (`timeless_fft_aa` / `timeless_fft`, 31 Fisher-Yates randomized interleaved rounds, median + BCa 95% CI): geomean `0.987×`, range `[0.793×, 1.143×]` (max drift `±20.7%`). All numerical SNR gates: **PASS**.

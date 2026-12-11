@@ -22,9 +22,9 @@
 | Arbitrary non-power-of-two `N` | No (`2^k` only) | Yes | No (`2^k` only) | `2^a 3^b 5^c` | Yes |
 | License | **Apache-2.0** | MIT / Apache-2.0 | MIT | BSD-like | GPL-2.0 / Commercial |
 
-## Benchmarks (`N = 64..65536`, 11 Interleaved Rounds)
+## Benchmarks (`N = 64..65536`, 31 Fisher-Yates Randomized Interleaved Rounds)
 
-All CI runners and physical hosts run the **same unified harness** (`benches/compare_cpp/` + `benches/compare_rs/`, ordered out-of-place single-threaded contract, geometric-mean speedup across `N = 64..65536`) against C++ `zldsp_fft`, C `PFFFT` (ordered), `RustFFT 6.4.1`, `realfft 3.5.1`, and `PhastFT 0.4.1`.
+All CI runners and physical hosts run the **same unified v2 single-process FFI harness** (`benches/compare_cpp/cpp_bench_ffi.cpp` linked statically into `benches/compare_rs/`, ordered out-of-place single-threaded contract, 31 Fisher-Yates randomized interleaved rounds, A/A noise-floor band, BCa 95% bootstrap CI, pre-timing SNR equivalence gate, and `manifest.json` provenance) against C++ `zldsp_fft`, C `PFFFT` (ordered), `RustFFT 6.4.1`, `realfft 3.5.1`, and `PhastFT 0.4.1`.
 
 ### Multi-ISA CI & Physical Host Overview (`CFFT` / `RFFT` Geo Mean)
 
@@ -47,7 +47,7 @@ Full `forward_unordered` + `zconvolve_accumulate` + `backward_unordered` pipelin
 | **`f32`** | **`1.119×`** (`+11.9%`) | **`1.079×`** (`1.08×`) | `1.229×` (`N = 512`) / `1.459×` on Cortex-A78 NEON |
 | **`f64`** | **`1.148×`** (`+14.8%`) | **`1.104×`** (`1.10×`, 9/9 wins) | `1.242×` (`N = 512`) / `1.159×` on Cortex-A78 NEON |
 
-![Throughput — x86_64-sse42 (EPYC 9V45, runtime AVX2)](https://raw.githubusercontent.com/SalatielBM22/TimeLessFFT/main/docs/benchmarks/ci/x86_64-sse42/throughput_x86_64-sse42.png)
+![Throughput — x86_64-sse42 (AMD EPYC 9V74 80-Core Processor, runtime AVX2)](./docs/benchmarks/ci/x86_64-sse42/throughput_x86_64-sse42.png)
 
 See [`docs/benchmarks/README.md`](https://github.com/SalatielBM22/TimeLessFFT/blob/main/docs/benchmarks/README.md) for all 300 DPI throughput & speedup charts, raw CSVs, and per-size unordered convolution tables, and [`docs/ARCHITECTURE_AND_LIMITATIONS.md`](https://github.com/SalatielBM22/TimeLessFFT/blob/main/docs/ARCHITECTURE_AND_LIMITATIONS.md) for architecture details and known limitations.
 

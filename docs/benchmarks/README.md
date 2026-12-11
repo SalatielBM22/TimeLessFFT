@@ -2,9 +2,9 @@
 
 All CI and physical host benchmarks in this directory follow **one unified specification**:
 
-- **Harness**: `benches/compare_cpp/cpp_bench.cpp` (C++ [`ZL-Audio/zldsp_fft`](https://github.com/ZL-Audio/zldsp_fft) + Google Highway, C [`PFFFT`](https://github.com/marton78/pffft) ordered `f32`/`f64`) and `benches/compare_rs/` (`TimeLessFFT`, [`RustFFT 6.4.1`](https://docs.rs/rustfft/latest/rustfft/) `process_immutable_with_scratch`, [`realfft 3.5.1`](https://docs.rs/realfft/latest/realfft/), [`PhastFT 0.4.1`](https://docs.rs/phastft/latest/phastft/) single-threaded).
-- **Contract**: Ordered out-of-place `CFFT` & `RFFT` (`f32` and `f64`), `N = 64..65536` (`2^6..2^16`), single-threaded, 31 Fisher-Yates randomized interleaved rounds per library (with A/A noise-floor band and BCa 95% CI), reporting `median_s`, `iqr_s`, `ci95_low_s`/`ci95_high_s`, and effective throughput `MFLOPS = c * N * log2(N) / t` (`c = 5.0` for CFFT, `c = 2.5` for RFFT).
-- **Rendering**: `scripts/plot_ci_benchmarks.py` (300 DPI, Okabe-Ito colorblind-safe palette, geometric-mean speedup ratios).
+- **Harness (v2 single-process FFI)**: `benches/compare_cpp/cpp_bench_ffi.cpp` (C++ [`ZL-Audio/zldsp_fft`](https://github.com/ZL-Audio/zldsp_fft) + Google Highway, C [`PFFFT`](https://github.com/marton78/pffft) ordered `f32`/`f64`) statically linked into `benches/compare_rs/` (`TimeLessFFT`, `TimeLessFFT` A/A control, [`RustFFT 6.4.1`](https://docs.rs/rustfft/latest/rustfft/) `process_immutable_with_scratch`, [`realfft 3.5.1`](https://docs.rs/realfft/latest/realfft/), [`PhastFT 0.4.1`](https://docs.rs/phastft/latest/phastft/) single-threaded) inside one process with shared thermal/DVFS state and `manifest.json` provenance.
+- **Contract**: Ordered out-of-place `CFFT` & `RFFT` (`f32` and `f64`), `N = 64..65536` (`2^6..2^16`), single-threaded, 31 Fisher-Yates randomized interleaved rounds per library with A/A noise-floor band (`timeless_fft_aa / timeless_fft`), BCa 95% bootstrap CI (`B = 2000`), and pre-timing numerical SNR gate (`>= 115 dB` `f32`, `>= 290 dB` `f64`), reporting `median_s`, `iqr_s`, `ci95_low_s`/`ci95_high_s`, and effective throughput `GFLOPS = c * N * log2(N) / (t * 1e9)` (`c = 5.0` for CFFT, `c = 2.5` for RFFT).
+- **Rendering**: `scripts/plot_ci_benchmarks.py` (300 DPI, Okabe-Ito colorblind-safe palette, BCa 95% CI envelopes, A/A noise-floor band, standardized v2 footer, geometric-mean speedup ratios).
 
 ## 1. Multi-ISA Comparative CI (`docs/benchmarks/ci/`)
 
@@ -71,7 +71,7 @@ Generated automatically by [`.github/workflows/bench.yml`](../../.github/workflo
 
 ## 2. Physical Host Benchmarks (`docs/benchmarks/hosts/`)
 
-Measured directly on physical hardware (post-Phase 7) using the **exact same CI harness** (`benches/compare_cpp/cpp_bench.cpp` + `benches/compare_rs/` + `scripts/plot_ci_benchmarks.py`) with single-core CPU pinning (`taskset`).
+Measured directly on physical hardware using the **exact same v2 single-process FFI CI harness** (`benches/compare_cpp/cpp_bench_ffi.cpp` + `benches/compare_rs/` + `scripts/plot_ci_benchmarks.py`) with single-core CPU pinning (`taskset`) and warm-up before `N = 64`.
 
 ### 2.1 `cortex-a78-neon-128bit` — ARM Cortex-A78 (MediaTek Dimensity 7030, `cpu7` pinned)
 
@@ -95,7 +95,7 @@ Measured directly on physical hardware (post-Phase 7) using the **exact same CI 
 
 - Raw CSV: [`hosts/ryzen-2300u-zen1-avx2/bench_ryzen-2300u-zen1-avx2.csv`](./hosts/ryzen-2300u-zen1-avx2/bench_ryzen-2300u-zen1-avx2.csv)
 - Summary: [`hosts/ryzen-2300u-zen1-avx2/summary.md`](./hosts/ryzen-2300u-zen1-avx2/summary.md)
-- **Microarchitectural & DVFS Note**: AMD Zen 1 executes 256-bit AVX2 via double-pumped 128-bit execution units (unlike native 256-bit Zen 3/4/5 in CI), and the mobile 15 W U-series processor can exhibit thermal/DVFS drift between separate C++ and Rust runs (captured in `iqr_us`).
+- **Microarchitectural & DVFS Note**: AMD Zen 1 executes 256-bit AVX2 via double-pumped 128-bit execution units (unlike native 256-bit Zen 3/4/5 in CI), and the mobile 15 W U-series processor can exhibit thermal/DVFS drift across rounds (captured in `iqr_s`, BCa 95% CI, and the A/A noise-floor band).
 
 | Domain / Type | Peak `TimeLessFFT` | vs C++ `zldsp_fft` | vs C `PFFFT` (ordered) | vs `RustFFT` / `realfft` | vs `PhastFT 0.4` |
 | :--- | ---: | ---: | ---: | ---: | ---: |
