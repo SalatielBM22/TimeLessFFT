@@ -13,7 +13,7 @@ pub(crate) struct DoubleDouble {
 
 impl DoubleDouble {
     #[inline(always)]
-    pub const fn new(hi: f64, lo: f64) -> Self {
+    pub(crate) const fn new(hi: f64, lo: f64) -> Self {
         Self { hi, lo }
     }
 }

@@ -24,11 +24,11 @@ const DEFAULT_L1D_CACHE_BYTES: usize = 32_768;
 const CACHE_LINE_BYTES: usize = 64;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
 pub(crate) enum StageType {
     Radix16FirstPass,
     Radix8FirstPass,
     Radix4FirstPass,
+    #[allow(dead_code)]
     Radix4Width4,
     Radix4,
     Radix8,
