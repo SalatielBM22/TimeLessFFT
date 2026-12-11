@@ -25,7 +25,7 @@ use crate::plan::twiddle::generate_radix4;
 use crate::simd::{FloatSimd, SimdVec};
 use crate::types::{Complex, ComplexIn, ComplexOut, Float};
 
-pub(crate) const NATIVE_RFFT_MIN_ORDER: usize = 8; // N = 256
+pub(crate) const NATIVE_RFFT_MIN_ORDER: usize = 6; // N = 64
 pub(crate) const NATIVE_RFFT_MAX_ORDER: usize = 16; // N = 65536
 
 /// Precomputed twiddle tables for native Stockham DIT `radf4` / `radf8` forward RFFT.
@@ -44,8 +44,7 @@ pub(crate) struct NativeRfftPlan<F: Float> {
 
 impl<F: Float> NativeRfftPlan<F> {
     pub(crate) fn new(order: usize, lanes: usize) -> Option<Self> {
-        let is_order6 = order == 6;
-        if !is_order6 && !(NATIVE_RFFT_MIN_ORDER..=NATIVE_RFFT_MAX_ORDER).contains(&order) {
+        if !(NATIVE_RFFT_MIN_ORDER..=NATIVE_RFFT_MAX_ORDER).contains(&order) {
             return None;
         }
         let n = 1usize << order;
@@ -943,6 +942,41 @@ where
     } else {
         radf4_last::<S, F, V>(simd, &buf1, output, 16, &plan.last_w);
     }
+    true
+}
+
+/// Specialized L1-resident forward RFFT for `N = 128` (`f32` and `f64`), zero-init-free via workspace `[F; 128]`.
+#[inline(always)]
+pub(crate) fn execute_rfft_native_forward_order7<S, F, V>(
+    simd: S,
+    plan: &NativeRfftPlan<F>,
+    workspace: &mut [F],
+    input: &[F],
+    output: &mut ComplexOut<'_, F>,
+) -> bool
+where
+    S: Simd,
+    F: FloatSimd<S>,
+    V: NativeRfftVec<S, F>,
+{
+    let stride = get_cfft_stride::<F>(128);
+    if workspace.len() < 2 * stride || plan.last_lanes != V::LANES {
+        return false;
+    }
+    let (buf0, rest) = workspace.split_at_mut(stride);
+    let (Ok(b0), Ok(b1)) = (
+        <&mut [F; 128]>::try_from(&mut buf0[..128]),
+        <&mut [F; 128]>::try_from(&mut rest[..128]),
+    ) else {
+        return false;
+    };
+    radf8_first::<S, F, V>(simd, input, b0, 16);
+    if 4 >= V::LANES {
+        radf4_stage_const::<S, F, V, 8, 4>(simd, b0, b1, &plan.mid_w[plan.mid_offsets[0]..]);
+    } else {
+        radf4_stage_const::<S, F, F::Vec, 8, 4>(simd, b0, b1, &plan.mid_w[plan.mid_offsets[0]..]);
+    }
+    radf4_last::<S, F, V>(simd, b1, output, 32, &plan.last_w);
     true
 }
 
@@ -2012,6 +2046,41 @@ fn radb4_stage_const<
     stage_w: &[F],
 ) {
     radb4_stage::<S, F, V>(simd, src, dst, M_OUT, L1_IN, stage_w);
+}
+
+/// Specialized L1-resident backward RFFT for `N = 128` (`f32` and `f64`), zero-init-free via workspace `[F; 128]`.
+#[inline(always)]
+pub(crate) fn execute_rfft_native_backward_order7<S, F, V>(
+    simd: S,
+    plan: &NativeRfftPlan<F>,
+    workspace: &mut [F],
+    input: &ComplexIn<'_, F>,
+    output: &mut [F],
+) -> bool
+where
+    S: Simd,
+    F: FloatSimd<S>,
+    V: NativeRfftVec<S, F>,
+{
+    let stride = get_cfft_stride::<F>(128);
+    if workspace.len() < 2 * stride || plan.last_lanes != V::LANES {
+        return false;
+    }
+    let (buf0, rest) = workspace.split_at_mut(stride);
+    let (Ok(b0), Ok(b1)) = (
+        <&mut [F; 128]>::try_from(&mut buf0[..128]),
+        <&mut [F; 128]>::try_from(&mut rest[..128]),
+    ) else {
+        return false;
+    };
+    radb4_first::<S, F, V>(simd, input, b0, 32, &plan.last_w);
+    if 4 >= V::LANES {
+        radb4_stage_const::<S, F, V, 8, 4>(simd, b0, b1, &plan.mid_w[plan.mid_offsets[0]..]);
+    } else {
+        radb4_stage_const::<S, F, F::Vec, 8, 4>(simd, b0, b1, &plan.mid_w[plan.mid_offsets[0]..]);
+    }
+    radb8_last::<S, F, V>(simd, b1, output, 16);
+    true
 }
 
 /// Specialized L1-resident backward RFFT for `N = 1024` (`f32` and `f64`).
