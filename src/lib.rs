@@ -478,7 +478,7 @@ where
         let rfft_w = generate_rfft_pre_post_w::<F>(cfft_order, max_lanes);
         let native_plan = NativeRfftPlan::new(order, max_lanes);
         if native_plan.is_some() && order >= crate::kernels::rfft_native::NATIVE_RFFT_MIN_ORDER {
-            let need = 2 * crate::plan::get_cfft_stride::<F>(rfft_size);
+            let need = crate::kernels::rfft_native::native_rfft_workspace_len::<F>(rfft_size);
             if state.workspace.len() < need {
                 state.workspace.resize(need, F::ZERO);
             }
