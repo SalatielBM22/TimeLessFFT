@@ -8,19 +8,19 @@ All CI and physical host benchmarks in this directory follow **one unified speci
 
 ## 1. Multi-ISA Comparative CI (`docs/benchmarks/ci/`)
 
-Generated automatically by [`.github/workflows/bench.yml`](../../.github/workflows/bench.yml) on every push to `main`.
+Generated automatically by [`.github/workflows/bench.yml`](../../.github/workflows/bench.yml) (post-Phase 7, CI run `48681790339`).
 
-### 1.1 `aarch64-neon-128bit` — ARM Neoverse-V3
+### 1.1 `aarch64-neon-128bit` — ARM Neoverse-N2
 
 - Raw CSV: [`ci/aarch64-neon-128bit/bench_aarch64-neon-128bit.csv`](./ci/aarch64-neon-128bit/bench_aarch64-neon-128bit.csv)
 - Summary: [`ci/aarch64-neon-128bit/summary.md`](./ci/aarch64-neon-128bit/summary.md)
 
 | Domain / Type | Peak `TimeLessFFT` | vs C++ `zldsp_fft` | vs C `PFFFT` (ordered) | vs `RustFFT` / `realfft` | vs `PhastFT 0.4` |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| `CFFT f32` | 24.90 GFLOPS | **0.922×** | **0.995×** | **1.432×** | **1.347×** |
-| `CFFT f64` | 14.72 GFLOPS | **1.068×** | **1.068×** | **1.550×** | **1.583×** |
-| `RFFT f32` | 24.51 GFLOPS | **1.071×** | **0.837×** | **1.933×** | **1.494×** |
-| `RFFT f64` | 13.07 GFLOPS | **1.108×** | **0.819×** | **1.625×** | **1.522×** |
+| `CFFT f32` | 24.61 GFLOPS | **0.897×** | **0.927×** | **1.413×** | **1.356×** |
+| `CFFT f64` | 15.25 GFLOPS | **1.031×** | **0.994×** | **1.527×** | **1.589×** |
+| `RFFT f32` | 27.11 GFLOPS | **1.157×** | **0.922×** | **2.094×** | **1.710×** |
+| `RFFT f64` | 14.91 GFLOPS | **1.195×** | **0.872×** | **1.790×** | **1.742×** |
 
 ![Throughput — aarch64-neon-128bit](./ci/aarch64-neon-128bit/throughput_aarch64-neon-128bit.png)
 
@@ -33,26 +33,26 @@ Generated automatically by [`.github/workflows/bench.yml`](../../.github/workflo
 
 | Domain / Type | Peak `TimeLessFFT` | vs C++ `zldsp_fft` | vs C `PFFFT` (ordered) | vs `RustFFT` / `realfft` | vs `PhastFT 0.4` |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| `CFFT f32` | 44.43 GFLOPS | **1.081×** | **1.156×** | **1.030×** | **1.515×** |
-| `CFFT f64` | 22.91 GFLOPS | **0.998×** | **0.793×** | **0.962×** | **1.390×** |
-| `RFFT f32` | 36.35 GFLOPS | **1.063×** | **0.918×** | **1.353×** | **1.561×** |
-| `RFFT f64` | 19.88 GFLOPS | **1.039×** | **0.634×** | **1.064×** | **1.440×** |
+| `CFFT f32` | 46.70 GFLOPS | **1.068×** | **1.142×** | **1.062×** | **1.510×** |
+| `CFFT f64` | 26.39 GFLOPS | **1.119×** | **0.873×** | **1.117×** | **1.720×** |
+| `RFFT f32` | 42.90 GFLOPS | **1.135×** | **0.979×** | **1.462×** | **1.677×** |
+| `RFFT f64` | 28.74 GFLOPS | **1.191×** | **0.708×** | **1.234×** | **1.644×** |
 
 ![Throughput — x86_64-avx2-fma-256bit](./ci/x86_64-avx2-fma-256bit/throughput_x86_64-avx2-fma-256bit.png)
 
 ![Speedup — x86_64-avx2-fma-256bit](./ci/x86_64-avx2-fma-256bit/speedup_x86_64-avx2-fma-256bit.png)
 
-### 1.3 `x86_64-sse42` — AMD EPYC 9V74 (`+sse4.2` Binary + Runtime AVX2 Dispatch)
+### 1.3 `x86_64-sse42` — AMD EPYC 9V45 (`+sse4.2` Binary + Runtime AVX2 Dispatch)
 
 - Raw CSV: [`ci/x86_64-sse42/bench_x86_64-sse42.csv`](./ci/x86_64-sse42/bench_x86_64-sse42.csv)
 - Summary: [`ci/x86_64-sse42/summary.md`](./ci/x86_64-sse42/summary.md)
 
 | Domain / Type | Peak `TimeLessFFT` | vs C++ `zldsp_fft` | vs C `PFFFT` (ordered) | vs `RustFFT` / `realfft` | vs `PhastFT 0.4` |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| `CFFT f32` | 56.27 GFLOPS | **1.004×** | **1.097×** | **1.018×** | **1.438×** |
-| `CFFT f64` | 32.63 GFLOPS | **1.085×** | **0.841×** | **1.072×** | **1.415×** |
-| `RFFT f32` | 49.35 GFLOPS | **1.057×** | **0.927×** | **1.492×** | **1.561×** |
-| `RFFT f64` | 27.25 GFLOPS | **1.142×** | **0.685×** | **1.246×** | **1.510×** |
+| `CFFT f32` | 74.17 GFLOPS | **1.053×** | **1.132×** | **0.868×** | **1.420×** |
+| `CFFT f64` | 48.76 GFLOPS | **1.254×** | **0.905×** | **1.027×** | **1.468×** |
+| `RFFT f32` | 90.80 GFLOPS | **1.387×** | **1.254×** | **2.006×** | **1.948×** |
+| `RFFT f64` | 65.18 GFLOPS | **1.611×** | **0.935×** | **1.784×** | **2.008×** |
 
 ![Throughput — x86_64-sse42](./ci/x86_64-sse42/throughput_x86_64-sse42.png)
 
@@ -60,7 +60,7 @@ Generated automatically by [`.github/workflows/bench.yml`](../../.github/workflo
 
 ## 2. Physical Host Benchmarks (`docs/benchmarks/hosts/`)
 
-Measured directly on physical hardware using the **exact same CI harness** (`benches/compare_cpp/cpp_bench.cpp` + `benches/compare_rs/` + `scripts/plot_ci_benchmarks.py`) with single-core CPU pinning (`taskset`).
+Measured directly on physical hardware (post-Phase 7) using the **exact same CI harness** (`benches/compare_cpp/cpp_bench.cpp` + `benches/compare_rs/` + `scripts/plot_ci_benchmarks.py`) with single-core CPU pinning (`taskset`).
 
 ### 2.1 `cortex-a78-neon-128bit` — ARM Cortex-A78 (MediaTek Dimensity 7030, `cpu7` pinned)
 
@@ -69,10 +69,10 @@ Measured directly on physical hardware using the **exact same CI harness** (`ben
 
 | Domain / Type | Peak `TimeLessFFT` | vs C++ `zldsp_fft` | vs C `PFFFT` (ordered) | vs `RustFFT` / `realfft` | vs `PhastFT 0.4` |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| `CFFT f32` | 17.99 GFLOPS | **0.980×** | **0.979×** | **1.338×** | **1.291×** |
-| `CFFT f64` | 11.15 GFLOPS | **0.988×** | **0.939×** | **1.349×** | **1.426×** |
-| `RFFT f32` | 17.38 GFLOPS | **0.946×** | **0.889×** | **1.793×** | **1.437×** |
-| `RFFT f64` | 9.55 GFLOPS | **0.966×** | **0.781×** | **1.463×** | **1.401×** |
+| `CFFT f32` | 17.99 GFLOPS | **0.961×** | **0.960×** | **1.325×** | **1.286×** |
+| `CFFT f64` | 11.13 GFLOPS | **0.959×** | **0.912×** | **1.342×** | **1.420×** |
+| `RFFT f32` | 19.55 GFLOPS | **1.062×** | **0.998×** | **2.043×** | **1.643×** |
+| `RFFT f64` | 11.60 GFLOPS | **1.081×** | **0.874×** | **1.690×** | **1.608×** |
 
 ![Throughput — cortex-a78-neon-128bit](./hosts/cortex-a78-neon-128bit/throughput_cortex-a78-neon-128bit.png)
 
@@ -82,15 +82,48 @@ Measured directly on physical hardware using the **exact same CI harness** (`ben
 
 - Raw CSV: [`hosts/ryzen-2300u-zen1-avx2/bench_ryzen-2300u-zen1-avx2.csv`](./hosts/ryzen-2300u-zen1-avx2/bench_ryzen-2300u-zen1-avx2.csv)
 - Summary: [`hosts/ryzen-2300u-zen1-avx2/summary.md`](./hosts/ryzen-2300u-zen1-avx2/summary.md)
-- **Microarchitectural & DVFS Note**: AMD Zen 1 executes 256-bit AVX2 via double-pumped 128-bit execution units (unlike native 256-bit Zen 3/4 in CI), and the mobile 15 W U-series processor exhibits thermal/DVFS drift between the separate C++ (`cpp_bench`) and Rust (`compare_rs`) processes (reflected in `iqr_us` in the raw CSV).
+- **Microarchitectural & DVFS Note**: AMD Zen 1 executes 256-bit AVX2 via double-pumped 128-bit execution units (unlike native 256-bit Zen 3/4/5 in CI), and the mobile 15 W U-series processor can exhibit thermal/DVFS drift between separate C++ and Rust runs (captured in `iqr_us`).
 
 | Domain / Type | Peak `TimeLessFFT` | vs C++ `zldsp_fft` | vs C `PFFFT` (ordered) | vs `RustFFT` / `realfft` | vs `PhastFT 0.4` |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| `CFFT f32` | 22.61 GFLOPS | **0.680×** | **0.715×** | **1.040×** | **1.275×** |
-| `CFFT f64` | 11.36 GFLOPS | **0.714×** | **0.784×** | **0.960×** | **1.270×** |
-| `RFFT f32` | 18.15 GFLOPS | **0.650×** | **0.608×** | **1.149×** | **1.267×** |
-| `RFFT f64` | 10.73 GFLOPS | **0.721×** | **0.671×** | **1.005×** | **1.297×** |
+| `CFFT f32` | 26.77 GFLOPS | **0.858×** | **0.901×** | **1.115×** | **1.391×** |
+| `CFFT f64` | 14.11 GFLOPS | **0.923×** | **1.014×** | **1.137×** | **1.481×** |
+| `RFFT f32` | 28.24 GFLOPS | **1.072×** | **1.003×** | **1.645×** | **1.823×** |
+| `RFFT f64` | 16.46 GFLOPS | **1.223×** | **1.138×** | **1.466×** | **1.898×** |
 
 ![Throughput — ryzen-2300u-zen1-avx2](./hosts/ryzen-2300u-zen1-avx2/throughput_ryzen-2300u-zen1-avx2.png)
 
 ![Speedup — ryzen-2300u-zen1-avx2](./hosts/ryzen-2300u-zen1-avx2/speedup_ryzen-2300u-zen1-avx2.png)
+
+## 3. Unordered Frequency-Domain Convolution (`zconvolve_accumulate` vs. PFFFT Unordered)
+
+Full circular convolution pipeline (`forward_unordered` → `zconvolve_accumulate` → `backward_unordered`) measured against both `TimeLessFFT` ordered convolution and C `PFFFT` (`pffft_transform(..., PFFFT_UNORDERED)` + `pffft_zconvolve_accumulate`).
+
+### 3.1 AMD Ryzen 3 PRO 2300U Zen 1 AVX2 (`perf stat`, core 2 pinned, 5 interleaved rounds median)
+
+| `N` | `f32` Ord / Unord (cycles) | `f32` Unord / Ord | `f32` TL / PFFFT Unord | `f64` Ord / Unord (cycles) | `f64` Unord / Ord | `f64` TL / PFFFT Unord |
+| ---: | :---: | ---: | ---: | :---: | ---: | ---: |
+| 64 | 493.1 / 544.2 | 0.906× | **1.021×** | 758.5 / 769.0 | 0.986× | **1.104×** |
+| 256 | 2 015.2 / 1 830.0 | **1.101×** | 0.979× | 3 286.6 / 2 666.8 | **1.232×** | **1.134×** |
+| 512 | 3 974.4 / 3 233.0 | **1.229×** | **1.102×** | 6 753.4 / 5 435.9 | **1.242×** | **1.184×** |
+| 1024 | 8 086.5 / 6 819.6 | **1.186×** | 0.995× | 15 031.4 / 12 297.6 | **1.222×** | **1.063×** |
+| 4096 | 35 026.8 / 30 032.7 | **1.166×** | **1.038×** | 71 001.9 / 60 412.4 | **1.175×** | **1.116×** |
+| 8192 | 75 465.4 / 65 395.6 | **1.154×** | **1.215×** | 153 732.5 / 131 936.4 | **1.165×** | **1.169×** |
+| 16384 | 168 749.4 / 148 900.0 | **1.133×** | **1.134×** | 343 989.1 / 298 956.3 | **1.151×** | **1.121×** |
+| 32768 | 379 804.2 / 339 745.9 | **1.118×** | **1.156×** | 897 498.5 / 798 724.3 | **1.124×** | **1.022×** |
+| 65536 | 903 915.8 / 814 898.4 | **1.109×** | **1.098×** | 2 257 649.3 / 2 130 884.5 | **1.059×** | **1.033×** |
+| **Geomean** | — | **1.119×** | **1.079×** | — | **1.148×** | **1.104×** |
+
+### 3.2 ARM Cortex-A78 NEON (`cpu7` pinned, 11 rounds median, `µs`)
+
+| `N` | `f32` Ord / Unord (µs) | `f32` Unord / Ord | `f64` Ord / Unord (µs) | `f64` Unord / Ord |
+| ---: | :---: | ---: | :---: | ---: |
+| 64 | 0.192 / 0.180 | **1.070×** | 0.232 / 0.242 | 0.958× |
+| 256 | 0.833 / 0.641 | **1.299×** | 1.223 / 1.060 | **1.154×** |
+| 512 | 1.867 / 1.279 | **1.459×** | 2.610 / 2.252 | **1.159×** |
+| 1024 | 3.814 / 2.786 | **1.369×** | 5.814 / 5.270 | **1.103×** |
+| 4096 | 17.018 / 13.504 | **1.260×** | 27.952 / 26.131 | **1.070×** |
+| 8192 | 35.668 / 28.825 | **1.237×** | 62.083 / 61.572 | **1.008×** |
+| 16384 | 81.646 / 70.237 | **1.162×** | 158.096 / 155.615 | **1.016×** |
+| 32768 | 191.186 / 174.994 | **1.093×** | 414.782 / 425.487 | 0.975× |
+| 65536 | 472.603 / 433.192 | **1.091×** | 1 255.942 / 1 236.077 | **1.016×** |
