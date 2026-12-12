@@ -1,0 +1,20 @@
+{
+  "host_id": "ryzen-2300u-zen1-avx2",
+  "cpu_model": "AMD Ryzen 3 PRO 2300U (Zen 1, 32 KiB L1d / 512 KiB L2, AVX2+FMA)",
+  "os_kernel": "6.18.58.1-microsoft-standard-WSL2",
+  "virtualization": "WSL2 (Windows host)",
+  "cpu_pinning": "taskset -c 2",
+  "scaling_governor": "unexposed_wsl2_windows_power_plan",
+  "frequency_lock": false,
+  "frequency_lock_note": "WSL2 does not expose cpufreq sysfs; host Windows power plan and turbo/DVFS remain active.",
+  "rustc": "rustc 1.99.1 (58cf8f9c3 2026-10-13)",
+  "rustflags": "-C target-cpu=x86-64-v3",
+  "git_commit": "7f13384",
+  "recorded_utc": "2026-12-12T19:10:17Z",
+  "command": "taskset -c 2 compare_rs --mode both --rounds 31 --seed 20260410 --latency-samples 10000",
+  "artifacts": {
+    "latency_and_native_csv": "latency_and_native_mode.csv",
+    "latency_and_native_md": "latency_and_native_mode.md",
+    "bench_csv": "bench_ryzen-2300u-zen1-avx2.csv"
+  }
+}

@@ -142,7 +142,7 @@ fn schatzman_tol_f64(order: usize, factor: f64) -> f64 {
     factor * eps * (order.max(1) as f64).sqrt()
 }
 
-fn verify_cfft_ergun_f32(order: usize) {
+fn verify_cfft_ergun_f32(order: usize, families: &[StressFamily]) {
     let n = 1usize << order;
     let mut fft = Cfft::<f32>::new(order);
     let tol = schatzman_tol_f32(order, 24.0);
@@ -171,7 +171,7 @@ fn verify_cfft_ergun_f32(order: usize) {
     let mut fxy = vec![Complex::default(); n];
     let mut fshift = vec![Complex::default(); n];
 
-    for (fi, &family) in FAMILIES.iter().enumerate() {
+    for (fi, &family) in families.iter().enumerate() {
         let x64 = gen_complex_signal(n, family, 0x1000 + (order as u64) * 31 + fi as u64);
         let y64 = gen_complex_signal(n, family, 0x2000 + (order as u64) * 37 + fi as u64);
         let x: Vec<Complex<f32>> = x64
@@ -242,7 +242,7 @@ fn verify_cfft_ergun_f32(order: usize) {
     }
 }
 
-fn verify_cfft_ergun_f64(order: usize) {
+fn verify_cfft_ergun_f64(order: usize, families: &[StressFamily]) {
     let n = 1usize << order;
     let mut fft = Cfft::<f64>::new(order);
     let tol = schatzman_tol_f64(order, 24.0);
@@ -265,7 +265,7 @@ fn verify_cfft_ergun_f64(order: usize) {
     let mut fxy = vec![Complex::default(); n];
     let mut fshift = vec![Complex::default(); n];
 
-    for (fi, &family) in FAMILIES.iter().enumerate() {
+    for (fi, &family) in families.iter().enumerate() {
         let x = gen_complex_signal(n, family, 0x3000 + (order as u64) * 41 + fi as u64);
         let y = gen_complex_signal(n, family, 0x4000 + (order as u64) * 43 + fi as u64);
         let xy: Vec<Complex<f64>> = x
@@ -312,7 +312,7 @@ fn verify_cfft_ergun_f64(order: usize) {
     }
 }
 
-fn verify_rfft_ergun_f32(order: usize) {
+fn verify_rfft_ergun_f32(order: usize, families: &[StressFamily]) {
     let n = 1usize << order;
     let spec_len = n / 2 + 1;
     let mut rfft = Rfft::<f32>::new(order);
@@ -348,7 +348,7 @@ fn verify_rfft_ergun_f32(order: usize) {
     let mut y_conv = vec![0.0f32; n];
     let scale = 2.0f32 / (n as f32);
 
-    for (fi, &family) in FAMILIES.iter().enumerate() {
+    for (fi, &family) in families.iter().enumerate() {
         let x64 = gen_real_signal(n, family, 0x5000 + (order as u64) * 53 + fi as u64);
         let y64 = gen_real_signal(n, family, 0x6000 + (order as u64) * 59 + fi as u64);
         let x: Vec<f32> = x64.iter().map(|&v| v as f32).collect();
@@ -439,7 +439,7 @@ fn verify_rfft_ergun_f32(order: usize) {
     }
 }
 
-fn verify_rfft_ergun_f64(order: usize) {
+fn verify_rfft_ergun_f64(order: usize, families: &[StressFamily]) {
     let n = 1usize << order;
     let spec_len = n / 2 + 1;
     let mut rfft = Rfft::<f64>::new(order);
@@ -470,7 +470,7 @@ fn verify_rfft_ergun_f64(order: usize) {
     let mut y_conv = vec![0.0f64; n];
     let scale = 2.0f64 / (n as f64);
 
-    for (fi, &family) in FAMILIES.iter().enumerate() {
+    for (fi, &family) in families.iter().enumerate() {
         let x = gen_real_signal(n, family, 0x7000 + (order as u64) * 61 + fi as u64);
         let y = gen_real_signal(n, family, 0x8000 + (order as u64) * 67 + fi as u64);
         let xy: Vec<f64> = x
@@ -546,27 +546,137 @@ fn verify_rfft_ergun_f64(order: usize) {
 #[test]
 fn ergun_cfft_all_orders_f32() {
     for order in 1..=16 {
-        verify_cfft_ergun_f32(order);
+        verify_cfft_ergun_f32(order, &FAMILIES);
     }
 }
 
 #[test]
 fn ergun_cfft_all_orders_f64() {
     for order in 1..=16 {
-        verify_cfft_ergun_f64(order);
+        verify_cfft_ergun_f64(order, &FAMILIES);
     }
 }
 
 #[test]
 fn ergun_rfft_and_unordered_all_orders_f32() {
     for order in 1..=16 {
-        verify_rfft_ergun_f32(order);
+        verify_rfft_ergun_f32(order, &FAMILIES);
     }
 }
 
 #[test]
 fn ergun_rfft_and_unordered_all_orders_f64() {
     for order in 1..=16 {
-        verify_rfft_ergun_f64(order);
+        verify_rfft_ergun_f64(order, &FAMILIES);
+    }
+}
+
+const LARGE_FAMILIES: [StressFamily; 2] = [StressFamily::Broadband, StressFamily::HighDynamicRange];
+
+/// Verifies bit-exact forward DFT on dyadic tones `k in {0, N/4, N/2, 3N/4}`
+/// where all complex twiddles lie in `{?1, ?i}` and zero rounding occurs.
+fn verify_dyadic_bit_exact_cfft_f32(order: usize) {
+    let n = 1usize << order;
+    let mut fft = Cfft::<f32>::new(order);
+    let mut inp = vec![Complex::default(); n];
+    let mut out = vec![Complex::default(); n];
+    for &k in &[0usize, n / 4, n / 2, 3 * (n / 4)] {
+        let q = (k * 4) / n;
+        for (idx, slot) in inp.iter_mut().enumerate() {
+            let phase = (q * idx) & 3;
+            *slot = match phase {
+                0 => Complex::new(1.0, 0.0),
+                1 => Complex::new(0.0, 1.0),
+                2 => Complex::new(-1.0, 0.0),
+                _ => Complex::new(0.0, -1.0),
+            };
+        }
+        fft.forward_aos(&inp, &mut out);
+        for (bin, z) in out.iter().enumerate() {
+            let expected = if bin == k { n as f32 } else { 0.0f32 };
+            assert_eq!(z.re, expected, "Cfft<f32> dyadic N={n} k={k} bin={bin} re");
+            assert_eq!(z.im, 0.0f32, "Cfft<f32> dyadic N={n} k={k} bin={bin} im");
+        }
+    }
+}
+
+fn verify_dyadic_bit_exact_cfft_f64(order: usize) {
+    let n = 1usize << order;
+    let mut fft = Cfft::<f64>::new(order);
+    let mut inp = vec![Complex::default(); n];
+    let mut out = vec![Complex::default(); n];
+    for &k in &[0usize, n / 4, n / 2, 3 * (n / 4)] {
+        let q = (k * 4) / n;
+        for (idx, slot) in inp.iter_mut().enumerate() {
+            let phase = (q * idx) & 3;
+            *slot = match phase {
+                0 => Complex::new(1.0, 0.0),
+                1 => Complex::new(0.0, 1.0),
+                2 => Complex::new(-1.0, 0.0),
+                _ => Complex::new(0.0, -1.0),
+            };
+        }
+        fft.forward_aos(&inp, &mut out);
+        for (bin, z) in out.iter().enumerate() {
+            let expected = if bin == k { n as f64 } else { 0.0f64 };
+            assert_eq!(z.re, expected, "Cfft<f64> dyadic N={n} k={k} bin={bin} re");
+            assert_eq!(z.im, 0.0f64, "Cfft<f64> dyadic N={n} k={k} bin={bin} im");
+        }
+    }
+}
+
+fn verify_dyadic_bit_exact_rfft_f64(order: usize) {
+    let n = 1usize << order;
+    let mut rfft = Rfft::<f64>::new(order);
+    let mut inp = vec![0.0f64; n];
+    let mut out = vec![Complex::default(); rfft.spectrum_size()];
+    for &k in &[0usize, n / 4, n / 2] {
+        let q = (k * 4) / n;
+        for (idx, slot) in inp.iter_mut().enumerate() {
+            let phase = (q * idx) & 3;
+            *slot = match phase {
+                0 => 1.0,
+                1 | 3 => 0.0,
+                _ => -1.0,
+            };
+        }
+        rfft.forward_aos(&inp, &mut out);
+        let amp = if k == 0 || k == n / 2 {
+            n as f64
+        } else {
+            (n / 2) as f64
+        };
+        for (bin, z) in out.iter().enumerate() {
+            let expected = if bin == k { amp } else { 0.0f64 };
+            assert_eq!(z.re, expected, "Rfft<f64> dyadic N={n} k={k} bin={bin} re");
+            assert_eq!(z.im, 0.0f64, "Rfft<f64> dyadic N={n} k={k} bin={bin} im");
+        }
+    }
+}
+
+#[test]
+fn ergun_and_dyadic_orders_17_18() {
+    for order in 17..=18 {
+        verify_cfft_ergun_f32(order, &LARGE_FAMILIES);
+        verify_cfft_ergun_f64(order, &LARGE_FAMILIES);
+        verify_rfft_ergun_f32(order, &LARGE_FAMILIES);
+        verify_rfft_ergun_f64(order, &LARGE_FAMILIES);
+        verify_dyadic_bit_exact_cfft_f32(order);
+        verify_dyadic_bit_exact_cfft_f64(order);
+        verify_dyadic_bit_exact_rfft_f64(order);
+    }
+}
+
+#[cfg(not(debug_assertions))]
+#[test]
+fn ergun_and_dyadic_orders_19_20_release() {
+    for order in 19..=20 {
+        verify_cfft_ergun_f32(order, &LARGE_FAMILIES);
+        verify_cfft_ergun_f64(order, &LARGE_FAMILIES);
+        verify_rfft_ergun_f32(order, &LARGE_FAMILIES);
+        verify_rfft_ergun_f64(order, &LARGE_FAMILIES);
+        verify_dyadic_bit_exact_cfft_f32(order);
+        verify_dyadic_bit_exact_cfft_f64(order);
+        verify_dyadic_bit_exact_rfft_f64(order);
     }
 }
