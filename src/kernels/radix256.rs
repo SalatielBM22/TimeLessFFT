@@ -17,7 +17,67 @@
 
 use fearless_simd::Simd;
 
-use crate::plan::{CfftState, StageType};
+use crate::plan::{CFFT_COLOR_SLOTS, CfftState, StageType};
+
+#[inline(always)]
+fn aliases_4k(a: usize, b: usize) -> bool {
+    let d = a.wrapping_sub(b) & 4095;
+    !(128..=4096 - 128).contains(&d)
+}
+
+#[inline(always)]
+pub(crate) fn complex_in_addr<F: Float>(inp: &ComplexIn<'_, F>) -> usize {
+    match inp {
+        ComplexIn::AoS(s) => s.as_ptr() as usize,
+        ComplexIn::SoA(re, _) => re.as_ptr() as usize,
+        ComplexIn::Interleaved(s) => s.as_ptr() as usize,
+    }
+}
+
+#[inline(always)]
+pub(crate) fn complex_out_addr<F: Float>(out: &ComplexOut<'_, F>) -> usize {
+    match out {
+        ComplexOut::AoS(s) => s.as_ptr() as usize,
+        ComplexOut::SoA(re, _) => re.as_ptr() as usize,
+        ComplexOut::Interleaved(s) => s.as_ptr() as usize,
+    }
+}
+
+/// Split `workspace` into `(buf0, buf1)` of length `two_stride` each, selecting a
+/// 64-byte-aligned cache-color slot that avoids 4K-aliasing (`±128 B mod 4096 B`)
+/// against `input_addr` and `output_addr`.
+#[inline(always)]
+pub(crate) fn split_colored_cfft_workspace<F: Float>(
+    workspace: &mut [F],
+    two_stride: usize,
+    input_addr: usize,
+    output_addr: usize,
+) -> (&mut [F], &mut [F]) {
+    let cl_elems = 64 / F::BYTE_SIZE;
+    let max_slot = workspace
+        .len()
+        .saturating_sub(2 * two_stride)
+        / cl_elems;
+    let slots = max_slot.min(CFFT_COLOR_SLOTS);
+    let base_addr = workspace.as_ptr() as usize;
+    let buf1_delta = two_stride * F::BYTE_SIZE;
+    let mut best_slot = 0usize;
+    for slot in 0..=slots {
+        let a0 = base_addr + slot * 64;
+        let a1 = a0 + buf1_delta;
+        if !aliases_4k(a0, input_addr)
+            && !aliases_4k(a0, output_addr)
+            && !aliases_4k(a1, input_addr)
+            && !aliases_4k(a1, output_addr)
+        {
+            best_slot = slot;
+            break;
+        }
+    }
+    let off = best_slot * cl_elems;
+    let (b0, rest) = workspace[off..].split_at_mut(two_stride);
+    (b0, &mut rest[..two_stride])
+}
 use crate::simd::SimdVec;
 use crate::types::{Complex, ComplexIn, ComplexOut, Float};
 
@@ -69,13 +129,16 @@ fn store_pair_256<S: Simd, F: Float, V: SimdVec<S, F>>(yi: (V, V), dst: &mut [F]
     yi.1.store_slice_at(di);
 }
 
-#[cfg_attr(not(debug_assertions), inline(always))]
+#[inline(never)]
 pub(crate) fn radix4_first_256<const IS_FORWARD: bool, S: Simd, F: Float, V: SimdVec<S, F>>(
     simd: S,
     input: &ComplexIn<'_, F>,
     out_aosoa: &mut [F],
     n: usize,
 ) {
+    simd.vectorize(
+        #[inline(always)]
+        || {
     let lanes = V::LANES;
     debug_assert_eq!(lanes, 4);
     let q = n >> 2;
@@ -107,15 +170,20 @@ pub(crate) fn radix4_first_256<const IS_FORWARD: bool, S: Simd, F: Float, V: Sim
         }
         idx += lanes;
     }
+        },
+    )
 }
 
-#[cfg_attr(not(debug_assertions), inline(always))]
+#[inline(never)]
 pub(crate) fn radix8_first_256<const IS_FORWARD: bool, S: Simd, F: Float, V: SimdVec<S, F>>(
     simd: S,
     input: &ComplexIn<'_, F>,
     out_aosoa: &mut [F],
     n: usize,
 ) {
+    simd.vectorize(
+        #[inline(always)]
+        || {
     let lanes = V::LANES;
     let oct = n >> 3;
     let out_step = lanes << 4;
@@ -135,6 +203,8 @@ pub(crate) fn radix8_first_256<const IS_FORWARD: bool, S: Simd, F: Float, V: Sim
         store_r8_block_256::<S, F, V>(simd, y, out_blk);
         idx += lanes;
     }
+        },
+    )
 }
 
 #[inline(always)]
@@ -234,7 +304,7 @@ fn r8_tw_bfly_256_streaming<S: Simd, F: Float, V: SimdVec<S, F>>(
     emit(7, e3_r + u3_r, e3_i + u3_i);
 }
 
-#[cfg_attr(not(debug_assertions), inline(always))]
+#[inline(never)]
 pub(crate) fn radix8_stage_256<S: Simd, F: Float, V: SimdVec<S, F>>(
     simd: S,
     in_aosoa: &[F],
@@ -243,125 +313,66 @@ pub(crate) fn radix8_stage_256<S: Simd, F: Float, V: SimdVec<S, F>>(
     width: usize,
     w: &[F],
 ) {
-    let lanes = V::LANES;
-    let oct_n = n >> 2;
-    let double_width = width << 1;
-    let out_blk_len = width << 4;
-    let pair = lanes << 1;
-    let w_step = lanes * 14;
+    simd.vectorize(
+        #[inline(always)]
+        || {
+            let lanes = V::LANES;
+            let two_n = n << 1;
+            let oct_n = n >> 2;
+            let double_width = width << 1;
+            let out_blk_len = width << 4;
+            let pair = lanes << 1;
+            let w_step = lanes * 14;
+            let num_vec = width / lanes;
 
-    let (q0, rest) = in_aosoa[..n << 1].split_at(oct_n);
-    let (q1, rest) = rest.split_at(oct_n);
-    let (q2, rest) = rest.split_at(oct_n);
-    let (q3, rest) = rest.split_at(oct_n);
-    let (q4, rest) = rest.split_at(oct_n);
-    let (q5, rest) = rest.split_at(oct_n);
-    let (q6, q7) = rest.split_at(oct_n);
-    let w_slice = &w[..(width / lanes) * w_step];
+            if in_aosoa.len() < two_n
+                || out_aosoa.len() < two_n
+                || w.len() < num_vec * w_step
+                || oct_n * 8 != two_n
+                || num_vec * pair != double_width
+                || double_width * 8 != out_blk_len
+            {
+                return;
+            }
+            let in_s = &in_aosoa[..two_n];
+            let out_s = &mut out_aosoa[..two_n];
+            let w_slice = &w[..num_vec * w_step];
 
-    for ((((((((b0, b1), b2), b3), b4), b5), b6), b7), out_blk) in q0
-        .chunks_exact(double_width)
-        .zip(q1.chunks_exact(double_width))
-        .zip(q2.chunks_exact(double_width))
-        .zip(q3.chunks_exact(double_width))
-        .zip(q4.chunks_exact(double_width))
-        .zip(q5.chunks_exact(double_width))
-        .zip(q6.chunks_exact(double_width))
-        .zip(q7.chunks_exact(double_width))
-        .zip(out_aosoa[..n << 1].chunks_exact_mut(out_blk_len))
-    {
-        let (o0, rest) = out_blk.split_at_mut(double_width);
-        let (o1, rest) = rest.split_at_mut(double_width);
-        let (o2, rest) = rest.split_at_mut(double_width);
-        let (o3, rest) = rest.split_at_mut(double_width);
-        let (o4, rest) = rest.split_at_mut(double_width);
-        let (o5, rest) = rest.split_at_mut(double_width);
-        let (o6, o7) = rest.split_at_mut(double_width);
-
-        let mut b0_it = b0.chunks_exact(pair);
-        let mut b1_it = b1.chunks_exact(pair);
-        let mut b2_it = b2.chunks_exact(pair);
-        let mut b3_it = b3.chunks_exact(pair);
-        let mut b4_it = b4.chunks_exact(pair);
-        let mut b5_it = b5.chunks_exact(pair);
-        let mut b6_it = b6.chunks_exact(pair);
-        let mut b7_it = b7.chunks_exact(pair);
-        let mut o0_it = o0.chunks_exact_mut(pair);
-        let mut o1_it = o1.chunks_exact_mut(pair);
-        let mut o2_it = o2.chunks_exact_mut(pair);
-        let mut o3_it = o3.chunks_exact_mut(pair);
-        let mut o4_it = o4.chunks_exact_mut(pair);
-        let mut o5_it = o5.chunks_exact_mut(pair);
-        let mut o6_it = o6.chunks_exact_mut(pair);
-        let mut o7_it = o7.chunks_exact_mut(pair);
-
-        for wb in w_slice.chunks_exact(w_step) {
-            let (
-                Some(c0),
-                Some(c1),
-                Some(c2),
-                Some(c3),
-                Some(c4),
-                Some(c5),
-                Some(c6),
-                Some(c7),
-                Some(d0),
-                Some(d1),
-                Some(d2),
-                Some(d3),
-                Some(d4),
-                Some(d5),
-                Some(d6),
-                Some(d7),
-            ) = (
-                b0_it.next(),
-                b1_it.next(),
-                b2_it.next(),
-                b3_it.next(),
-                b4_it.next(),
-                b5_it.next(),
-                b6_it.next(),
-                b7_it.next(),
-                o0_it.next(),
-                o1_it.next(),
-                o2_it.next(),
-                o3_it.next(),
-                o4_it.next(),
-                o5_it.next(),
-                o6_it.next(),
-                o7_it.next(),
-            )
-            else {
-                break;
-            };
-            r8_tw_bfly_256_streaming::<S, F, V>(
-                simd,
-                c0,
-                c1,
-                c2,
-                c3,
-                c4,
-                c5,
-                c6,
-                c7,
-                wb,
-                #[inline(always)]
-                |m, yr, yi| match m {
-                    0 => store_pair_256::<S, F, V>((yr, yi), d0),
-                    1 => store_pair_256::<S, F, V>((yr, yi), d1),
-                    2 => store_pair_256::<S, F, V>((yr, yi), d2),
-                    3 => store_pair_256::<S, F, V>((yr, yi), d3),
-                    4 => store_pair_256::<S, F, V>((yr, yi), d4),
-                    5 => store_pair_256::<S, F, V>((yr, yi), d5),
-                    6 => store_pair_256::<S, F, V>((yr, yi), d6),
-                    _ => store_pair_256::<S, F, V>((yr, yi), d7),
-                },
-            );
-        }
-    }
+            for (blk, out_blk) in out_s.chunks_exact_mut(out_blk_len).enumerate() {
+                let in_base = blk * double_width;
+                if in_base + 7 * oct_n + double_width > in_s.len() {
+                    break;
+                }
+                for (j, wb) in w_slice.chunks_exact(w_step).enumerate() {
+                    let off = j * pair;
+                    if off + pair > double_width {
+                        break;
+                    }
+                    let i0 = in_base + off;
+                    r8_tw_bfly_256_streaming::<S, F, V>(
+                        simd,
+                        &in_s[i0..i0 + pair],
+                        &in_s[i0 + oct_n..i0 + oct_n + pair],
+                        &in_s[i0 + 2 * oct_n..i0 + 2 * oct_n + pair],
+                        &in_s[i0 + 3 * oct_n..i0 + 3 * oct_n + pair],
+                        &in_s[i0 + 4 * oct_n..i0 + 4 * oct_n + pair],
+                        &in_s[i0 + 5 * oct_n..i0 + 5 * oct_n + pair],
+                        &in_s[i0 + 6 * oct_n..i0 + 6 * oct_n + pair],
+                        &in_s[i0 + 7 * oct_n..i0 + 7 * oct_n + pair],
+                        wb,
+                        #[inline(always)]
+                        |m, yr, yi| {
+                            let o = m * double_width + off;
+                            store_pair_256::<S, F, V>((yr, yi), &mut out_blk[o..o + pair]);
+                        },
+                    );
+                }
+            }
+        },
+    )
 }
 
-#[cfg_attr(not(debug_assertions), inline(always))]
+#[inline(never)]
 pub(crate) fn radix4_stage_256<S: Simd, F: Float, V: SimdVec<S, F>>(
     simd: S,
     in_aosoa: &[F],
@@ -370,79 +381,102 @@ pub(crate) fn radix4_stage_256<S: Simd, F: Float, V: SimdVec<S, F>>(
     width: usize,
     w: &[F],
 ) {
-    let lanes = V::LANES;
-    let half_n = n >> 1;
-    let double_width = width << 1;
-    let oct_width = width << 3;
-    let pair = lanes << 1;
-    let w_step = lanes * 6;
+    simd.vectorize(
+        #[inline(always)]
+        || {
+            let lanes = V::LANES;
+            let two_n = n << 1;
+            let half_n = n >> 1;
+            let double_width = width << 1;
+            let oct_width = width << 3;
+            let pair = lanes << 1;
+            let w_step = lanes * 6;
+            let num_vec = width / lanes;
 
-    let (q0, rest) = in_aosoa[..n << 1].split_at(half_n);
-    let (q1, rest) = rest.split_at(half_n);
-    let (q2, q3) = rest.split_at(half_n);
-    let w_slice = &w[..(width / lanes) * w_step];
+            if in_aosoa.len() < two_n
+                || out_aosoa.len() < two_n
+                || w.len() < num_vec * w_step
+                || half_n * 4 != two_n
+                || num_vec * pair != double_width
+                || double_width * 4 != oct_width
+            {
+                return;
+            }
+            let in_s = &in_aosoa[..two_n];
+            let out_s = &mut out_aosoa[..two_n];
+            let w_slice = &w[..num_vec * w_step];
 
-    for ((((b0, b1), b2), b3), out_blk) in q0
-        .chunks_exact(double_width)
-        .zip(q1.chunks_exact(double_width))
-        .zip(q2.chunks_exact(double_width))
-        .zip(q3.chunks_exact(double_width))
-        .zip(out_aosoa[..n << 1].chunks_exact_mut(oct_width))
-    {
-        let (o0, rest) = out_blk.split_at_mut(double_width);
-        let (o1, rest) = rest.split_at_mut(double_width);
-        let (o2, o3) = rest.split_at_mut(double_width);
+            for (blk, out_blk) in out_s.chunks_exact_mut(oct_width).enumerate() {
+                let in_base = blk * double_width;
+                if in_base + 3 * half_n + double_width > in_s.len() {
+                    break;
+                }
+                for (j, wb) in w_slice.chunks_exact(w_step).enumerate() {
+                    let off = j * pair;
+                    if off + pair > double_width {
+                        break;
+                    }
+                    let (w1_r, rest) = wb.split_at(lanes);
+                    let (w1_i, rest) = rest.split_at(lanes);
+                    let (w2_r, rest) = rest.split_at(lanes);
+                    let (w2_i, rest) = rest.split_at(lanes);
+                    let (w3_r, w3_i) = rest.split_at(lanes);
 
-        for ((((((((c0, c1), c2), c3), d0), d1), d2), d3), wb) in b0
-            .chunks_exact(pair)
-            .zip(b1.chunks_exact(pair))
-            .zip(b2.chunks_exact(pair))
-            .zip(b3.chunks_exact(pair))
-            .zip(o0.chunks_exact_mut(pair))
-            .zip(o1.chunks_exact_mut(pair))
-            .zip(o2.chunks_exact_mut(pair))
-            .zip(o3.chunks_exact_mut(pair))
-            .zip(w_slice.chunks_exact(w_step))
-        {
-            let (w1_r, rest) = wb.split_at(lanes);
-            let (w1_i, rest) = rest.split_at(lanes);
-            let (w2_r, rest) = rest.split_at(lanes);
-            let (w2_i, rest) = rest.split_at(lanes);
-            let (w3_r, w3_i) = rest.split_at(lanes);
+                    let i0 = in_base + off;
+                    let c0 = &in_s[i0..i0 + pair];
+                    let (r0_s, i0_s) = c0.split_at(lanes);
+                    let r0 = V::load_slice(simd, r0_s);
+                    let i0_v = V::load_slice(simd, i0_s);
+                    let (t1_r, t1_i) =
+                        cmul_load_256::<S, F, V>(simd, &in_s[i0 + half_n..i0 + half_n + pair], w1_r, w1_i);
+                    let (t2_r, t2_i) = cmul_load_256::<S, F, V>(
+                        simd,
+                        &in_s[i0 + 2 * half_n..i0 + 2 * half_n + pair],
+                        w2_r,
+                        w2_i,
+                    );
+                    let (t3_r, t3_i) = cmul_load_256::<S, F, V>(
+                        simd,
+                        &in_s[i0 + 3 * half_n..i0 + 3 * half_n + pair],
+                        w3_r,
+                        w3_i,
+                    );
 
-            let (r0_s, i0_s) = c0.split_at(lanes);
-            let r0 = V::load_slice(simd, r0_s);
-            let i0 = V::load_slice(simd, i0_s);
-            let (t1_r, t1_i) = cmul_load_256::<S, F, V>(simd, c1, w1_r, w1_i);
-            let (t2_r, t2_i) = cmul_load_256::<S, F, V>(simd, c2, w2_r, w2_i);
-            let (t3_r, t3_i) = cmul_load_256::<S, F, V>(simd, c3, w3_r, w3_i);
+                    let s0_r = r0 + t2_r;
+                    let s0_i = i0_v + t2_i;
+                    let s1_r = r0 - t2_r;
+                    let s1_i = i0_v - t2_i;
+                    let s2_r = t1_r + t3_r;
+                    let s2_i = t1_i + t3_i;
+                    let s3_r = t1_r - t3_r;
+                    let s3_i = t1_i - t3_i;
 
-            let s0_r = r0 + t2_r;
-            let s0_i = i0 + t2_i;
-            let s1_r = r0 - t2_r;
-            let s1_i = i0 - t2_i;
-            let s2_r = t1_r + t3_r;
-            let s2_i = t1_i + t3_i;
-            let s3_r = t1_r - t3_r;
-            let s3_i = t1_i - t3_i;
-
-            let (d0_r, d0_i) = d0.split_at_mut(lanes);
-            (s0_r + s2_r).store_slice_at(d0_r);
-            (s0_i + s2_i).store_slice_at(d0_i);
-            let (d1_r, d1_i) = d1.split_at_mut(lanes);
-            (s1_r + s3_i).store_slice_at(d1_r);
-            (s1_i - s3_r).store_slice_at(d1_i);
-            let (d2_r, d2_i) = d2.split_at_mut(lanes);
-            (s0_r - s2_r).store_slice_at(d2_r);
-            (s0_i - s2_i).store_slice_at(d2_i);
-            let (d3_r, d3_i) = d3.split_at_mut(lanes);
-            (s1_r - s3_i).store_slice_at(d3_r);
-            (s1_i + s3_r).store_slice_at(d3_i);
-        }
-    }
+                    store_pair_256::<S, F, V>(
+                        (s0_r + s2_r, s0_i + s2_i),
+                        &mut out_blk[off..off + pair],
+                    );
+                    let o1 = double_width + off;
+                    store_pair_256::<S, F, V>(
+                        (s1_r + s3_i, s1_i - s3_r),
+                        &mut out_blk[o1..o1 + pair],
+                    );
+                    let o2 = 2 * double_width + off;
+                    store_pair_256::<S, F, V>(
+                        (s0_r - s2_r, s0_i - s2_i),
+                        &mut out_blk[o2..o2 + pair],
+                    );
+                    let o3 = 3 * double_width + off;
+                    store_pair_256::<S, F, V>(
+                        (s1_r - s3_i, s1_i + s3_r),
+                        &mut out_blk[o3..o3 + pair],
+                    );
+                }
+            }
+        },
+    )
 }
 
-#[cfg_attr(not(debug_assertions), inline(always))]
+#[inline(never)]
 pub(crate) fn radix8_last_256<const IS_FORWARD: bool, S: Simd, F: Float, V: SimdVec<S, F>>(
     simd: S,
     in_aosoa: &[F],
@@ -450,54 +484,55 @@ pub(crate) fn radix8_last_256<const IS_FORWARD: bool, S: Simd, F: Float, V: Simd
     n: usize,
     w: &[F],
 ) {
-    let lanes = V::LANES;
-    let oct_c = n >> 3;
-    let oct_s = n >> 2;
-    let pair = lanes << 1;
-    let w_step = lanes * 14;
+    simd.vectorize(
+        #[inline(always)]
+        || {
+            let lanes = V::LANES;
+            let two_n = n << 1;
+            let oct_c = n >> 3;
+            let oct_s = n >> 2;
+            let pair = lanes << 1;
+            let w_step = lanes * 14;
+            let num_vec = oct_c / lanes;
 
-    let (q0, rest) = in_aosoa[..n << 1].split_at(oct_s);
-    let (q1, rest) = rest.split_at(oct_s);
-    let (q2, rest) = rest.split_at(oct_s);
-    let (q3, rest) = rest.split_at(oct_s);
-    let (q4, rest) = rest.split_at(oct_s);
-    let (q5, rest) = rest.split_at(oct_s);
-    let (q6, q7) = rest.split_at(oct_s);
-    let w_slice = &w[..(oct_c / lanes) * w_step];
+            if in_aosoa.len() < two_n
+                || w.len() < num_vec * w_step
+                || oct_s * 8 != two_n
+                || num_vec * pair != oct_s
+            {
+                return;
+            }
+            let in_s = &in_aosoa[..two_n];
+            let w_slice = &w[..num_vec * w_step];
 
-    let mut idx = 0usize;
-    for ((((((((c0, c1), c2), c3), c4), c5), c6), c7), wb) in q0
-        .chunks_exact(pair)
-        .zip(q1.chunks_exact(pair))
-        .zip(q2.chunks_exact(pair))
-        .zip(q3.chunks_exact(pair))
-        .zip(q4.chunks_exact(pair))
-        .zip(q5.chunks_exact(pair))
-        .zip(q6.chunks_exact(pair))
-        .zip(q7.chunks_exact(pair))
-        .zip(w_slice.chunks_exact(w_step))
-    {
-        r8_tw_bfly_256_streaming::<S, F, V>(
-            simd,
-            c0,
-            c1,
-            c2,
-            c3,
-            c4,
-            c5,
-            c6,
-            c7,
-            wb,
-            #[inline(always)]
-            |m, yr, yi| {
-                V::store_complex::<IS_FORWARD>(simd, output, m * oct_c + idx, yr, yi);
-            },
-        );
-        idx += lanes;
-    }
+            for (j, wb) in w_slice.chunks_exact(w_step).enumerate() {
+                let off = j * pair;
+                if off + pair > oct_s {
+                    break;
+                }
+                let idx = j * lanes;
+                r8_tw_bfly_256_streaming::<S, F, V>(
+                    simd,
+                    &in_s[off..off + pair],
+                    &in_s[off + oct_s..off + oct_s + pair],
+                    &in_s[off + 2 * oct_s..off + 2 * oct_s + pair],
+                    &in_s[off + 3 * oct_s..off + 3 * oct_s + pair],
+                    &in_s[off + 4 * oct_s..off + 4 * oct_s + pair],
+                    &in_s[off + 5 * oct_s..off + 5 * oct_s + pair],
+                    &in_s[off + 6 * oct_s..off + 6 * oct_s + pair],
+                    &in_s[off + 7 * oct_s..off + 7 * oct_s + pair],
+                    wb,
+                    #[inline(always)]
+                    |m, yr, yi| {
+                        V::store_complex::<IS_FORWARD>(simd, output, m * oct_c + idx, yr, yi);
+                    },
+                );
+            }
+        },
+    )
 }
 
-#[inline(always)]
+#[inline(never)]
 pub(crate) fn radix4_last_256<const IS_FORWARD: bool, S: Simd, F: Float, V: SimdVec<S, F>>(
     simd: S,
     in_aosoa: &[F],
@@ -505,53 +540,89 @@ pub(crate) fn radix4_last_256<const IS_FORWARD: bool, S: Simd, F: Float, V: Simd
     n: usize,
     w: &[F],
 ) {
-    let lanes = V::LANES;
-    let q_c = n >> 2;
-    let half_n = n >> 1;
-    let pair = lanes << 1;
-    let w_step = lanes * 6;
+    simd.vectorize(
+        #[inline(always)]
+        || {
+            let lanes = V::LANES;
+            let two_n = n << 1;
+            let q_c = n >> 2;
+            let half_n = n >> 1;
+            let pair = lanes << 1;
+            let w_step = lanes * 6;
+            let num_vec = q_c / lanes;
 
-    let (q0, rest) = in_aosoa[..n << 1].split_at(half_n);
-    let (q1, rest) = rest.split_at(half_n);
-    let (q2, q3) = rest.split_at(half_n);
-    let w_slice = &w[..(q_c / lanes) * w_step];
+            if in_aosoa.len() < two_n
+                || w.len() < num_vec * w_step
+                || half_n * 4 != two_n
+                || num_vec * pair != half_n
+            {
+                return;
+            }
+            let in_s = &in_aosoa[..two_n];
+            let w_slice = &w[..num_vec * w_step];
 
-    let mut idx = 0usize;
-    for ((((c0, c1), c2), c3), wb) in q0
-        .chunks_exact(pair)
-        .zip(q1.chunks_exact(pair))
-        .zip(q2.chunks_exact(pair))
-        .zip(q3.chunks_exact(pair))
-        .zip(w_slice.chunks_exact(w_step))
-    {
-        let (w1_r, rest) = wb.split_at(lanes);
-        let (w1_i, rest) = rest.split_at(lanes);
-        let (w2_r, rest) = rest.split_at(lanes);
-        let (w2_i, rest) = rest.split_at(lanes);
-        let (w3_r, w3_i) = rest.split_at(lanes);
+            for (j, wb) in w_slice.chunks_exact(w_step).enumerate() {
+                let off = j * pair;
+                if off + pair > half_n {
+                    break;
+                }
+                let idx = j * lanes;
+                let (w1_r, rest) = wb.split_at(lanes);
+                let (w1_i, rest) = rest.split_at(lanes);
+                let (w2_r, rest) = rest.split_at(lanes);
+                let (w2_i, rest) = rest.split_at(lanes);
+                let (w3_r, w3_i) = rest.split_at(lanes);
 
-        let (r0_s, i0_s) = c0.split_at(lanes);
-        let r0 = V::load_slice(simd, r0_s);
-        let i0 = V::load_slice(simd, i0_s);
-        let (t1_r, t1_i) = cmul_load_256::<S, F, V>(simd, c1, w1_r, w1_i);
-        let (t2_r, t2_i) = cmul_load_256::<S, F, V>(simd, c2, w2_r, w2_i);
-        let (t3_r, t3_i) = cmul_load_256::<S, F, V>(simd, c3, w3_r, w3_i);
+                let (r0_s, i0_s) = in_s[off..off + pair].split_at(lanes);
+                let r0 = V::load_slice(simd, r0_s);
+                let i0 = V::load_slice(simd, i0_s);
+                let (t1_r, t1_i) = cmul_load_256::<S, F, V>(
+                    simd,
+                    &in_s[off + half_n..off + half_n + pair],
+                    w1_r,
+                    w1_i,
+                );
+                let (t2_r, t2_i) = cmul_load_256::<S, F, V>(
+                    simd,
+                    &in_s[off + 2 * half_n..off + 2 * half_n + pair],
+                    w2_r,
+                    w2_i,
+                );
+                let (t3_r, t3_i) = cmul_load_256::<S, F, V>(
+                    simd,
+                    &in_s[off + 3 * half_n..off + 3 * half_n + pair],
+                    w3_r,
+                    w3_i,
+                );
 
-        let s0_r = r0 + t2_r;
-        let s0_i = i0 + t2_i;
-        let s1_r = r0 - t2_r;
-        let s1_i = i0 - t2_i;
-        let s2_r = t1_r + t3_r;
-        let s2_i = t1_i + t3_i;
-        let s3_r = t1_r - t3_r;
-        let s3_i = t1_i - t3_i;
+                let s0_r = r0 + t2_r;
+                let s0_i = i0 + t2_i;
+                let s1_r = r0 - t2_r;
+                let s1_i = i0 - t2_i;
+                let s2_r = t1_r + t3_r;
+                let s2_i = t1_i + t3_i;
+                let s3_r = t1_r - t3_r;
+                let s3_i = t1_i - t3_i;
 
-        V::store_complex::<IS_FORWARD>(simd, output, idx, s0_r + s2_r, s0_i + s2_i);
-        V::store_complex::<IS_FORWARD>(simd, output, q_c + idx, s1_r + s3_i, s1_i - s3_r);
-        V::store_complex::<IS_FORWARD>(simd, output, 2 * q_c + idx, s0_r - s2_r, s0_i - s2_i);
-        V::store_complex::<IS_FORWARD>(simd, output, 3 * q_c + idx, s1_r - s3_i, s1_i + s3_r);
-        idx += lanes;
-    }
+                V::store_complex::<IS_FORWARD>(simd, output, idx, s0_r + s2_r, s0_i + s2_i);
+                V::store_complex::<IS_FORWARD>(simd, output, q_c + idx, s1_r + s3_i, s1_i - s3_r);
+                V::store_complex::<IS_FORWARD>(
+                    simd,
+                    output,
+                    2 * q_c + idx,
+                    s0_r - s2_r,
+                    s0_i - s2_i,
+                );
+                V::store_complex::<IS_FORWARD>(
+                    simd,
+                    output,
+                    3 * q_c + idx,
+                    s1_r - s3_i,
+                    s1_i + s3_r,
+                );
+            }
+        },
+    )
 }
 
 /// Execute a 256-bit Stockham DIT CFFT (`order >= 6`) on AVX2 / AVX-512.
@@ -567,59 +638,71 @@ pub(crate) fn execute_stockham_cfft_256<
     input: &ComplexIn<'_, F>,
     output: &mut ComplexOut<'_, F>,
 ) {
-    simd.vectorize(
-        #[inline(always)]
-        || {
-            let n = 1usize << state.micro_order;
-            let two_stride = 2 * state.micro_stride;
-            let (buf0, buf1) = state.workspace.split_at_mut(two_stride);
-            let stages = &state.micro_stages;
-            let w = &state.micro_w;
-            let w_strides = &state.micro_w_strides;
+    let n = 1usize << state.micro_order;
+    let two_stride = 2 * state.micro_stride;
+    let (buf0, buf1) = split_colored_cfft_workspace(
+        &mut state.workspace,
+        two_stride,
+        complex_in_addr(input),
+        complex_out_addr(output),
+    );
+    let stages = &state.micro_stages;
+    let w = &state.micro_w;
+    let w_strides = &state.micro_w_strides;
 
-            let mut width = match stages[0] {
-                StageType::Radix4FirstPass if V::LANES == 4 => {
-                    radix4_first_256::<IS_FORWARD, S, F, V>(simd, input, buf1, n);
-                    4usize
-                }
-                _ => {
-                    radix8_first_256::<IS_FORWARD, S, F, V>(simd, input, buf1, n);
-                    8usize
-                }
-            };
-            let mut w_off = 0usize;
-            let mut in_is_buf0 = false;
+    let mut width = match stages[0] {
+        StageType::Radix4FirstPass if V::LANES == 4 => {
+            radix4_first_256::<IS_FORWARD, S, F, V>(simd, input, buf1, n);
+            4usize
+        }
+        _ => {
+            radix8_first_256::<IS_FORWARD, S, F, V>(simd, input, buf1, n);
+            8usize
+        }
+    };
+    let mut w_off = 0usize;
+    let mut in_is_buf0 = false;
 
-            for i in 1..(stages.len() - 1) {
+    for i in 1..(stages.len() - 1) {
+        match stages[i] {
+            StageType::Radix8 => {
+                if in_is_buf0 {
+                    radix8_stage_256::<S, F, V>(simd, buf0, buf1, n, width, &w[w_off..]);
+                } else {
+                    radix8_stage_256::<S, F, V>(simd, buf1, buf0, n, width, &w[w_off..]);
+                }
+                width <<= 3;
+            }
+            _ => {
                 if in_is_buf0 {
                     radix4_stage_256::<S, F, V>(simd, buf0, buf1, n, width, &w[w_off..]);
                 } else {
                     radix4_stage_256::<S, F, V>(simd, buf1, buf0, n, width, &w[w_off..]);
                 }
                 width <<= 2;
-                w_off += w_strides[i];
-                in_is_buf0 = !in_is_buf0;
             }
+        }
+        w_off += w_strides[i];
+        in_is_buf0 = !in_is_buf0;
+    }
 
-            let last = *stages.last().unwrap();
-            match last {
-                StageType::Radix8LastPass => {
-                    if in_is_buf0 {
-                        radix8_last_256::<IS_FORWARD, S, F, V>(simd, buf0, output, n, &w[w_off..]);
-                    } else {
-                        radix8_last_256::<IS_FORWARD, S, F, V>(simd, buf1, output, n, &w[w_off..]);
-                    }
-                }
-                _ => {
-                    if in_is_buf0 {
-                        radix4_last_256::<IS_FORWARD, S, F, V>(simd, buf0, output, n, &w[w_off..]);
-                    } else {
-                        radix4_last_256::<IS_FORWARD, S, F, V>(simd, buf1, output, n, &w[w_off..]);
-                    }
-                }
+    let last = *stages.last().unwrap();
+    match last {
+        StageType::Radix8LastPass => {
+            if in_is_buf0 {
+                radix8_last_256::<IS_FORWARD, S, F, V>(simd, buf0, output, n, &w[w_off..]);
+            } else {
+                radix8_last_256::<IS_FORWARD, S, F, V>(simd, buf1, output, n, &w[w_off..]);
             }
-        },
-    )
+        }
+        _ => {
+            if in_is_buf0 {
+                radix4_last_256::<IS_FORWARD, S, F, V>(simd, buf0, output, n, &w[w_off..]);
+            } else {
+                radix4_last_256::<IS_FORWARD, S, F, V>(simd, buf1, output, n, &w[w_off..]);
+            }
+        }
+    }
 }
 
 #[inline(always)]
@@ -1246,40 +1329,51 @@ pub(crate) fn execute_stockham_cfft_256_rfft_fused<S: Simd, F: Float, V: SimdVec
 ) {
     let n = 1usize << state.micro_order;
     let two_stride = 2 * state.micro_stride;
-    let (buf0, buf1) = state.workspace.split_at_mut(two_stride);
+    let (buf0, buf1) = split_colored_cfft_workspace(
+        &mut state.workspace,
+        two_stride,
+        complex_in_addr(input),
+        output.as_ptr() as usize,
+    );
     let stages = &state.micro_stages;
     let w = &state.micro_w;
     let w_strides = &state.micro_w_strides;
 
-    let (w_off, in_is_buf0) = simd.vectorize(
-        #[inline(always)]
-        || {
-            let mut width = match stages[0] {
-                StageType::Radix4FirstPass if V::LANES == 4 => {
-                    radix4_first_256::<true, S, F, V>(simd, input, buf1, n);
-                    4usize
-                }
-                _ => {
-                    radix8_first_256::<true, S, F, V>(simd, input, buf1, n);
-                    8usize
-                }
-            };
-            let mut w_off = 0usize;
-            let mut in_is_buf0 = false;
+    let mut width = match stages[0] {
+        StageType::Radix4FirstPass if V::LANES == 4 => {
+            radix4_first_256::<true, S, F, V>(simd, input, buf1, n);
+            4usize
+        }
+        _ => {
+            radix8_first_256::<true, S, F, V>(simd, input, buf1, n);
+            8usize
+        }
+    };
+    let mut w_off = 0usize;
+    let mut in_is_buf0 = false;
 
-            for i in 1..(stages.len() - 1) {
+    for i in 1..(stages.len() - 1) {
+        match stages[i] {
+            StageType::Radix8 => {
+                if in_is_buf0 {
+                    radix8_stage_256::<S, F, V>(simd, buf0, buf1, n, width, &w[w_off..]);
+                } else {
+                    radix8_stage_256::<S, F, V>(simd, buf1, buf0, n, width, &w[w_off..]);
+                }
+                width <<= 3;
+            }
+            _ => {
                 if in_is_buf0 {
                     radix4_stage_256::<S, F, V>(simd, buf0, buf1, n, width, &w[w_off..]);
                 } else {
                     radix4_stage_256::<S, F, V>(simd, buf1, buf0, n, width, &w[w_off..]);
                 }
                 width <<= 2;
-                w_off += w_strides[i];
-                in_is_buf0 = !in_is_buf0;
             }
-            (w_off, in_is_buf0)
-        },
-    );
+        }
+        w_off += w_strides[i];
+        in_is_buf0 = !in_is_buf0;
+    }
 
     let last_buf: &[F] = if in_is_buf0 { buf0 } else { buf1 };
     let last = *stages.last().unwrap();

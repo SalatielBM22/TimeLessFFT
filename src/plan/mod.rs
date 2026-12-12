@@ -23,6 +23,7 @@ use crate::types::Float;
 pub(crate) const K_HYBRID_TRANSPOSE_TILE_ROWS: usize = 64;
 const DEFAULT_L1D_CACHE_BYTES: usize = 32_768;
 const CACHE_LINE_BYTES: usize = 64;
+pub(crate) const CFFT_COLOR_SLOTS: usize = 8;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum StageType {
@@ -349,8 +350,13 @@ impl<F: Float> CfftState<F> {
         if cfft_order < stockham_limit {
             let (micro_stages, micro_w, micro_w_strides, micro_stride) =
                 init_stockham_cfft_state::<F>(cfft_order, simd_lanes, use_256);
+            let color_pad = if use_256 {
+                CFFT_COLOR_SLOTS * (CACHE_LINE_BYTES / F::BYTE_SIZE)
+            } else {
+                0
+            };
             let workspace = if micro_stride > 0 {
-                vec![F::ZERO; 4 * micro_stride]
+                vec![F::ZERO; 4 * micro_stride + color_pad]
             } else {
                 Vec::new()
             };
