@@ -187,4 +187,9 @@ python3 scripts/check_asm.py --self-test
 
 ## License & Acknowledgments
 
-Licensed under **Apache-2.0** ([`LICENSE`](https://github.com/SalatielBM22/TimeLessFFT/blob/main/LICENSE)), base code is from [ZL-Audio/zldsp_fft](https://github.com/ZL-Audio/zldsp_fft). Portable SIMD dispatch is powered by [`fearless_simd`](https://github.com/linebender/fearless_simd), and build-time symbolic codelet generation is inspired by [JuliaMath/FFTL.jl](https://github.com/JuliaMath/FFTL.jl) (MIT License).
+**TimeLessFFT** (`timeless-fft`) is authored and maintained by **SalatielBM22** (`Copyright (c) 2026 SalatielBM22`) and licensed under the **Apache License, Version 2.0** ([`LICENSE`](https://github.com/SalatielBM22/TimeLessFFT/blob/main/LICENSE), [`NOTICE`](https://github.com/SalatielBM22/TimeLessFFT/blob/main/NOTICE)).
+
+You are free to use, modify, redistribute, and sell software incorporating `timeless-fft` in both open-source and closed-source commercial products, provided you comply with the Apache-2.0 conditions — including preserving existing `SPDX-License-Identifier` / copyright headers and redistributing the attribution notice in [`NOTICE`](https://github.com/SalatielBM22/TimeLessFFT/blob/main/NOTICE).
+
+- **Contributing:** See [`CONTRIBUTING.md`](https://github.com/SalatielBM22/TimeLessFFT/blob/main/CONTRIBUTING.md) and [`CLA.md`](https://github.com/SalatielBM22/TimeLessFFT/blob/main/CLA.md) before opening a Pull Request.
+- **Third-Party Credits:** Portable SIMD dispatch is powered by [`fearless_simd`](https://github.com/linebender/fearless_simd) (MIT/Apache-2.0). Selected early foundational components (`constants.rs`, `twiddle.rs`, `small.rs`, and 128-bit Stockham/Hybrid scaffolding) were derived and reimplemented in safe Rust from [ZL-Audio/zldsp_fft](https://github.com/ZL-Audio/zldsp_fft) (Apache-2.0; see `NOTICE` for exact scope). The independent Rust symbolic codelet generator in `build.rs` is conceptually inspired by [JuliaMath/FFTL.jl](https://github.com/JuliaMath/FFTL.jl) (MIT).

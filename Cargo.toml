@@ -15,6 +15,7 @@ exclude = [
     "benches/compare_cpp/**",
     "scripts/**",
     ".github/**",
+    "signatures/**",
 ]
 
 [features]
