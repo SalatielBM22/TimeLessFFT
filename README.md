@@ -8,7 +8,7 @@
 [![no_std](https://img.shields.io/badge/no__std-alloc-blue.svg)](#quick-start)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-orange.svg)](https://github.com/SalatielBM22/TimeLessFFT/blob/main/LICENSE)
 
-100% safe (`#![forbid(unsafe_code)]`), `#![no_std]` (`alloc`) power-of-two FFT & Real-FFT library in Rust powered by [`fearless_simd`](https://github.com/linebender/fearless_simd). Built for real-time audio DSP and scientific computing, it reaches up to **100 GFLOPS** (`RFFT f32` on x86-64 AVX2+FMA), outperforms `realfft` by **1.26–2.06×** and `PhastFT` by **1.32–1.96×** across x86-64 and AArch64 NEON, outperforms `RustFFT` by **1.35–1.52×** on AArch64 NEON and **1.12×+** on Zen 1 AVX2 (while remaining competitive on modern x86-64 CFFT), and beats C `PFFFT` in AVX2 `f32` and unordered frequency-domain convolution (`zconvolve_accumulate`, `+8–10%`).
+100% safe (`#![forbid(unsafe_code)]`), `#![no_std]` (`alloc`) power-of-two FFT & Real-FFT library in Rust powered by [`fearless_simd`](https://github.com/linebender/fearless_simd). Built for real-time audio DSP and scientific computing, it reaches up to **100 GFLOPS** (`RFFT f32` on x86-64 AVX2+FMA), outperforms `realfft` by **1.26–2.06×** and `PhastFT` by **1.32–1.96×** across x86-64 and AArch64 NEON, outperforms `RustFFT` by **1.35–1.52×** on AArch64 NEON and **1.07–1.10×** on Zen 1 AVX2 (while remaining competitive on modern x86-64 CFFT), and beats C `PFFFT` on native 256-bit AVX2 `f32` and unordered frequency-domain convolution (`zconvolve_accumulate`, `+8–10%`).
 
 ## Feature Comparison
 
@@ -52,7 +52,7 @@ Full `forward_unordered` + `zconvolve_accumulate` + `backward_unordered` pipelin
 | **`f32`** | **`1.119×`** (`+11.9%`) | **`1.079×`** (`1.08×`) | `1.229×` (`N = 512`) / `1.459×` on Cortex-A78 NEON |
 | **`f64`** | **`1.148×`** (`+14.8%`) | **`1.104×`** (`1.10×`, 9/9 wins) | `1.242×` (`N = 512`) / `1.159×` on Cortex-A78 NEON |
 
-![Throughput — x86_64-sse42 (AMD EPYC 7763 64-Core Processor, +sse4.2 binary with runtime AVX2)](./docs/benchmarks/ci/x86_64-sse42/throughput_x86_64-sse42.png)
+![Throughput — x86_64-sse42 (AMD EPYC 7763 64-Core Processor, +sse4.2 binary with runtime AVX2)](https://raw.githubusercontent.com/SalatielBM22/TimeLessFFT/main/docs/benchmarks/ci/x86_64-sse42/throughput_x86_64-sse42.png)
 
 See [`docs/benchmarks/README.md`](https://github.com/SalatielBM22/TimeLessFFT/blob/main/docs/benchmarks/README.md) for all 300 DPI throughput & speedup charts, raw CSVs, and per-size unordered convolution tables, and [`docs/ARCHITECTURE_AND_LIMITATIONS.md`](https://github.com/SalatielBM22/TimeLessFFT/blob/main/docs/ARCHITECTURE_AND_LIMITATIONS.md) for architecture details and known limitations.
 

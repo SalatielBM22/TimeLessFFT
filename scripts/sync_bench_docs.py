@@ -263,10 +263,11 @@ def main() -> int:
 
     drifted = False
     sse42_cpu = ci_map["x86_64-sse42"].cpu
+    raw_chart_url = "https://raw.githubusercontent.com/SalatielBM22/TimeLessFFT/main/docs/benchmarks/ci/x86_64-sse42/throughput_x86_64-sse42.png"
     chart_re = re.compile(
-        r"!\[Throughput — x86_64-sse42 \([^)]*\)\]\(\./docs/benchmarks/ci/x86_64-sse42/throughput_x86_64-sse42\.png\)"
+        r"!\[Throughput — x86_64-sse42 \([^)]*\)\]\((?:\./docs/benchmarks/ci/x86_64-sse42/throughput_x86_64-sse42\.png|https://raw\.githubusercontent\.com/SalatielBM22/TimeLessFFT/main/docs/benchmarks/ci/x86_64-sse42/throughput_x86_64-sse42\.png)\)"
     )
-    chart_repl = f"![Throughput — x86_64-sse42 ({sse42_cpu}, +sse4.2 binary with runtime AVX2)](./docs/benchmarks/ci/x86_64-sse42/throughput_x86_64-sse42.png)"
+    chart_repl = f"![Throughput — x86_64-sse42 ({sse42_cpu}, +sse4.2 binary with runtime AVX2)]({raw_chart_url})"
 
     for path, new_body in targets:
         old_text = path.read_text(encoding="utf-8")
