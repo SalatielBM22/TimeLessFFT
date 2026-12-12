@@ -754,7 +754,8 @@ fn radf4_stage_k_const<S: Simd, F: Float, V: SimdVec<S, F>, const L1_OUT: usize>
     }
 }
 
-#[inline(always)]
+#[cfg_attr(target_arch = "x86_64", inline(never))]
+#[cfg_attr(not(target_arch = "x86_64"), inline(always))]
 #[allow(clippy::too_many_arguments)]
 fn radf4_stage_k_dyn<S: Simd, F: Float, V: SimdVec<S, F>>(
     simd: S,
@@ -770,76 +771,92 @@ fn radf4_stage_k_dyn<S: Simd, F: Float, V: SimdVec<S, F>>(
     l1_out: usize,
     stage_w: &[F],
 ) {
-    let l1 = l1_out * 4;
-    let q_m = m / 4;
-    let half_m = m / 2;
-    let q = m * l1_out;
-    let w = V::LANES;
-    let n_blocks = l1_out / w;
-    for half in 0..2usize {
-        let (src_re, src_im, k_start, k_end, k_base) = if half == 0 {
-            (sq0, sq2, 1, q_m, 0)
-        } else {
-            (sq1, sq3, q_m, half_m, q_m)
-        };
-        for k in k_start..k_end {
-            let tw = &stage_w[(k - 1) * 6..(k - 1) * 6 + 6];
-            let w1r = V::splat(simd, tw[0]);
-            let w1i = V::splat(simd, tw[1]);
-            let w3r = V::splat(simd, tw[2]);
-            let w3i = V::splat(simd, tw[3]);
-            let w2r = V::splat(simd, tw[4]);
-            let w2i = V::splat(simd, tw[5]);
+    simd.vectorize(
+        #[inline(always)]
+        || {
+            let l1 = l1_out * 4;
+            let q_m = m / 4;
+            let half_m = m / 2;
+            let half_q = half_m * l1_out;
+            let w = V::LANES;
+            let n_blocks = l1_out / w;
+            let (q0_lo, q0_hi) = q0.split_at_mut(half_q);
+            let (q1_lo, q1_hi) = q1.split_at_mut(half_q);
+            let (q2_lo, q2_hi) = q2.split_at_mut(half_q);
+            let (q3_lo, q3_hi) = q3.split_at_mut(half_q);
+            for half in 0..2usize {
+                let (src_re, src_im, k_start, k_end, k_base) = if half == 0 {
+                    (sq0, sq2, 1, q_m, 0)
+                } else {
+                    (sq1, sq3, q_m, half_m, q_m)
+                };
+                for k in k_start..k_end {
+                    let tw = &stage_w[(k - 1) * 6..(k - 1) * 6 + 6];
+                    let w1r = V::splat(simd, tw[0]);
+                    let w1i = V::splat(simd, tw[1]);
+                    let w3r = V::splat(simd, tw[2]);
+                    let w3i = V::splat(simd, tw[3]);
+                    let w2r = V::splat(simd, tw[4]);
+                    let w2i = V::splat(simd, tw[5]);
 
-            let kk = k - k_base;
-            let re_in = &src_re[kk * l1..(kk + 1) * l1];
-            let im_in = &src_im[kk * l1..(kk + 1) * l1];
+                    let kk = k - k_base;
+                    let re_in = &src_re[kk * l1..(kk + 1) * l1];
+                    let im_in = &src_im[kk * l1..(kk + 1) * l1];
 
-            let off_pos = k * l1_out;
-            let off_neg = (m - k) * l1_out;
-            assert!(off_pos + l1_out <= q && off_neg + l1_out <= q);
+                    let off_pos = k * l1_out;
+                    let off_neg = (half_m - k) * l1_out;
+                    let d0p = &mut q0_lo[off_pos..off_pos + l1_out];
+                    let d0n = &mut q0_hi[off_neg..off_neg + l1_out];
+                    let d1p = &mut q1_lo[off_pos..off_pos + l1_out];
+                    let d1n = &mut q1_hi[off_neg..off_neg + l1_out];
+                    let d2p = &mut q2_lo[off_pos..off_pos + l1_out];
+                    let d2n = &mut q2_hi[off_neg..off_neg + l1_out];
+                    let d3p = &mut q3_lo[off_pos..off_pos + l1_out];
+                    let d3n = &mut q3_hi[off_neg..off_neg + l1_out];
 
-            for bi in 0..n_blocks {
-                let j = bi * w;
-                let c1r = V::load(simd, re_in, l1_out + j);
-                let c1i = V::load(simd, im_in, l1_out + j);
-                let t1r = c1i.madd(w1i, c1r * w1r);
-                let t1i = c1r.nmadd(w1i, c1i * w1r);
+                    for bi in 0..n_blocks {
+                        let j = bi * w;
+                        let c1r = V::load(simd, re_in, l1_out + j);
+                        let c1i = V::load(simd, im_in, l1_out + j);
+                        let t1r = c1i.madd(w1i, c1r * w1r);
+                        let t1i = c1r.nmadd(w1i, c1i * w1r);
 
-                let c3r = V::load(simd, re_in, 3 * l1_out + j);
-                let c3i = V::load(simd, im_in, 3 * l1_out + j);
-                let t3r = c3i.madd(w3i, c3r * w3r);
-                let t3i = c3r.nmadd(w3i, c3i * w3r);
+                        let c3r = V::load(simd, re_in, 3 * l1_out + j);
+                        let c3i = V::load(simd, im_in, 3 * l1_out + j);
+                        let t3r = c3i.madd(w3i, c3r * w3r);
+                        let t3i = c3r.nmadd(w3i, c3i * w3r);
 
-                let cr = t1r + t3r;
-                let ci = t1i + t3i;
-                let dr = t1r - t3r;
-                let di = t1i - t3i;
+                        let cr = t1r + t3r;
+                        let ci = t1i + t3i;
+                        let dr = t1r - t3r;
+                        let di = t1i - t3i;
 
-                let c2r = V::load(simd, re_in, 2 * l1_out + j);
-                let c2i = V::load(simd, im_in, 2 * l1_out + j);
-                let t2r = c2i.madd(w2i, c2r * w2r);
-                let t2i = c2r.nmadd(w2i, c2i * w2r);
+                        let c2r = V::load(simd, re_in, 2 * l1_out + j);
+                        let c2i = V::load(simd, im_in, 2 * l1_out + j);
+                        let t2r = c2i.madd(w2i, c2r * w2r);
+                        let t2i = c2r.nmadd(w2i, c2i * w2r);
 
-                let c0r = V::load(simd, re_in, j);
-                let ar = c0r + t2r;
-                let br = c0r - t2r;
-                (ar + cr).store(q0, off_pos + j);
-                (ar - cr).store(q1, off_neg + j);
-                (br - di).store(q0, off_neg + j);
-                (br + di).store(q1, off_pos + j);
+                        let c0r = V::load(simd, re_in, j);
+                        let ar = c0r + t2r;
+                        let br = c0r - t2r;
+                        (ar + cr).store(d0p, j);
+                        (ar - cr).store(d1n, j);
+                        (br - di).store(d0n, j);
+                        (br + di).store(d1p, j);
 
-                let c0i = V::load(simd, im_in, j);
-                let ai = c0i + t2i;
-                (ai + ci).store(q2, off_pos + j);
-                (ci - ai).store(q3, off_neg + j);
-                let bi_v = c0i - t2i;
-                let bi_neg = t2i - c0i;
-                (bi_neg - dr).store(q2, off_neg + j);
-                (bi_v - dr).store(q3, off_pos + j);
+                        let c0i = V::load(simd, im_in, j);
+                        let ai = c0i + t2i;
+                        (ai + ci).store(d2p, j);
+                        (ci - ai).store(d3n, j);
+                        let bi_v = c0i - t2i;
+                        let bi_neg = t2i - c0i;
+                        (bi_neg - dr).store(d2n, j);
+                        (bi_v - dr).store(d3p, j);
+                    }
+                }
             }
-        }
-    }
+        },
+    );
 }
 
 /// Scalar helper for `radf4_last` tail bins from explicit `(re, im)` 4-element planes.
