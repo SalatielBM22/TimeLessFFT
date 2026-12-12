@@ -84,8 +84,8 @@ pub(crate) const fn current_tuning() -> ArchTuning {
             bailey_128_start: 16,
             native_rfft_max_order_f32: 15,
             native_rfft_max_order_f64: 13,
-            bailey_vert_policy: BaileyVertPolicy::X86Legacy,
-            bailey_256_batch: 4,
+            bailey_vert_policy: BaileyVertPolicy::X86ZeroSpillRadix4,
+            bailey_256_batch: 2,
         }
     }
     #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
