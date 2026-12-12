@@ -25,6 +25,8 @@ jobs:
       - run: RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --all-features
       - run: cargo test --no-default-features
       - run: cargo test --release --all-features
+      - name: Verify SPDX & copyright headers
+        run: python3 scripts/check_headers.py
       - name: Verify benchmark docs sync
         run: python3 scripts/sync_bench_docs.py --check
       - name: 169-bit mpmath Metrological Oracle (AVX2 + forced SSE4.2)

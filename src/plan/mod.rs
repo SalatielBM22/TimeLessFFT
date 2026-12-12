@@ -3,7 +3,7 @@
 // Derived and reimplemented from ZL-Audio/zldsp_fft (Apache-2.0).
 
 //! Plan initialization, stage scheduling, and workspace sizing.
-//! Direct port of `zldsp_fft_common_init.hpp` and `zldsp_fft_common_system.hpp`.
+//! Architecture-aware Stockham, Hybrid DIF, and Bailey 4-Step planning with 4K-colored workspace sizing.
 
 pub(crate) mod constants;
 #[cfg(feature = "std")]
