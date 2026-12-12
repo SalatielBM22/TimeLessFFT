@@ -2375,7 +2375,7 @@ fn radb4_first<S: Simd, F: Float, V: NativeRfftVec<S, F>>(
 
 /// Intermediate `radb4` stage (`m_out >= 4`, `l1_in >= V::LANES`, `l1_out = 4 * l1_in`).
 /// Peak live SIMD registers: 11. Zero `fneg`.
-#[inline(always)]
+#[inline(never)]
 fn radb4_stage<S: Simd, F: Float, V: SimdVec<S, F>>(
     simd: S,
     src: &[F],
@@ -2384,94 +2384,115 @@ fn radb4_stage<S: Simd, F: Float, V: SimdVec<S, F>>(
     l1_in: usize,
     stage_w: &[F],
 ) {
-    let l1_out = l1_in * 4;
-    let half_m = m_out / 2;
-    let q = m_out * l1_in; // n / 4
-    let n = q * 4;
-    let dst = &mut dst[..n];
-    let (q0, rest) = src[..n].split_at(q);
-    let (q1, rest) = rest.split_at(q);
-    let (q2, q3) = rest.split_at(q);
-    let w = V::LANES;
+    simd.vectorize(
+        #[inline(always)]
+        || {
+            let l1_out = l1_in * 4;
+            let half_m = m_out / 2;
+            let q = m_out * l1_in; // n / 4
+            let n = q * 4;
+            let (Some(src_n), Some(dst)) = (src.get(..n), dst.get_mut(..n)) else {
+                return;
+            };
+            let Some((q0, rest)) = src_n.split_at_checked(q) else {
+                return;
+            };
+            let Some((q1, rest)) = rest.split_at_checked(q) else {
+                return;
+            };
+            let Some((q2, q3)) = rest.split_at_checked(q) else {
+                return;
+            };
+            let w = V::LANES;
 
-    // 1. k = 0 (planes 0, m, 2m, 3m -> DC plane 0 of length 4*l1_in)
-    {
-        let p0 = &mut dst[..l1_out];
-        let (r0, rest) = p0.split_at_mut(l1_in);
-        let (r1, rest) = rest.split_at_mut(l1_in);
-        let (r2, r3) = rest.split_at_mut(l1_in);
-        let s0 = &q0[..l1_in];
-        let s1 = &q1[..l1_in];
-        let s2 = &q2[..l1_in];
-        let s3 = &q3[..l1_in];
-        for (((((((i0c, i1c), i2c), i3c), d0c), d1c), d2c), d3c) in s0
-            .chunks_exact(w)
-            .zip(s1.chunks_exact(w))
-            .zip(s2.chunks_exact(w))
-            .zip(s3.chunks_exact(w))
-            .zip(r0.chunks_exact_mut(w))
-            .zip(r1.chunks_exact_mut(w))
-            .zip(r2.chunks_exact_mut(w))
-            .zip(r3.chunks_exact_mut(w))
-        {
-            let o0 = V::load_slice(simd, i0c);
-            let o2 = V::load_slice(simd, i2c);
-            let s = o0 + o2;
-            let d = o0 - o2;
-            let o1 = V::load_slice(simd, i1c);
-            let o3 = V::load_slice(simd, i3c);
-            (s + o1).store_slice_at(d0c);
-            (s - o1).store_slice_at(d2c);
-            (d - o3).store_slice_at(d1c);
-            (d + o3).store_slice_at(d3c);
-        }
-    }
+            // 1. k = 0 (planes 0, m, 2m, 3m -> DC plane 0 of length 4*l1_in)
+            if let (Some(p0), Some(s0), Some(s1), Some(s2), Some(s3)) = (
+                dst.get_mut(..l1_out),
+                q0.get(..l1_in),
+                q1.get(..l1_in),
+                q2.get(..l1_in),
+                q3.get(..l1_in),
+            ) && let Some((r0, rest)) = p0.split_at_mut_checked(l1_in)
+                && let Some((r1, rest)) = rest.split_at_mut_checked(l1_in)
+                && let Some((r2, r3)) = rest.split_at_mut_checked(l1_in)
+            {
+                for (((((((i0c, i1c), i2c), i3c), d0c), d1c), d2c), d3c) in s0
+                    .chunks_exact(w)
+                    .zip(s1.chunks_exact(w))
+                    .zip(s2.chunks_exact(w))
+                    .zip(s3.chunks_exact(w))
+                    .zip(r0.chunks_exact_mut(w))
+                    .zip(r1.chunks_exact_mut(w))
+                    .zip(r2.chunks_exact_mut(w))
+                    .zip(r3.chunks_exact_mut(w))
+                {
+                    let o0 = V::load_slice(simd, i0c);
+                    let o2 = V::load_slice(simd, i2c);
+                    let s = o0 + o2;
+                    let d = o0 - o2;
+                    let o1 = V::load_slice(simd, i1c);
+                    let o3 = V::load_slice(simd, i3c);
+                    (s + o1).store_slice_at(d0c);
+                    (s - o1).store_slice_at(d2c);
+                    (d - o3).store_slice_at(d1c);
+                    (d + o3).store_slice_at(d3c);
+                }
+            }
 
-    // 2. k = m_out / 2
-    {
-        let h = V::splat(simd, F::from_f64(core::f64::consts::FRAC_1_SQRT_2));
-        let neg_h = V::splat(simd, F::from_f64(-core::f64::consts::FRAC_1_SQRT_2));
-        let pm = &mut dst[half_m * l1_out..(half_m + 1) * l1_out];
-        let (r0, rest) = pm.split_at_mut(l1_in);
-        let (r1, rest) = rest.split_at_mut(l1_in);
-        let (r2, r3) = rest.split_at_mut(l1_in);
-        let off = half_m * l1_in;
-        let s0 = &q0[off..off + l1_in];
-        let s1 = &q1[off..off + l1_in];
-        let s2 = &q2[off..off + l1_in];
-        let s3 = &q3[off..off + l1_in];
-        for (((((((i0c, i1c), i2c), i3c), d0c), d1c), d2c), d3c) in s0
-            .chunks_exact(w)
-            .zip(s1.chunks_exact(w))
-            .zip(s2.chunks_exact(w))
-            .zip(s3.chunks_exact(w))
-            .zip(r0.chunks_exact_mut(w))
-            .zip(r1.chunks_exact_mut(w))
-            .zip(r2.chunks_exact_mut(w))
-            .zip(r3.chunks_exact_mut(w))
-        {
-            let o0 = V::load_slice(simd, i0c);
-            let o1 = V::load_slice(simd, i1c);
-            let o2 = V::load_slice(simd, i2c);
-            let o3 = V::load_slice(simd, i3c);
-            let u = (o0 - o1) * h;
-            let v = (o2 + o3) * neg_h;
-            (o0 + o1).store_slice_at(d0c);
-            (o3 - o2).store_slice_at(d2c);
-            (v + u).store_slice_at(d1c);
-            (v - u).store_slice_at(d3c);
-        }
-    }
+            // 2. k = m_out / 2
+            {
+                let off = half_m * l1_in;
+                if let (Some(pm), Some(s0), Some(s1), Some(s2), Some(s3)) = (
+                    dst.get_mut(half_m * l1_out..(half_m + 1) * l1_out),
+                    q0.get(off..off + l1_in),
+                    q1.get(off..off + l1_in),
+                    q2.get(off..off + l1_in),
+                    q3.get(off..off + l1_in),
+                ) && let Some((r0, rest)) = pm.split_at_mut_checked(l1_in)
+                    && let Some((r1, rest)) = rest.split_at_mut_checked(l1_in)
+                    && let Some((r2, r3)) = rest.split_at_mut_checked(l1_in)
+                {
+                    let h = V::splat(simd, F::from_f64(core::f64::consts::FRAC_1_SQRT_2));
+                    let neg_h = V::splat(simd, F::from_f64(-core::f64::consts::FRAC_1_SQRT_2));
+                    for (((((((i0c, i1c), i2c), i3c), d0c), d1c), d2c), d3c) in s0
+                        .chunks_exact(w)
+                        .zip(s1.chunks_exact(w))
+                        .zip(s2.chunks_exact(w))
+                        .zip(s3.chunks_exact(w))
+                        .zip(r0.chunks_exact_mut(w))
+                        .zip(r1.chunks_exact_mut(w))
+                        .zip(r2.chunks_exact_mut(w))
+                        .zip(r3.chunks_exact_mut(w))
+                    {
+                        let o0 = V::load_slice(simd, i0c);
+                        let o1 = V::load_slice(simd, i1c);
+                        let o2 = V::load_slice(simd, i2c);
+                        let o3 = V::load_slice(simd, i3c);
+                        let u = (o0 - o1) * h;
+                        let v = (o2 + o3) * neg_h;
+                        (o0 + o1).store_slice_at(d0c);
+                        (o3 - o2).store_slice_at(d2c);
+                        (v + u).store_slice_at(d1c);
+                        (v - u).store_slice_at(d3c);
+                    }
+                }
+            }
 
-    // 3. 1 <= k < m_out / 2 (general complex planes)
-    match l1_in {
-        4 => radb4_stage_k_const::<S, F, V, 4>(simd, q0, q1, q2, q3, dst, m_out, stage_w),
-        16 => radb4_stage_k_const::<S, F, V, 16>(simd, q0, q1, q2, q3, dst, m_out, stage_w),
-        64 => radb4_stage_k_const::<S, F, V, 64>(simd, q0, q1, q2, q3, dst, m_out, stage_w),
-        256 => radb4_stage_k_const::<S, F, V, 256>(simd, q0, q1, q2, q3, dst, m_out, stage_w),
-        1024 => radb4_stage_k_const::<S, F, V, 1024>(simd, q0, q1, q2, q3, dst, m_out, stage_w),
-        _ => radb4_stage_k_dyn::<S, F, V>(simd, q0, q1, q2, q3, dst, m_out, l1_in, stage_w),
-    }
+            // 3. 1 <= k < m_out / 2 (general complex planes)
+            match l1_in {
+                4 => radb4_stage_k_const::<S, F, V, 4>(simd, q0, q1, q2, q3, dst, m_out, stage_w),
+                16 => radb4_stage_k_const::<S, F, V, 16>(simd, q0, q1, q2, q3, dst, m_out, stage_w),
+                64 => radb4_stage_k_const::<S, F, V, 64>(simd, q0, q1, q2, q3, dst, m_out, stage_w),
+                256 => {
+                    radb4_stage_k_const::<S, F, V, 256>(simd, q0, q1, q2, q3, dst, m_out, stage_w)
+                }
+                1024 => {
+                    radb4_stage_k_const::<S, F, V, 1024>(simd, q0, q1, q2, q3, dst, m_out, stage_w)
+                }
+                _ => radb4_stage_k_dyn::<S, F, V>(simd, q0, q1, q2, q3, dst, m_out, l1_in, stage_w),
+            }
+        },
+    )
 }
 
 /// Specialized `radb4_stage` for compile-time `l1_in == 4` (used when `V::LANES > 4` falls back to `F::Vec`).
@@ -2585,23 +2606,56 @@ fn radb4_stage_k_const<S: Simd, F: Float, V: SimdVec<S, F>, const L1_IN: usize>(
     let half_q = half_m * L1_IN;
     let w = V::LANES;
     let n_blocks = L1_IN / w;
-    let (q0_lo, q0_hi) = q0.split_at(half_q);
-    let (q1_lo, q1_hi) = q1.split_at(half_q);
-    let (q2_lo, q2_hi) = q2.split_at(half_q);
-    let (q3_lo, q3_hi) = q3.split_at(half_q);
-    let (lo_dst, hi_dst) = dst.split_at_mut(half_m * l1_out);
+    let (Some((q0_lo, q0_hi)), Some((q1_lo, q1_hi)), Some((q2_lo, q2_hi)), Some((q3_lo, q3_hi))) = (
+        q0.split_at_checked(half_q),
+        q1.split_at_checked(half_q),
+        q2.split_at_checked(half_q),
+        q3.split_at_checked(half_q),
+    ) else {
+        return;
+    };
+    let Some((lo_dst, hi_dst)) = dst.split_at_mut_checked(half_m * l1_out) else {
+        return;
+    };
+    let (
+        Some(tw_all),
+        Some(q0_p),
+        Some(q0_n),
+        Some(q1_p),
+        Some(q1_n),
+        Some(q2_p),
+        Some(q2_n),
+        Some(q3_p),
+        Some(q3_n),
+        Some(lo_k),
+        Some(hi_k),
+    ) = (
+        stage_w.get(..(half_m - 1) * 6),
+        q0_lo.get(L1_IN..),
+        q0_hi.get(L1_IN..),
+        q1_lo.get(L1_IN..),
+        q1_hi.get(L1_IN..),
+        q2_lo.get(L1_IN..),
+        q2_hi.get(L1_IN..),
+        q3_lo.get(L1_IN..),
+        q3_hi.get(L1_IN..),
+        lo_dst.get_mut(l1_out..),
+        hi_dst.get_mut(l1_out..),
+    )
+    else {
+        return;
+    };
 
-    let tw_all = &stage_w[..(half_m - 1) * 6];
-    let q0p_iter = q0_lo[L1_IN..].as_chunks::<L1_IN>().0.iter();
-    let q0n_iter = q0_hi[L1_IN..].as_chunks::<L1_IN>().0.iter().rev();
-    let q1p_iter = q1_lo[L1_IN..].as_chunks::<L1_IN>().0.iter();
-    let q1n_iter = q1_hi[L1_IN..].as_chunks::<L1_IN>().0.iter().rev();
-    let q2p_iter = q2_lo[L1_IN..].as_chunks::<L1_IN>().0.iter();
-    let q2n_iter = q2_hi[L1_IN..].as_chunks::<L1_IN>().0.iter().rev();
-    let q3p_iter = q3_lo[L1_IN..].as_chunks::<L1_IN>().0.iter();
-    let q3n_iter = q3_hi[L1_IN..].as_chunks::<L1_IN>().0.iter().rev();
-    let re_iter = lo_dst[l1_out..].chunks_exact_mut(l1_out);
-    let im_iter = hi_dst[l1_out..].chunks_exact_mut(l1_out);
+    let q0p_iter = q0_p.as_chunks::<L1_IN>().0.iter();
+    let q0n_iter = q0_n.as_chunks::<L1_IN>().0.iter().rev();
+    let q1p_iter = q1_p.as_chunks::<L1_IN>().0.iter();
+    let q1n_iter = q1_n.as_chunks::<L1_IN>().0.iter().rev();
+    let q2p_iter = q2_p.as_chunks::<L1_IN>().0.iter();
+    let q2n_iter = q2_n.as_chunks::<L1_IN>().0.iter().rev();
+    let q3p_iter = q3_p.as_chunks::<L1_IN>().0.iter();
+    let q3n_iter = q3_n.as_chunks::<L1_IN>().0.iter().rev();
+    let re_iter = lo_k.chunks_exact_mut(l1_out);
+    let im_iter = hi_k.chunks_exact_mut(l1_out);
 
     for ((((((((((tw, s0p), s0n), s1p), s1n), s2p), s2n), s3p), s3n), re_out), im_out) in tw_all
         .as_chunks::<6>()
