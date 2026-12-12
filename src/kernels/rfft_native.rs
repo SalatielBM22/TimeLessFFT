@@ -28,7 +28,7 @@ use crate::types::{Complex, ComplexIn, ComplexOut, Float};
 pub(crate) const NATIVE_RFFT_MIN_ORDER: usize = 6; // N = 64
 /// Cache-line color slots (+512 B) reserved in `workspace` to eliminate 4K-aliasing
 /// (store-to-load forwarding false dependencies) between `input`, `workspace`, and `output`.
-pub(crate) const NATIVE_RFFT_COLOR_SLOTS: usize = 8;
+pub(crate) const NATIVE_RFFT_COLOR_SLOTS: usize = 16;
 
 /// Architecture- and precision-aware upper cutoff for native Stockham `radf4`/`radf8` RFFT:
 /// - `aarch64` (64 KiB 4-way L1D on Cortex-A78 / Neoverse):
@@ -58,7 +58,14 @@ const fn native_rfft_quad_pad<F: Float>(q: usize) -> usize {
 /// Padded workspace buffer stride (in scalar elements) for one native RFFT ping-pong buffer.
 #[inline(always)]
 fn native_rfft_buf_stride<F: Float>(n: usize) -> usize {
-    get_cfft_stride::<F>(n).max(n + 4 * (64 / F::BYTE_SIZE) + 16)
+    let cl = 64 / F::BYTE_SIZE;
+    let mut s = get_cfft_stride::<F>(n).max(n + 4 * cl + 16);
+    // Keep b1_addr - b0_addr >= 256 B mod 4096 B to avoid inter-buffer 4K aliasing across all 4 quadrants.
+    let mod4k = (s * F::BYTE_SIZE) & 4095;
+    if !(256..=4096 - 256).contains(&mod4k) {
+        s += 4 * cl;
+    }
+    s
 }
 
 /// Minimum `workspace` length (in scalar elements) required by `rfft_native` including
@@ -69,9 +76,11 @@ pub(crate) fn native_rfft_workspace_len<F: Float>(n: usize) -> usize {
 }
 
 #[inline(always)]
-fn aliases_4k(a: usize, b: usize) -> bool {
+fn aliases_4k_quads(a: usize, b: usize) -> bool {
+    // Cover ±256 B mod 4096 B so all 4 quadrant bases (+0, +64, +128, +192 B from
+    // `native_rfft_quad_pad`) stay clear of Intel/AMD 4K store-forwarding aliasing.
     let d = a.wrapping_sub(b) & 4095;
-    !(128..=4096 - 128).contains(&d)
+    !(256..=4096 - 256).contains(&d)
 }
 
 #[inline(always)]
@@ -111,16 +120,21 @@ fn split_colored_workspace<F: Float>(
     let ws_addr = workspace.as_ptr() as usize;
     let stride_bytes = stride * F::BYTE_SIZE;
     let mut best_slot = 0usize;
+    let mut best_score = usize::MAX;
     for slot in 0..=max_slots {
         let b0_addr = ws_addr.wrapping_add(slot * 64);
         let b1_addr = b0_addr.wrapping_add(stride_bytes);
-        if !aliases_4k(b0_addr, input_addr)
-            && !aliases_4k(b0_addr, output_addr)
-            && !aliases_4k(b1_addr, input_addr)
-            && !aliases_4k(b1_addr, output_addr)
-        {
+        let score = usize::from(aliases_4k_quads(b0_addr, input_addr))
+            + usize::from(aliases_4k_quads(b0_addr, output_addr))
+            + usize::from(aliases_4k_quads(b1_addr, input_addr))
+            + usize::from(aliases_4k_quads(b1_addr, output_addr))
+            + usize::from(aliases_4k_quads(b0_addr, b1_addr));
+        if score < best_score {
+            best_score = score;
             best_slot = slot;
-            break;
+            if score == 0 {
+                break;
+            }
         }
     }
     let base = best_slot * cache_line_elems;
@@ -548,14 +562,26 @@ fn radf4_stage<S: Simd, F: Float, V: SimdVec<S, F>>(
 
     // 1. k = 0 (DC plane -> planes 0, m, 2m, 3m)
     {
-        let p0 = &sq0[..l1];
-        let (r0, rest) = p0.split_at(l1_out);
-        let (r1, rest) = rest.split_at(l1_out);
-        let (r2, r3) = rest.split_at(l1_out);
-        let d0 = &mut q0[..l1_out];
-        let d1 = &mut q1[..l1_out];
-        let d2 = &mut q2[..l1_out];
-        let d3 = &mut q3[..l1_out];
+        let Some(p0) = sq0.get(..l1) else {
+            return;
+        };
+        let Some((r0, rest)) = p0.split_at_checked(l1_out) else {
+            return;
+        };
+        let Some((r1, rest)) = rest.split_at_checked(l1_out) else {
+            return;
+        };
+        let Some((r2, r3)) = rest.split_at_checked(l1_out) else {
+            return;
+        };
+        let (Some(d0), Some(d1), Some(d2), Some(d3)) = (
+            q0.get_mut(..l1_out),
+            q1.get_mut(..l1_out),
+            q2.get_mut(..l1_out),
+            q3.get_mut(..l1_out),
+        ) else {
+            return;
+        };
         for (((((((c0c, c1c), c2c), c3c), o0c), o1c), o2c), o3c) in r0
             .chunks_exact(w)
             .zip(r1.chunks_exact(w))
@@ -585,15 +611,27 @@ fn radf4_stage<S: Simd, F: Float, V: SimdVec<S, F>>(
     {
         let h = V::splat(simd, F::from_f64(core::f64::consts::FRAC_1_SQRT_2));
         let neg_h = V::splat(simd, F::from_f64(-core::f64::consts::FRAC_1_SQRT_2));
-        let pm = &sq2[..l1];
-        let (r0, rest) = pm.split_at(l1_out);
-        let (r1, rest) = rest.split_at(l1_out);
-        let (r2, r3) = rest.split_at(l1_out);
+        let Some(pm) = sq2.get(..l1) else {
+            return;
+        };
+        let Some((r0, rest)) = pm.split_at_checked(l1_out) else {
+            return;
+        };
+        let Some((r1, rest)) = rest.split_at_checked(l1_out) else {
+            return;
+        };
+        let Some((r2, r3)) = rest.split_at_checked(l1_out) else {
+            return;
+        };
         let off = half_m * l1_out;
-        let d0 = &mut q0[off..off + l1_out];
-        let d1 = &mut q1[off..off + l1_out];
-        let d2 = &mut q2[off..off + l1_out];
-        let d3 = &mut q3[off..off + l1_out];
+        let (Some(d0), Some(d1), Some(d2), Some(d3)) = (
+            q0.get_mut(off..off + l1_out),
+            q1.get_mut(off..off + l1_out),
+            q2.get_mut(off..off + l1_out),
+            q3.get_mut(off..off + l1_out),
+        ) else {
+            return;
+        };
         for (((((((c0c, c1c), c2c), c3c), o0c), o1c), o2c), o3c) in r0
             .chunks_exact(w)
             .zip(r1.chunks_exact(w))
@@ -676,10 +714,14 @@ fn radf4_stage_k_const<S: Simd, F: Float, V: SimdVec<S, F>, const L1_OUT: usize>
     let half_q = half_m * L1_OUT;
     let w = V::LANES;
     let n_blocks = L1_OUT / w;
-    let (q0_lo, q0_hi) = q0.split_at_mut(half_q);
-    let (q1_lo, q1_hi) = q1.split_at_mut(half_q);
-    let (q2_lo, q2_hi) = q2.split_at_mut(half_q);
-    let (q3_lo, q3_hi) = q3.split_at_mut(half_q);
+    let (Some((q0_lo, q0_hi)), Some((q1_lo, q1_hi)), Some((q2_lo, q2_hi)), Some((q3_lo, q3_hi))) = (
+        q0.split_at_mut_checked(half_q),
+        q1.split_at_mut_checked(half_q),
+        q2.split_at_mut_checked(half_q),
+        q3.split_at_mut_checked(half_q),
+    ) else {
+        return;
+    };
 
     for half in 0..2usize {
         let (src_re, src_im, k_start, k_end, k_base) = if half == 0 {
@@ -688,7 +730,9 @@ fn radf4_stage_k_const<S: Simd, F: Float, V: SimdVec<S, F>, const L1_OUT: usize>
             (sq1, sq3, q_m, half_m, q_m)
         };
         for k in k_start..k_end {
-            let tw = &stage_w[(k - 1) * 6..(k - 1) * 6 + 6];
+            let Some(tw) = stage_w.get((k - 1) * 6..(k - 1) * 6 + 6) else {
+                break;
+            };
             let w1r = V::splat(simd, tw[0]);
             let w1i = V::splat(simd, tw[1]);
             let w3r = V::splat(simd, tw[2]);
@@ -697,29 +741,92 @@ fn radf4_stage_k_const<S: Simd, F: Float, V: SimdVec<S, F>, const L1_OUT: usize>
             let w2i = V::splat(simd, tw[5]);
 
             let kk = k - k_base;
-            let re_in = &src_re[kk * l1..(kk + 1) * l1];
-            let im_in = &src_im[kk * l1..(kk + 1) * l1];
+            let (Some(re_in), Some(im_in)) = (
+                src_re.get(kk * l1..(kk + 1) * l1),
+                src_im.get(kk * l1..(kk + 1) * l1),
+            ) else {
+                break;
+            };
 
             let off_pos = k * L1_OUT;
             let off_neg = (half_m - k) * L1_OUT;
-            let d0p = &mut q0_lo[off_pos..off_pos + L1_OUT];
-            let d0n = &mut q0_hi[off_neg..off_neg + L1_OUT];
-            let d1p = &mut q1_lo[off_pos..off_pos + L1_OUT];
-            let d1n = &mut q1_hi[off_neg..off_neg + L1_OUT];
-            let d2p = &mut q2_lo[off_pos..off_pos + L1_OUT];
-            let d2n = &mut q2_hi[off_neg..off_neg + L1_OUT];
-            let d3p = &mut q3_lo[off_pos..off_pos + L1_OUT];
-            let d3n = &mut q3_hi[off_neg..off_neg + L1_OUT];
+            let (
+                Some(d0p),
+                Some(d0n),
+                Some(d1p),
+                Some(d1n),
+                Some(d2p),
+                Some(d2n),
+                Some(d3p),
+                Some(d3n),
+            ) = (
+                q0_lo.get_mut(off_pos..off_pos + L1_OUT),
+                q0_hi.get_mut(off_neg..off_neg + L1_OUT),
+                q1_lo.get_mut(off_pos..off_pos + L1_OUT),
+                q1_hi.get_mut(off_neg..off_neg + L1_OUT),
+                q2_lo.get_mut(off_pos..off_pos + L1_OUT),
+                q2_hi.get_mut(off_neg..off_neg + L1_OUT),
+                q3_lo.get_mut(off_pos..off_pos + L1_OUT),
+                q3_hi.get_mut(off_neg..off_neg + L1_OUT),
+            )
+            else {
+                break;
+            };
 
             for bi in 0..n_blocks {
                 let j = bi * w;
-                let c1r = V::load(simd, re_in, L1_OUT + j);
-                let c1i = V::load(simd, im_in, L1_OUT + j);
+                let (
+                    Some(r0s),
+                    Some(r1s),
+                    Some(r2s),
+                    Some(r3s),
+                    Some(i0s),
+                    Some(i1s),
+                    Some(i2s),
+                    Some(i3s),
+                ) = (
+                    re_in.get(j..j + w),
+                    re_in.get(L1_OUT + j..L1_OUT + j + w),
+                    re_in.get(2 * L1_OUT + j..2 * L1_OUT + j + w),
+                    re_in.get(3 * L1_OUT + j..3 * L1_OUT + j + w),
+                    im_in.get(j..j + w),
+                    im_in.get(L1_OUT + j..L1_OUT + j + w),
+                    im_in.get(2 * L1_OUT + j..2 * L1_OUT + j + w),
+                    im_in.get(3 * L1_OUT + j..3 * L1_OUT + j + w),
+                )
+                else {
+                    break;
+                };
+                let (
+                    Some(o0p),
+                    Some(o0n),
+                    Some(o1p),
+                    Some(o1n),
+                    Some(o2p),
+                    Some(o2n),
+                    Some(o3p),
+                    Some(o3n),
+                ) = (
+                    d0p.get_mut(j..j + w),
+                    d0n.get_mut(j..j + w),
+                    d1p.get_mut(j..j + w),
+                    d1n.get_mut(j..j + w),
+                    d2p.get_mut(j..j + w),
+                    d2n.get_mut(j..j + w),
+                    d3p.get_mut(j..j + w),
+                    d3n.get_mut(j..j + w),
+                )
+                else {
+                    break;
+                };
+
+                let c1r = V::load_slice(simd, r1s);
+                let c1i = V::load_slice(simd, i1s);
                 let t1r = c1i.madd(w1i, c1r * w1r);
                 let t1i = c1r.nmadd(w1i, c1i * w1r);
 
-                let c3r = V::load(simd, re_in, 3 * L1_OUT + j);
-                let c3i = V::load(simd, im_in, 3 * L1_OUT + j);
+                let c3r = V::load_slice(simd, r3s);
+                let c3i = V::load_slice(simd, i3s);
                 let t3r = c3i.madd(w3i, c3r * w3r);
                 let t3i = c3r.nmadd(w3i, c3i * w3r);
 
@@ -728,27 +835,27 @@ fn radf4_stage_k_const<S: Simd, F: Float, V: SimdVec<S, F>, const L1_OUT: usize>
                 let dr = t1r - t3r;
                 let di = t1i - t3i;
 
-                let c2r = V::load(simd, re_in, 2 * L1_OUT + j);
-                let c2i = V::load(simd, im_in, 2 * L1_OUT + j);
+                let c2r = V::load_slice(simd, r2s);
+                let c2i = V::load_slice(simd, i2s);
                 let t2r = c2i.madd(w2i, c2r * w2r);
                 let t2i = c2r.nmadd(w2i, c2i * w2r);
 
-                let c0r = V::load(simd, re_in, j);
+                let c0r = V::load_slice(simd, r0s);
                 let ar = c0r + t2r;
                 let br = c0r - t2r;
-                (ar + cr).store(d0p, j);
-                (ar - cr).store(d1n, j);
-                (br - di).store(d0n, j);
-                (br + di).store(d1p, j);
+                (ar + cr).store_slice_at(o0p);
+                (ar - cr).store_slice_at(o1n);
+                (br - di).store_slice_at(o0n);
+                (br + di).store_slice_at(o1p);
 
-                let c0i = V::load(simd, im_in, j);
+                let c0i = V::load_slice(simd, i0s);
                 let ai = c0i + t2i;
-                (ai + ci).store(d2p, j);
-                (ci - ai).store(d3n, j);
+                (ai + ci).store_slice_at(o2p);
+                (ci - ai).store_slice_at(o3n);
                 let bi_v = c0i - t2i;
                 let bi_neg = t2i - c0i;
-                (bi_neg - dr).store(d2n, j);
-                (bi_v - dr).store(d3p, j);
+                (bi_neg - dr).store_slice_at(o2n);
+                (bi_v - dr).store_slice_at(o3p);
             }
         }
     }
@@ -780,10 +887,20 @@ fn radf4_stage_k_dyn<S: Simd, F: Float, V: SimdVec<S, F>>(
             let half_q = half_m * l1_out;
             let w = V::LANES;
             let n_blocks = l1_out / w;
-            let (q0_lo, q0_hi) = q0.split_at_mut(half_q);
-            let (q1_lo, q1_hi) = q1.split_at_mut(half_q);
-            let (q2_lo, q2_hi) = q2.split_at_mut(half_q);
-            let (q3_lo, q3_hi) = q3.split_at_mut(half_q);
+            let (
+                Some((q0_lo, q0_hi)),
+                Some((q1_lo, q1_hi)),
+                Some((q2_lo, q2_hi)),
+                Some((q3_lo, q3_hi)),
+            ) = (
+                q0.split_at_mut_checked(half_q),
+                q1.split_at_mut_checked(half_q),
+                q2.split_at_mut_checked(half_q),
+                q3.split_at_mut_checked(half_q),
+            )
+            else {
+                return;
+            };
             for half in 0..2usize {
                 let (src_re, src_im, k_start, k_end, k_base) = if half == 0 {
                     (sq0, sq2, 1, q_m, 0)
@@ -791,7 +908,9 @@ fn radf4_stage_k_dyn<S: Simd, F: Float, V: SimdVec<S, F>>(
                     (sq1, sq3, q_m, half_m, q_m)
                 };
                 for k in k_start..k_end {
-                    let tw = &stage_w[(k - 1) * 6..(k - 1) * 6 + 6];
+                    let Some(tw) = stage_w.get((k - 1) * 6..(k - 1) * 6 + 6) else {
+                        break;
+                    };
                     let w1r = V::splat(simd, tw[0]);
                     let w1i = V::splat(simd, tw[1]);
                     let w3r = V::splat(simd, tw[2]);
@@ -800,29 +919,92 @@ fn radf4_stage_k_dyn<S: Simd, F: Float, V: SimdVec<S, F>>(
                     let w2i = V::splat(simd, tw[5]);
 
                     let kk = k - k_base;
-                    let re_in = &src_re[kk * l1..(kk + 1) * l1];
-                    let im_in = &src_im[kk * l1..(kk + 1) * l1];
+                    let (Some(re_in), Some(im_in)) = (
+                        src_re.get(kk * l1..(kk + 1) * l1),
+                        src_im.get(kk * l1..(kk + 1) * l1),
+                    ) else {
+                        break;
+                    };
 
                     let off_pos = k * l1_out;
                     let off_neg = (half_m - k) * l1_out;
-                    let d0p = &mut q0_lo[off_pos..off_pos + l1_out];
-                    let d0n = &mut q0_hi[off_neg..off_neg + l1_out];
-                    let d1p = &mut q1_lo[off_pos..off_pos + l1_out];
-                    let d1n = &mut q1_hi[off_neg..off_neg + l1_out];
-                    let d2p = &mut q2_lo[off_pos..off_pos + l1_out];
-                    let d2n = &mut q2_hi[off_neg..off_neg + l1_out];
-                    let d3p = &mut q3_lo[off_pos..off_pos + l1_out];
-                    let d3n = &mut q3_hi[off_neg..off_neg + l1_out];
+                    let (
+                        Some(d0p),
+                        Some(d0n),
+                        Some(d1p),
+                        Some(d1n),
+                        Some(d2p),
+                        Some(d2n),
+                        Some(d3p),
+                        Some(d3n),
+                    ) = (
+                        q0_lo.get_mut(off_pos..off_pos + l1_out),
+                        q0_hi.get_mut(off_neg..off_neg + l1_out),
+                        q1_lo.get_mut(off_pos..off_pos + l1_out),
+                        q1_hi.get_mut(off_neg..off_neg + l1_out),
+                        q2_lo.get_mut(off_pos..off_pos + l1_out),
+                        q2_hi.get_mut(off_neg..off_neg + l1_out),
+                        q3_lo.get_mut(off_pos..off_pos + l1_out),
+                        q3_hi.get_mut(off_neg..off_neg + l1_out),
+                    )
+                    else {
+                        break;
+                    };
 
                     for bi in 0..n_blocks {
                         let j = bi * w;
-                        let c1r = V::load(simd, re_in, l1_out + j);
-                        let c1i = V::load(simd, im_in, l1_out + j);
+                        let (
+                            Some(r0s),
+                            Some(r1s),
+                            Some(r2s),
+                            Some(r3s),
+                            Some(i0s),
+                            Some(i1s),
+                            Some(i2s),
+                            Some(i3s),
+                        ) = (
+                            re_in.get(j..j + w),
+                            re_in.get(l1_out + j..l1_out + j + w),
+                            re_in.get(2 * l1_out + j..2 * l1_out + j + w),
+                            re_in.get(3 * l1_out + j..3 * l1_out + j + w),
+                            im_in.get(j..j + w),
+                            im_in.get(l1_out + j..l1_out + j + w),
+                            im_in.get(2 * l1_out + j..2 * l1_out + j + w),
+                            im_in.get(3 * l1_out + j..3 * l1_out + j + w),
+                        )
+                        else {
+                            break;
+                        };
+                        let (
+                            Some(o0p),
+                            Some(o0n),
+                            Some(o1p),
+                            Some(o1n),
+                            Some(o2p),
+                            Some(o2n),
+                            Some(o3p),
+                            Some(o3n),
+                        ) = (
+                            d0p.get_mut(j..j + w),
+                            d0n.get_mut(j..j + w),
+                            d1p.get_mut(j..j + w),
+                            d1n.get_mut(j..j + w),
+                            d2p.get_mut(j..j + w),
+                            d2n.get_mut(j..j + w),
+                            d3p.get_mut(j..j + w),
+                            d3n.get_mut(j..j + w),
+                        )
+                        else {
+                            break;
+                        };
+
+                        let c1r = V::load_slice(simd, r1s);
+                        let c1i = V::load_slice(simd, i1s);
                         let t1r = c1i.madd(w1i, c1r * w1r);
                         let t1i = c1r.nmadd(w1i, c1i * w1r);
 
-                        let c3r = V::load(simd, re_in, 3 * l1_out + j);
-                        let c3i = V::load(simd, im_in, 3 * l1_out + j);
+                        let c3r = V::load_slice(simd, r3s);
+                        let c3i = V::load_slice(simd, i3s);
                         let t3r = c3i.madd(w3i, c3r * w3r);
                         let t3i = c3r.nmadd(w3i, c3i * w3r);
 
@@ -831,27 +1013,27 @@ fn radf4_stage_k_dyn<S: Simd, F: Float, V: SimdVec<S, F>>(
                         let dr = t1r - t3r;
                         let di = t1i - t3i;
 
-                        let c2r = V::load(simd, re_in, 2 * l1_out + j);
-                        let c2i = V::load(simd, im_in, 2 * l1_out + j);
+                        let c2r = V::load_slice(simd, r2s);
+                        let c2i = V::load_slice(simd, i2s);
                         let t2r = c2i.madd(w2i, c2r * w2r);
                         let t2i = c2r.nmadd(w2i, c2i * w2r);
 
-                        let c0r = V::load(simd, re_in, j);
+                        let c0r = V::load_slice(simd, r0s);
                         let ar = c0r + t2r;
                         let br = c0r - t2r;
-                        (ar + cr).store(d0p, j);
-                        (ar - cr).store(d1n, j);
-                        (br - di).store(d0n, j);
-                        (br + di).store(d1p, j);
+                        (ar + cr).store_slice_at(o0p);
+                        (ar - cr).store_slice_at(o1n);
+                        (br - di).store_slice_at(o0n);
+                        (br + di).store_slice_at(o1p);
 
-                        let c0i = V::load(simd, im_in, j);
+                        let c0i = V::load_slice(simd, i0s);
                         let ai = c0i + t2i;
-                        (ai + ci).store(d2p, j);
-                        (ci - ai).store(d3n, j);
+                        (ai + ci).store_slice_at(o2p);
+                        (ci - ai).store_slice_at(o3n);
                         let bi_v = c0i - t2i;
                         let bi_neg = t2i - c0i;
-                        (bi_neg - dr).store(d2n, j);
-                        (bi_v - dr).store(d3p, j);
+                        (bi_neg - dr).store_slice_at(o2n);
+                        (bi_v - dr).store_slice_at(o3p);
                     }
                 }
             }
@@ -1117,6 +1299,9 @@ fn radf4_last_strided_inner<S: Simd, F: Float, V: NativeRfftVec<S, F>>(
     let q_m = m / 4;
     let half_m = m / 2;
     let w = V::LANES;
+    if q_m == 0 || half_m == 0 {
+        return;
+    }
     let count = half_m - 1;
     let n_vec = count / w;
     let b_split = (q_m - 1) / w;
@@ -1124,13 +1309,14 @@ fn radf4_last_strided_inner<S: Simd, F: Float, V: NativeRfftVec<S, F>>(
     let Some((sq0, sq1, sq2, sq3)) = split_quads(src, m, qs) else {
         return;
     };
-
+    let (Some(p0), Some(p2)) = (sq0.get(0..4), sq2.get(0..4)) else {
+        return;
+    };
     let (dc, q1_0, nyq) = {
-        let p = &sq0[0..4];
-        let t0 = p[0] + p[2];
-        let t1 = p[0] - p[2];
-        let t2 = p[1] + p[3];
-        let t3 = p[3] - p[1];
+        let t0 = p0[0] + p0[2];
+        let t1 = p0[0] - p0[2];
+        let t2 = p0[1] + p0[3];
+        let t3 = p0[3] - p0[1];
         (
             Complex::new(t0 + t2, F::ZERO),
             Complex::new(t1, t3),
@@ -1138,12 +1324,11 @@ fn radf4_last_strided_inner<S: Simd, F: Float, V: NativeRfftVec<S, F>>(
         )
     };
     let (mid0, mid1) = {
-        let p = &sq2[0..4];
-        let u = (p[1] - p[3]) * F::from_f64(core::f64::consts::FRAC_1_SQRT_2);
-        let v_neg = (p[1] + p[3]) * F::from_f64(-core::f64::consts::FRAC_1_SQRT_2);
+        let u = (p2[1] - p2[3]) * F::from_f64(core::f64::consts::FRAC_1_SQRT_2);
+        let v_neg = (p2[1] + p2[3]) * F::from_f64(-core::f64::consts::FRAC_1_SQRT_2);
         (
-            Complex::new(p[0] + u, v_neg - p[2]),
-            Complex::new(p[0] - u, p[2] + v_neg),
+            Complex::new(p2[0] + u, v_neg - p2[2]),
+            Complex::new(p2[0] - u, p2[2] + v_neg),
         )
     };
 
@@ -1158,16 +1343,26 @@ fn radf4_last_strided_inner<S: Simd, F: Float, V: NativeRfftVec<S, F>>(
         k: usize,
     ) {
         let w = V::LANES;
+        let (Some(tw0), Some(tw1), Some(tw2), Some(tw3), Some(tw4), Some(tw5)) = (
+            tw.get(0..w),
+            tw.get(w..2 * w),
+            tw.get(2 * w..3 * w),
+            tw.get(3 * w..4 * w),
+            tw.get(4 * w..5 * w),
+            tw.get(5 * w..6 * w),
+        ) else {
+            return;
+        };
         let (c0r, c1r, c2r, c3r) = V::load_4x_transposed(simd, re_planes);
         let (c0i, c1i, c2i, c3i) = V::load_4x_transposed(simd, im_planes);
 
-        let w1r = V::load(simd, tw, 0);
-        let w1i = V::load(simd, tw, w);
+        let w1r = V::load_slice(simd, tw0);
+        let w1i = V::load_slice(simd, tw1);
         let t1r = c1i.madd(w1i, c1r * w1r);
         let t1i = c1r.nmadd(w1i, c1i * w1r);
 
-        let w3r = V::load(simd, tw, 2 * w);
-        let w3i = V::load(simd, tw, 3 * w);
+        let w3r = V::load_slice(simd, tw2);
+        let w3i = V::load_slice(simd, tw3);
         let t3r = c3i.madd(w3i, c3r * w3r);
         let t3i = c3r.nmadd(w3i, c3i * w3r);
 
@@ -1176,27 +1371,35 @@ fn radf4_last_strided_inner<S: Simd, F: Float, V: NativeRfftVec<S, F>>(
         let dr = t1r - t3r;
         let di = t1i - t3i;
 
-        let w2r = V::load(simd, tw, 4 * w);
-        let w2i = V::load(simd, tw, 5 * w);
+        let w2r = V::load_slice(simd, tw4);
+        let w2i = V::load_slice(simd, tw5);
         let t2r = c2i.madd(w2i, c2r * w2r);
         let t2i = c2r.nmadd(w2i, c2i * w2r);
 
         let ar = c0r + t2r;
         let ai = c0i + t2i;
-        (ar + cr).store_aos_slice::<true>(ai + ci, &mut out[k..k + w]);
-        let m2_neg = 2 * m - k - (w - 1);
-        (ar - cr)
-            .reverse(simd)
-            .store_aos_slice::<true>((ci - ai).reverse(simd), &mut out[m2_neg..m2_neg + w]);
+        if let Some(dst) = out.get_mut(k..k + w) {
+            (ar + cr).store_aos_slice::<true>(ai + ci, dst);
+        }
+        let m2_neg = (2 * m).saturating_sub(k + w - 1);
+        if let Some(dst) = out.get_mut(m2_neg..m2_neg + w) {
+            (ar - cr)
+                .reverse(simd)
+                .store_aos_slice::<true>((ci - ai).reverse(simd), dst);
+        }
 
         let br = c0r - t2r;
         let bi = c0i - t2i;
         let bi_neg = t2i - c0i;
-        let m_neg = m - k - (w - 1);
-        (br - di)
-            .reverse(simd)
-            .store_aos_slice::<true>((bi_neg - dr).reverse(simd), &mut out[m_neg..m_neg + w]);
-        (br + di).store_aos_slice::<true>(bi - dr, &mut out[m + k..m + k + w]);
+        let m_neg = m.saturating_sub(k + w - 1);
+        if let Some(dst) = out.get_mut(m_neg..m_neg + w) {
+            (br - di)
+                .reverse(simd)
+                .store_aos_slice::<true>((bi_neg - dr).reverse(simd), dst);
+        }
+        if let Some(dst) = out.get_mut(m + k..m + k + w) {
+            (br + di).store_aos_slice::<true>(bi - dr, dst);
+        }
     }
 
     #[inline(always)]
@@ -1212,16 +1415,26 @@ fn radf4_last_strided_inner<S: Simd, F: Float, V: NativeRfftVec<S, F>>(
         k: usize,
     ) {
         let w = V::LANES;
+        let (Some(tw0), Some(tw1), Some(tw2), Some(tw3), Some(tw4), Some(tw5)) = (
+            tw.get(0..w),
+            tw.get(w..2 * w),
+            tw.get(2 * w..3 * w),
+            tw.get(3 * w..4 * w),
+            tw.get(4 * w..5 * w),
+            tw.get(5 * w..6 * w),
+        ) else {
+            return;
+        };
         let (c0r, c1r, c2r, c3r) = V::load_4x_transposed(simd, re_planes);
         let (c0i, c1i, c2i, c3i) = V::load_4x_transposed(simd, im_planes);
 
-        let w1r = V::load(simd, tw, 0);
-        let w1i = V::load(simd, tw, w);
+        let w1r = V::load_slice(simd, tw0);
+        let w1i = V::load_slice(simd, tw1);
         let t1r = c1i.madd(w1i, c1r * w1r);
         let t1i = c1r.nmadd(w1i, c1i * w1r);
 
-        let w3r = V::load(simd, tw, 2 * w);
-        let w3i = V::load(simd, tw, 3 * w);
+        let w3r = V::load_slice(simd, tw2);
+        let w3i = V::load_slice(simd, tw3);
         let t3r = c3i.madd(w3i, c3r * w3r);
         let t3i = c3r.nmadd(w3i, c3i * w3r);
 
@@ -1230,40 +1443,61 @@ fn radf4_last_strided_inner<S: Simd, F: Float, V: NativeRfftVec<S, F>>(
         let dr = t1r - t3r;
         let di = t1i - t3i;
 
-        let w2r = V::load(simd, tw, 4 * w);
-        let w2i = V::load(simd, tw, 5 * w);
+        let w2r = V::load_slice(simd, tw4);
+        let w2i = V::load_slice(simd, tw5);
         let t2r = c2i.madd(w2i, c2r * w2r);
         let t2i = c2r.nmadd(w2i, c2i * w2r);
 
         let ar = c0r + t2r;
         let ai = c0i + t2i;
-        let m2_neg = 2 * m - k - (w - 1);
-        (ar + cr).store(out_re, k);
-        (ai + ci).store(out_im, k);
-        (ar - cr).reverse(simd).store(out_re, m2_neg);
-        (ci - ai).reverse(simd).store(out_im, m2_neg);
+        let m2_neg = (2 * m).saturating_sub(k + w - 1);
+        if let (Some(dr0), Some(di0)) = (out_re.get_mut(k..k + w), out_im.get_mut(k..k + w)) {
+            (ar + cr).store_slice_at(dr0);
+            (ai + ci).store_slice_at(di0);
+        }
+        if let (Some(dr3), Some(di3)) = (
+            out_re.get_mut(m2_neg..m2_neg + w),
+            out_im.get_mut(m2_neg..m2_neg + w),
+        ) {
+            (ar - cr).reverse(simd).store_slice_at(dr3);
+            (ci - ai).reverse(simd).store_slice_at(di3);
+        }
 
         let br = c0r - t2r;
         let bi = c0i - t2i;
         let bi_neg = t2i - c0i;
-        let m_neg = m - k - (w - 1);
-        (br - di).reverse(simd).store(out_re, m_neg);
-        (bi_neg - dr).reverse(simd).store(out_im, m_neg);
-        (br + di).store(out_re, m + k);
-        (bi - dr).store(out_im, m + k);
+        let m_neg = m.saturating_sub(k + w - 1);
+        if let (Some(dr1), Some(di1)) = (
+            out_re.get_mut(m_neg..m_neg + w),
+            out_im.get_mut(m_neg..m_neg + w),
+        ) {
+            (br - di).reverse(simd).store_slice_at(dr1);
+            (bi_neg - dr).reverse(simd).store_slice_at(di1);
+        }
+        if let (Some(dr2), Some(di2)) = (
+            out_re.get_mut(m + k..m + k + w),
+            out_im.get_mut(m + k..m + k + w),
+        ) {
+            (br + di).store_slice_at(dr2);
+            (bi - dr).store_slice_at(di2);
+        }
     }
 
     let k_split = 1 + b_split * w;
-    let split_tw = &last_w[b_split * 6 * w..(b_split + 1) * 6 * w];
+    let Some(split_tw) = last_w.get(b_split * 6 * w..(b_split + 1) * 6 * w) else {
+        return;
+    };
 
     match output {
         ComplexOut::AoS(out) => {
+            let Some(out) = out.get_mut(..=2 * m) else {
+                return;
+            };
             out[0] = dc;
             out[m] = q1_0;
             out[2 * m] = nyq;
             out[half_m] = mid0;
             out[m + half_m] = mid1;
-            let out = &mut out[..=2 * m];
 
             for &(src_re, src_im, b_start, b_end, k_base) in &[
                 (sq0, sq2, 0, b_split, 0),
@@ -1272,55 +1506,80 @@ fn radf4_last_strided_inner<S: Simd, F: Float, V: NativeRfftVec<S, F>>(
                 for b in b_start..b_end {
                     let k = 1 + b * w;
                     let kk = k - k_base;
-                    let tw = &last_w[b * 6 * w..(b + 1) * 6 * w];
-                    butterfly_aos::<S, F, V>(
-                        simd,
-                        &src_re[4 * kk..4 * (kk + w)],
-                        &src_im[4 * kk..4 * (kk + w)],
-                        tw,
-                        out,
-                        m,
-                        k,
-                    );
+                    let (Some(tw), Some(re_p), Some(im_p)) = (
+                        last_w.get(b * 6 * w..(b + 1) * 6 * w),
+                        src_re.get(4 * kk..4 * (kk + w)),
+                        src_im.get(4 * kk..4 * (kk + w)),
+                    ) else {
+                        break;
+                    };
+                    butterfly_aos::<S, F, V>(simd, re_p, im_p, tw, out, m, k);
                 }
             }
             for l in 0..w {
                 let k = k_split + l;
-                let (re_p, im_p) = if k < q_m {
-                    (&sq0[4 * k..4 * k + 4], &sq2[4 * k..4 * k + 4])
+                let (Some(re_p), Some(im_p)) = (if k < q_m {
+                    (sq0.get(4 * k..4 * k + 4), sq2.get(4 * k..4 * k + 4))
                 } else {
                     let kk = k - q_m;
-                    (&sq1[4 * kk..4 * kk + 4], &sq3[4 * kk..4 * kk + 4])
+                    (sq1.get(4 * kk..4 * kk + 4), sq3.get(4 * kk..4 * kk + 4))
+                }) else {
+                    break;
                 };
-                let tw = [
-                    split_tw[l],
-                    split_tw[w + l],
-                    split_tw[2 * w + l],
-                    split_tw[3 * w + l],
-                    split_tw[4 * w + l],
-                    split_tw[5 * w + l],
-                ];
+                let (Some(&t0), Some(&t1), Some(&t2), Some(&t3), Some(&t4), Some(&t5)) = (
+                    split_tw.get(l),
+                    split_tw.get(w + l),
+                    split_tw.get(2 * w + l),
+                    split_tw.get(3 * w + l),
+                    split_tw.get(4 * w + l),
+                    split_tw.get(5 * w + l),
+                ) else {
+                    break;
+                };
+                let tw = [t0, t1, t2, t3, t4, t5];
                 let (y0, y1, y2, y3) = radf4_last_scalar_planes(re_p, im_p, &tw);
-                out[k] = y0;
-                out[m - k] = y1;
-                out[m + k] = y2;
-                out[2 * m - k] = y3;
+                if let Some(slot) = out.get_mut(k) {
+                    *slot = y0;
+                }
+                if let Some(slot) = out.get_mut(m.saturating_sub(k)) {
+                    *slot = y1;
+                }
+                if let Some(slot) = out.get_mut(m + k) {
+                    *slot = y2;
+                }
+                if let Some(slot) = out.get_mut((2 * m).saturating_sub(k)) {
+                    *slot = y3;
+                }
             }
             for (t_idx, k) in (1 + n_vec * w..half_m).enumerate() {
-                let kk = k - q_m;
-                let tw = &last_w[tail_w_off + t_idx * 6..tail_w_off + t_idx * 6 + 6];
-                let (y0, y1, y2, y3) = radf4_last_scalar_planes(
-                    &sq1[4 * kk..4 * kk + 4],
-                    &sq3[4 * kk..4 * kk + 4],
-                    tw,
-                );
-                out[k] = y0;
-                out[m - k] = y1;
-                out[m + k] = y2;
-                out[2 * m - k] = y3;
+                let kk = k.saturating_sub(q_m);
+                let (Some(tw), Some(re_p), Some(im_p)) = (
+                    last_w.get(tail_w_off + t_idx * 6..tail_w_off + t_idx * 6 + 6),
+                    sq1.get(4 * kk..4 * kk + 4),
+                    sq3.get(4 * kk..4 * kk + 4),
+                ) else {
+                    break;
+                };
+                let (y0, y1, y2, y3) = radf4_last_scalar_planes(re_p, im_p, tw);
+                if let Some(slot) = out.get_mut(k) {
+                    *slot = y0;
+                }
+                if let Some(slot) = out.get_mut(m.saturating_sub(k)) {
+                    *slot = y1;
+                }
+                if let Some(slot) = out.get_mut(m + k) {
+                    *slot = y2;
+                }
+                if let Some(slot) = out.get_mut((2 * m).saturating_sub(k)) {
+                    *slot = y3;
+                }
             }
         }
         ComplexOut::SoA(out_re, out_im) => {
+            let (Some(out_re), Some(out_im)) = (out_re.get_mut(..=2 * m), out_im.get_mut(..=2 * m))
+            else {
+                return;
+            };
             out_re[0] = dc.re;
             out_im[0] = dc.im;
             out_re[m] = q1_0.re;
@@ -1331,8 +1590,6 @@ fn radf4_last_strided_inner<S: Simd, F: Float, V: NativeRfftVec<S, F>>(
             out_im[half_m] = mid0.im;
             out_re[m + half_m] = mid1.re;
             out_im[m + half_m] = mid1.im;
-            let out_re = &mut out_re[..=2 * m];
-            let out_im = &mut out_im[..=2 * m];
 
             for &(src_re, src_im, b_start, b_end, k_base) in &[
                 (sq0, sq2, 0, b_split, 0),
@@ -1341,61 +1598,85 @@ fn radf4_last_strided_inner<S: Simd, F: Float, V: NativeRfftVec<S, F>>(
                 for b in b_start..b_end {
                     let k = 1 + b * w;
                     let kk = k - k_base;
-                    let tw = &last_w[b * 6 * w..(b + 1) * 6 * w];
-                    butterfly_soa::<S, F, V>(
-                        simd,
-                        &src_re[4 * kk..4 * (kk + w)],
-                        &src_im[4 * kk..4 * (kk + w)],
-                        tw,
-                        out_re,
-                        out_im,
-                        m,
-                        k,
-                    );
+                    let (Some(tw), Some(re_p), Some(im_p)) = (
+                        last_w.get(b * 6 * w..(b + 1) * 6 * w),
+                        src_re.get(4 * kk..4 * (kk + w)),
+                        src_im.get(4 * kk..4 * (kk + w)),
+                    ) else {
+                        break;
+                    };
+                    butterfly_soa::<S, F, V>(simd, re_p, im_p, tw, out_re, out_im, m, k);
                 }
             }
             for l in 0..w {
                 let k = k_split + l;
-                let (re_p, im_p) = if k < q_m {
-                    (&sq0[4 * k..4 * k + 4], &sq2[4 * k..4 * k + 4])
+                let (Some(re_p), Some(im_p)) = (if k < q_m {
+                    (sq0.get(4 * k..4 * k + 4), sq2.get(4 * k..4 * k + 4))
                 } else {
                     let kk = k - q_m;
-                    (&sq1[4 * kk..4 * kk + 4], &sq3[4 * kk..4 * kk + 4])
+                    (sq1.get(4 * kk..4 * kk + 4), sq3.get(4 * kk..4 * kk + 4))
+                }) else {
+                    break;
                 };
-                let tw = [
-                    split_tw[l],
-                    split_tw[w + l],
-                    split_tw[2 * w + l],
-                    split_tw[3 * w + l],
-                    split_tw[4 * w + l],
-                    split_tw[5 * w + l],
-                ];
+                let (Some(&t0), Some(&t1), Some(&t2), Some(&t3), Some(&t4), Some(&t5)) = (
+                    split_tw.get(l),
+                    split_tw.get(w + l),
+                    split_tw.get(2 * w + l),
+                    split_tw.get(3 * w + l),
+                    split_tw.get(4 * w + l),
+                    split_tw.get(5 * w + l),
+                ) else {
+                    break;
+                };
+                let tw = [t0, t1, t2, t3, t4, t5];
                 let (y0, y1, y2, y3) = radf4_last_scalar_planes(re_p, im_p, &tw);
-                out_re[k] = y0.re;
-                out_im[k] = y0.im;
-                out_re[m - k] = y1.re;
-                out_im[m - k] = y1.im;
-                out_re[m + k] = y2.re;
-                out_im[m + k] = y2.im;
-                out_re[2 * m - k] = y3.re;
-                out_im[2 * m - k] = y3.im;
+                if let (Some(r), Some(i)) = (out_re.get_mut(k), out_im.get_mut(k)) {
+                    *r = y0.re;
+                    *i = y0.im;
+                }
+                let mk = m.saturating_sub(k);
+                if let (Some(r), Some(i)) = (out_re.get_mut(mk), out_im.get_mut(mk)) {
+                    *r = y1.re;
+                    *i = y1.im;
+                }
+                if let (Some(r), Some(i)) = (out_re.get_mut(m + k), out_im.get_mut(m + k)) {
+                    *r = y2.re;
+                    *i = y2.im;
+                }
+                let m2k = (2 * m).saturating_sub(k);
+                if let (Some(r), Some(i)) = (out_re.get_mut(m2k), out_im.get_mut(m2k)) {
+                    *r = y3.re;
+                    *i = y3.im;
+                }
             }
             for (t_idx, k) in (1 + n_vec * w..half_m).enumerate() {
-                let kk = k - q_m;
-                let tw = &last_w[tail_w_off + t_idx * 6..tail_w_off + t_idx * 6 + 6];
-                let (y0, y1, y2, y3) = radf4_last_scalar_planes(
-                    &sq1[4 * kk..4 * kk + 4],
-                    &sq3[4 * kk..4 * kk + 4],
-                    tw,
-                );
-                out_re[k] = y0.re;
-                out_im[k] = y0.im;
-                out_re[m - k] = y1.re;
-                out_im[m - k] = y1.im;
-                out_re[m + k] = y2.re;
-                out_im[m + k] = y2.im;
-                out_re[2 * m - k] = y3.re;
-                out_im[2 * m - k] = y3.im;
+                let kk = k.saturating_sub(q_m);
+                let (Some(tw), Some(re_p), Some(im_p)) = (
+                    last_w.get(tail_w_off + t_idx * 6..tail_w_off + t_idx * 6 + 6),
+                    sq1.get(4 * kk..4 * kk + 4),
+                    sq3.get(4 * kk..4 * kk + 4),
+                ) else {
+                    break;
+                };
+                let (y0, y1, y2, y3) = radf4_last_scalar_planes(re_p, im_p, tw);
+                if let (Some(r), Some(i)) = (out_re.get_mut(k), out_im.get_mut(k)) {
+                    *r = y0.re;
+                    *i = y0.im;
+                }
+                let mk = m.saturating_sub(k);
+                if let (Some(r), Some(i)) = (out_re.get_mut(mk), out_im.get_mut(mk)) {
+                    *r = y1.re;
+                    *i = y1.im;
+                }
+                if let (Some(r), Some(i)) = (out_re.get_mut(m + k), out_im.get_mut(m + k)) {
+                    *r = y2.re;
+                    *i = y2.im;
+                }
+                let m2k = (2 * m).saturating_sub(k);
+                if let (Some(r), Some(i)) = (out_re.get_mut(m2k), out_im.get_mut(m2k)) {
+                    *r = y3.re;
+                    *i = y3.im;
+                }
             }
         }
         ComplexOut::Interleaved(_) => unreachable!("Rfft::forward only outputs AoS or SoA"),

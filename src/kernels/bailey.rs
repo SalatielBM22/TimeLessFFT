@@ -877,20 +877,31 @@ fn twiddle_transpose_scatter<S: Simd, F: Float, V: SimdVec<S, F>>(
             let mut tr = [V::splat(simd, F::ZERO); 8];
             let mut ti = [V::splat(simd, F::ZERO); 8];
 
+            if lanes > 8 {
+                return;
+            }
             for k1_blk in 0..r_blks {
                 let k1_base = k1_blk * lanes;
                 let k_hi = k1_base >> tw_lo_bits;
                 let k_lo_base = k1_base & lo_mask;
-                let (whi_r, whi_i) =
-                    load_pair::<S, F, V>(simd, &tw_hi_blk[k_hi * pair..(k_hi + 1) * pair]);
+                let Some(whi_s) = tw_hi_blk.get(k_hi * pair..(k_hi + 1) * pair) else {
+                    break;
+                };
+                let (whi_r, whi_i) = load_pair::<S, F, V>(simd, whi_s);
 
                 let tile_off = k1_base * pair;
-                let tile_src = &col_out[tile_off..tile_off + lanes * pair];
-                let tile_tw_lo = &tw_lo_blk[k_lo_base * pair..(k_lo_base + lanes) * pair];
+                let Some(tile_src) = col_out.get(tile_off..tile_off + lanes * pair) else {
+                    break;
+                };
+                let Some(tile_tw_lo) = tw_lo_blk.get(k_lo_base * pair..(k_lo_base + lanes) * pair)
+                else {
+                    break;
+                };
                 for (l, (c_pair, wlo_pair)) in tile_src
                     .chunks_exact(pair)
                     .zip(tile_tw_lo.chunks_exact(pair))
                     .enumerate()
+                    .take(8)
                 {
                     let (cr, ci) = load_pair::<S, F, V>(simd, c_pair);
                     let (wlo_r, wlo_i) = load_pair::<S, F, V>(simd, wlo_pair);
@@ -904,10 +915,10 @@ fn twiddle_transpose_scatter<S: Simd, F: Float, V: SimdVec<S, F>>(
                 V::transpose_square(simd, &mut ti[..lanes]);
 
                 let dst_base = k1_blk * row_group_stride + n2 * pair;
-                for (l, dst) in bailey_buf[dst_base..dst_base + lanes * pair]
-                    .chunks_exact_mut(pair)
-                    .enumerate()
-                {
+                let Some(dst_tile) = bailey_buf.get_mut(dst_base..dst_base + lanes * pair) else {
+                    break;
+                };
+                for (l, dst) in dst_tile.chunks_exact_mut(pair).enumerate().take(8) {
                     store_pair::<S, F, V>((tr[l], ti[l]), dst);
                 }
             }
