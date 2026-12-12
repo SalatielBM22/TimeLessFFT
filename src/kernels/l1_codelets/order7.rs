@@ -248,7 +248,8 @@ fn order7_lane8_pass1_r4x4<S: Simd, F: Float, V: SimdVec<S, F>, L: Fn(usize) -> 
 
 /// Zero-spill 4x4 Radix-4 decomposition of the 16-point first pass for `order = 7` (`N = 128`,
 /// `V::LANES == 4`, `f64x4`), holding at most 8-10 YMM registers live instead of 32 YMM.
-#[inline(always)]
+#[cfg_attr(target_arch = "x86_64", inline(never))]
+#[cfg_attr(not(target_arch = "x86_64"), inline(always))]
 fn order7_lane4_pass1_r4x4<
     const J: usize,
     S: Simd,
@@ -263,69 +264,74 @@ fn order7_lane4_pass1_r4x4<
     tmp_r: &mut [F; 128],
     tmp_i: &mut [F; 128],
 ) {
-    // Sub-pass 1a: store 16x4 complex intermediate in mid[0..64]
-    for r0 in 0..4 {
-        let t = bfly4_fwd::<S, F, V>(
-            load_row(r0),
-            load_row(r0 + 4),
-            load_row(r0 + 8),
-            load_row(r0 + 12),
-        );
-        for (k0, &(tr, ti)) in t.iter().enumerate() {
-            let off = (k0 * 4 + r0) * 4;
-            tr.store_slice_at(&mut mid_r[off..off + 4]);
-            ti.store_slice_at(&mut mid_i[off..off + 4]);
-        }
-    }
-    // Sub-pass 1b: store Y[0..16] into mid[64..128]
-    for k0 in 0..4 {
-        let ld_mid = |r0: usize| {
-            let off = (k0 * 4 + r0) * 4;
-            (
-                V::load_slice(simd, &mid_r[off..off + 4]),
-                V::load_slice(simd, &mid_i[off..off + 4]),
-            )
-        };
-        let x0 = ld_mid(0);
-        let x1 = cmul_w16::<S, F, V>(simd, ld_mid(1), k0);
-        let x2 = cmul_w16::<S, F, V>(simd, ld_mid(2), 2 * k0);
-        let x3 = cmul_w16::<S, F, V>(simd, ld_mid(3), 3 * k0);
-        let y = bfly4_fwd::<S, F, V>(x0, x1, x2, x3);
-        for (k1, &(yr, yi)) in y.iter().enumerate() {
-            let off = 64 + (k1 * 4 + k0) * 4;
-            yr.store_slice_at(&mut mid_r[off..off + 4]);
-            yi.store_slice_at(&mut mid_i[off..off + 4]);
-        }
-    }
-    // 4x4 transpose each block b in 0..4 from mid[64..] -> tmp
-    for b in 0..4 {
-        let p = b * 4;
-        let moff = 64 + p * 4;
-        let (r0, r1, r2, r3) = V::transpose_4x4(
-            simd,
-            V::load_slice(simd, &mid_r[moff..moff + 4]),
-            V::load_slice(simd, &mid_r[moff + 4..moff + 8]),
-            V::load_slice(simd, &mid_r[moff + 8..moff + 12]),
-            V::load_slice(simd, &mid_r[moff + 12..moff + 16]),
-        );
-        let (i0, i1, i2, i3) = V::transpose_4x4(
-            simd,
-            V::load_slice(simd, &mid_i[moff..moff + 4]),
-            V::load_slice(simd, &mid_i[moff + 4..moff + 8]),
-            V::load_slice(simd, &mid_i[moff + 8..moff + 12]),
-            V::load_slice(simd, &mid_i[moff + 12..moff + 16]),
-        );
-        let base = J * 16 + p;
-        r0.store_slice_at(&mut tmp_r[base..base + 4]);
-        r1.store_slice_at(&mut tmp_r[base + 16..base + 20]);
-        r2.store_slice_at(&mut tmp_r[base + 32..base + 36]);
-        r3.store_slice_at(&mut tmp_r[base + 48..base + 52]);
+    simd.vectorize(
+        #[inline(always)]
+        || {
+            // Sub-pass 1a: store 16x4 complex intermediate in mid[0..64]
+            for r0 in 0..4 {
+                let t = bfly4_fwd::<S, F, V>(
+                    load_row(r0),
+                    load_row(r0 + 4),
+                    load_row(r0 + 8),
+                    load_row(r0 + 12),
+                );
+                for (k0, &(tr, ti)) in t.iter().enumerate() {
+                    let off = (k0 * 4 + r0) * 4;
+                    tr.store_slice_at(&mut mid_r[off..off + 4]);
+                    ti.store_slice_at(&mut mid_i[off..off + 4]);
+                }
+            }
+            // Sub-pass 1b: store Y[0..16] into mid[64..128]
+            for k0 in 0..4 {
+                let ld_mid = |r0: usize| {
+                    let off = (k0 * 4 + r0) * 4;
+                    (
+                        V::load_slice(simd, &mid_r[off..off + 4]),
+                        V::load_slice(simd, &mid_i[off..off + 4]),
+                    )
+                };
+                let x0 = ld_mid(0);
+                let x1 = cmul_w16::<S, F, V>(simd, ld_mid(1), k0);
+                let x2 = cmul_w16::<S, F, V>(simd, ld_mid(2), 2 * k0);
+                let x3 = cmul_w16::<S, F, V>(simd, ld_mid(3), 3 * k0);
+                let y = bfly4_fwd::<S, F, V>(x0, x1, x2, x3);
+                for (k1, &(yr, yi)) in y.iter().enumerate() {
+                    let off = 64 + (k1 * 4 + k0) * 4;
+                    yr.store_slice_at(&mut mid_r[off..off + 4]);
+                    yi.store_slice_at(&mut mid_i[off..off + 4]);
+                }
+            }
+            // 4x4 transpose each block b in 0..4 from mid[64..] -> tmp
+            for b in 0..4 {
+                let p = b * 4;
+                let moff = 64 + p * 4;
+                let (r0, r1, r2, r3) = V::transpose_4x4(
+                    simd,
+                    V::load_slice(simd, &mid_r[moff..moff + 4]),
+                    V::load_slice(simd, &mid_r[moff + 4..moff + 8]),
+                    V::load_slice(simd, &mid_r[moff + 8..moff + 12]),
+                    V::load_slice(simd, &mid_r[moff + 12..moff + 16]),
+                );
+                let (i0, i1, i2, i3) = V::transpose_4x4(
+                    simd,
+                    V::load_slice(simd, &mid_i[moff..moff + 4]),
+                    V::load_slice(simd, &mid_i[moff + 4..moff + 8]),
+                    V::load_slice(simd, &mid_i[moff + 8..moff + 12]),
+                    V::load_slice(simd, &mid_i[moff + 12..moff + 16]),
+                );
+                let base = J * 16 + p;
+                r0.store_slice_at(&mut tmp_r[base..base + 4]);
+                r1.store_slice_at(&mut tmp_r[base + 16..base + 20]);
+                r2.store_slice_at(&mut tmp_r[base + 32..base + 36]);
+                r3.store_slice_at(&mut tmp_r[base + 48..base + 52]);
 
-        i0.store_slice_at(&mut tmp_i[base..base + 4]);
-        i1.store_slice_at(&mut tmp_i[base + 16..base + 20]);
-        i2.store_slice_at(&mut tmp_i[base + 32..base + 36]);
-        i3.store_slice_at(&mut tmp_i[base + 48..base + 52]);
-    }
+                i0.store_slice_at(&mut tmp_i[base..base + 4]);
+                i1.store_slice_at(&mut tmp_i[base + 16..base + 20]);
+                i2.store_slice_at(&mut tmp_i[base + 32..base + 36]);
+                i3.store_slice_at(&mut tmp_i[base + 48..base + 52]);
+            }
+        },
+    )
 }
 
 #[inline(always)]
