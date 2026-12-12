@@ -168,7 +168,7 @@ assert_eq!(fft.selected_schedule_name(), fft_cached.selected_schedule_name());
 | `RFFT f32` | 1024 | `1,016.0` / `1,027.0` (`1.01×`) | `6,307.0` / `6,462.0` (`1.02×`) |
 | `RFFT f64` | 1024 | `1,648.0` / `2,033.0` (`1.23×`) | `13,846.0` / `14,385.0` (`1.04×`) |
 
-Full `N = 64..4096` tables & API-vs-native separation: [Ryzen 2300U Zen 1 (`latency_and_native_mode.md`)](docs/benchmarks/hosts/ryzen-2300u-zen1-avx2/latency_and_native_mode.md) and [Cortex-A78 NEON (`latency_and_native_mode.md`)](docs/benchmarks/hosts/cortex-a78-neon-128bit/latency_and_native_mode.md).
+Full `N = 64..4096` tables & API-vs-native separation: [Ryzen 2300U Zen 1 (`latency_and_native_mode.md`)](https://github.com/SalatielBM22/TimeLessFFT/blob/main/docs/benchmarks/hosts/ryzen-2300u-zen1-avx2/latency_and_native_mode.md) and [Cortex-A78 NEON (`latency_and_native_mode.md`)](https://github.com/SalatielBM22/TimeLessFFT/blob/main/docs/benchmarks/hosts/cortex-a78-neon-128bit/latency_and_native_mode.md).
 
 ## Verification & Metrology
 

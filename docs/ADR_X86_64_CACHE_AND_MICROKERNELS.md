@@ -14,7 +14,7 @@ Forensic benchmarking and disassembly on `main` (`1d6aa0f`) across Intel Xeon 69
 2. **Bailey 256-bit L1d Overflow on Zen 1 (originally `src/kernels/bailey.rs`, now `src/kernels/bailey/`)**:
    - On 256-bit targets, `BaileyState` allocated `5` scratch buffers (`B = 4` gather batching = `5 × 16 KiB = 80 KiB` at `N = 65536`), overflowing Zen 1's 32 KiB L1d (and Xeon's 48 KiB L1d) while also executing `VertStage::Radix8` with YMM spills. Consequently, Bailey regressed on Zen 1 (`CFFT f32`: `18.2 → 14.9 → 13.5 GFLOPS`; `CFFT f64`: `9.7 → 5.9 GFLOPS`).
 3. **16-YMM Register Saturation, GPR Spills (9-way `.zip()`), and `vzeroupper` Bloat**:
-   - `llvm-objdump` / `check_asm.py` on `SalatielPC` measured `562–602` spills (`103` YMM spills in `execute_stockham_cfft_256<f64>`), `1048–1080 B` frames, and `122–150` `vzeroupper` instructions (including non-inlined `Zip::new` calls and cold panic pads).
+   - `llvm-objdump` / `check_asm.py` on the pinned Zen 1 host measured `562–602` spills (`103` YMM spills in `execute_stockham_cfft_256<f64>`), `1048–1080 B` frames, and `122–150` `vzeroupper` instructions (including non-inlined `Zip::new` calls and cold panic pads).
    - `radix8_first_256` / `radix8_last_256` held 8 complex vectors (`16 YMM`) plus twiddles and constants, exceeding x86-64's 16 YMM registers.
    - `l1_codelets` (`order = 7`, `N = 128`) loaded 16 complex vectors (`32 YMM`) simultaneously.
    - `execute_stockham_cfft_256` and `execute_stockham_cfft_256_rfft_fused` only dispatched `radix4_stage_256` in their intermediate loops, silently ignoring `StageType::Radix8`.
@@ -60,7 +60,7 @@ Building directly on PR #29, PR #30 and PR #31 completed modular decomposition, 
 | :--- | :--- | :--- | :--- |
 | **H1** | Lower `stockham_256_limit_f64`: `16 → 14` | Regressed Zen 1 outside A/A band (`16k`: `-7.3%`, `32k`: `-9.3%`) | Rejected & reverted |
 | **H2** | Harden 4K-aliasing (`±256 B`, `CFFT_COLOR_SLOTS = 16`, `+192 B` quadrant guards) + `+64 B` quadrant read-stride padding in `radix256/stockham.rs` | Improved `CFFT f64 4k..32k` by `+3.7%..+7.9%` vs. `PFFFT`/`zldsp_fft` on AMD Zen 1 and EPYC 7763 | **Accepted** (gated by `use_stockham_quad_pad`) |
-| **H3** | Split `execute_bailey_b1`/`b2` + inline `_inner` helpers | Reduced `b1` (`f64`) stack/GPR spills, but inflated `b2` (`f32`) to `2995` insns / `221` YMM spills and regressed `64k` (`0.731×` PFFFT) | Rejected & reverted |
+| **H3** | Split `execute_bailey_b1`/`b2` + inline `_inner` helpers | Reduced `b1` (`f64`) spills, but inflated `b2` (`f32`) to `2995` insns / `221` YMM spills and regressed `64k` (`0.731×` PFFFT) | Rejected & reverted |
 | **H4** | Outline `order8_lane8_pass{1,2}_block` (`inline(never)` + `simd.vectorize`) | Cut stack `2024 B → 992 B`, but `4×` call + `vzeroupper` regressed `N = 256` by `~-7.5%` on `v3` and `+sse4.2` | Rejected & reverted |
 | **H4b** | `order = 9` (`N = 512`, `radix8_first_256` `eta = 0.37`) | 256-bit Stockham lacks Radix-2; `order = 9` structurally requires one Radix-8 stage (`3+2+2+2`), and untwiddled `Radix8FirstPass` is strictly lightest | Documented |
 | **H5** | Safe interleaved `f32x8` (`4×4×4` DIF) L1 codelet (`l1_codelets/order6_interleaved.rs`) for `CFFT f32 N = 64` | Raised `eta_vec` `0.530 → 0.619`, cut `vperm2f128`/shuffles (`32 → 24`, `122 → 96`); **`+35.3%..+38.0%`** on Zen 1, **`1.922×`** PFFFT on EPYC 7763 | **Accepted** (`use_x86_interleaved_order6`) |
