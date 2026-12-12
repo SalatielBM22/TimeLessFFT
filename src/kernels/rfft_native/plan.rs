@@ -142,8 +142,13 @@ pub(crate) struct NativeRfftPlan<F: Float> {
 }
 
 impl<F: Float> NativeRfftPlan<F> {
+    #[allow(dead_code)]
     pub(crate) fn new(order: usize, lanes: usize) -> Option<Self> {
-        if !(NATIVE_RFFT_MIN_ORDER..=native_rfft_max_order::<F>()).contains(&order) {
+        Self::new_with_max_order(order, lanes, native_rfft_max_order::<F>())
+    }
+
+    pub(crate) fn new_with_max_order(order: usize, lanes: usize, max_order: usize) -> Option<Self> {
+        if !(NATIVE_RFFT_MIN_ORDER..=max_order).contains(&order) {
             return None;
         }
         let n = 1usize << order;

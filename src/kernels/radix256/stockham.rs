@@ -678,11 +678,12 @@ pub(crate) fn execute_stockham_cfft_256<
     let all_r4_after_first = stages[1..]
         .iter()
         .all(|s| matches!(s, StageType::Radix4 | StageType::Radix4LastPass));
-    let q_pad = if all_r4_after_first && half_n * F::BYTE_SIZE >= 4096 {
-        64 / F::BYTE_SIZE
-    } else {
-        0
-    };
+    let q_pad =
+        if state.use_stockham_quad_pad && all_r4_after_first && half_n * F::BYTE_SIZE >= 4096 {
+            64 / F::BYTE_SIZE
+        } else {
+            0
+        };
     let q_stride = half_n + q_pad;
 
     let mut width = match stages[0] {

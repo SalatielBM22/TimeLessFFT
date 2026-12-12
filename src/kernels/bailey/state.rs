@@ -16,9 +16,8 @@ pub(super) enum VertStage {
     Radix4,
 }
 
-fn plan_vert_stages(order: usize) -> Vec<VertStage> {
+fn plan_vert_stages(order: usize, policy: crate::plan::tuning::BaileyVertPolicy) -> Vec<VertStage> {
     let mut stages = Vec::new();
-    let policy = crate::plan::tuning::current_tuning().bailey_vert_policy;
     if matches!(
         policy,
         crate::plan::tuning::BaileyVertPolicy::X86ZeroSpillRadix4
@@ -154,22 +153,31 @@ pub(crate) struct BaileyState<F: Float> {
     /// Intermediate transposed buffer of size `(R / lanes) * row_group_stride`.
     pub(super) bailey_buf: Vec<F>,
     /// Effective 256-bit column batch factor (`1`, `2`, or `4`), clamped to fit L1d.
-    pub(super) batch_256: usize,
+    pub(crate) batch_256: usize,
     /// L1-resident scratch buffers, each `2 * max(R, C) * lanes`.
     pub(super) l1_scratch: Vec<F>,
 }
 
 impl<F: Float> BaileyState<F> {
+    #[allow(dead_code)]
     pub(crate) fn new(order: usize, lanes: usize) -> Self {
+        Self::new_with_tuning(order, lanes, crate::plan::tuning::detected_tuning())
+    }
+
+    pub(crate) fn new_with_tuning(
+        order: usize,
+        lanes: usize,
+        tuning: crate::plan::tuning::ArchTuning,
+    ) -> Self {
         let r_order = order / 2;
         let c_order = order - r_order;
         let r = 1usize << r_order;
         let c = 1usize << c_order;
         let n = 1usize << order;
 
-        let r_stages = plan_vert_stages(r_order);
+        let r_stages = plan_vert_stages(r_order, tuning.bailey_vert_policy);
         let (r_w, r_w_strides) = build_vert_twiddles::<F>(&r_stages);
-        let c_stages = plan_vert_stages(c_order);
+        let c_stages = plan_vert_stages(c_order, tuning.bailey_vert_policy);
         let (c_w, c_w_strides) = build_vert_twiddles::<F>(&c_stages);
 
         let table = SplitTable::new(n, n >> 3, F::IS_F32);
@@ -209,12 +217,12 @@ impl<F: Float> BaileyState<F> {
         let row_group_stride = c * pair + pad;
         let r_blks = r / lanes;
         let pair_blocks = (lanes * 2 * F::BYTE_SIZE) < 64;
-        let tuning = crate::plan::tuning::current_tuning();
         let buf_bytes = max_rc * pair * F::BYTE_SIZE;
-        // Clamp 256-bit batch size so `(B + 1)` scratch buffers fit in 32 KiB L1d:
-        // - buf_bytes <= 8 KiB (N <= 16384): B = 2 -> 3 * 8 KiB = 24 KiB <= 32 KiB L1d.
-        // - buf_bytes >= 16 KiB (N >= 32768): B = 1 -> 2 * 16 KiB = 32 KiB (vs 5 * 16 KiB = 80 KiB!).
-        let batch_256 = if tuning.bailey_256_batch <= 2 {
+        // Clamp 256-bit batch size so `(B + 1)` scratch buffers fit in 32 KiB L1d,
+        // unless `bailey_256_batch_force` is set by an explicit/measured schedule.
+        let batch_256 = if tuning.bailey_256_batch_force {
+            tuning.bailey_256_batch.clamp(1, 4)
+        } else if tuning.bailey_256_batch <= 2 {
             if 3 * buf_bytes <= 24_576 {
                 tuning.bailey_256_batch
             } else {

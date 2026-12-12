@@ -6,6 +6,10 @@ use fearless_simd::Level;
 use super::{FloatSimdSealed, detect_level};
 use crate::error::{FftError, check_len, check_order, panic_fft_error};
 use crate::plan::CfftState;
+#[cfg(feature = "std")]
+use crate::plan::measure::measure_cfft_schedule;
+use crate::plan::tuning::{ArchTuning, detected_tuning};
+use crate::plan::wisdom::{CfftSchedule, PlanMode, Wisdom, WisdomKey};
 use crate::types::{Complex, ComplexIn, ComplexOut, Float};
 
 /// Complex-to-complex power-of-two FFT (`Cfft<f32>` or `Cfft<f64>`).
@@ -45,11 +49,71 @@ where
 
     /// Fallibly create a new `Cfft` plan of size `1 << order` with an explicit SIMD [`Level`].
     pub fn try_with_level(order: usize, level: Level) -> Result<Self, FftError> {
+        Self::try_with_plan(order, level, PlanMode::Deterministic, None)
+    }
+
+    /// Create a new `Cfft` plan with an explicit SIMD [`Level`], [`PlanMode`], and optional [`Wisdom`].
+    ///
+    /// # Panics
+    /// Panics if `order > MAX_FFT_ORDER`. Prefer [`Cfft::try_with_plan`] for fallible construction.
+    pub fn with_plan(
+        order: usize,
+        level: Level,
+        mode: PlanMode,
+        wisdom: Option<&mut Wisdom>,
+    ) -> Self {
+        Self::try_with_plan(order, level, mode, wisdom).unwrap_or_else(|e| panic_fft_error(e))
+    }
+
+    /// Fallibly create a new `Cfft` plan with an explicit SIMD [`Level`], [`PlanMode`],
+    /// and optional host-scoped [`Wisdom`] cache.
+    pub fn try_with_plan(
+        order: usize,
+        level: Level,
+        mode: PlanMode,
+        wisdom: Option<&mut Wisdom>,
+    ) -> Result<Self, FftError> {
+        check_order(order, 0)?;
+        let base_tuning = detected_tuning();
+        let key = WisdomKey::for_cfft::<F>(order, level);
+
+        if let Some(cached) = wisdom.as_deref().and_then(|w| w.get_cfft(key)) {
+            let tuning = cached.apply_to_tuning::<F>(order, base_tuning);
+            return Self::try_from_tuning(order, level, tuning, cached);
+        }
+
+        let chosen = match mode {
+            PlanMode::Deterministic => CfftSchedule::Default,
+            #[cfg(feature = "std")]
+            PlanMode::Measure => {
+                let measured = measure_cfft_schedule::<F>(order, level, base_tuning);
+                if let Some(w) = wisdom {
+                    w.insert_cfft(key, measured);
+                }
+                measured
+            }
+        };
+        let tuning = chosen.apply_to_tuning::<F>(order, base_tuning);
+        Self::try_from_tuning(order, level, tuning, chosen)
+    }
+
+    pub(crate) fn try_from_tuning(
+        order: usize,
+        level: Level,
+        tuning: ArchTuning,
+        _schedule: CfftSchedule,
+    ) -> Result<Self, FftError> {
         check_order(order, 0)?;
         Ok(Self {
-            state: CfftState::new(order, level),
+            state: CfftState::new_with_tuning(order, level, tuning),
             level,
         })
+    }
+
+    /// Returns the human-readable identifier of the internal execution schedule selected for this plan.
+    #[inline]
+    pub fn selected_schedule_name(&self) -> &'static str {
+        self.state.schedule_name
     }
 
     #[inline]

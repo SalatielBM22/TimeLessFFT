@@ -192,6 +192,7 @@ pub(crate) fn execute_cfft_order_6_256<
     w: &[F],
     input: &ComplexIn<'_, F>,
     output: &mut ComplexOut<'_, F>,
+    use_interleaved: bool,
 ) {
     let w: &[F; 112] = (&w[..112]).try_into().unwrap();
     if V::LANES == 8 {
@@ -206,7 +207,7 @@ pub(crate) fn execute_cfft_order_6_256<
             (ComplexIn::AoS(inp), ComplexOut::AoS(out)) => {
                 #[cfg(target_arch = "x86_64")]
                 if F::IS_F32
-                    && crate::plan::tuning::current_tuning().use_x86_interleaved_order6
+                    && use_interleaved
                     && let (Some(inp32), Some(out32)) = (
                         F::as_complex_f32_slice(inp),
                         F::as_complex_f32_slice_mut(out),

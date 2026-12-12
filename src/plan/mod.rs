@@ -6,8 +6,12 @@
 //! Direct port of `zldsp_fft_common_init.hpp` and `zldsp_fft_common_system.hpp`.
 
 pub(crate) mod constants;
+#[cfg(feature = "std")]
+pub(crate) mod measure;
+pub(crate) mod microarch;
 pub(crate) mod tuning;
 pub(crate) mod twiddle;
+pub(crate) mod wisdom;
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -100,6 +104,9 @@ pub(crate) struct CfftState<F: Float> {
     pub transpose_tile_stride: usize,
     pub radix4_digit_reversal: Vec<usize>,
     pub bailey: Option<BaileyState<F>>,
+    pub use_x86_interleaved_order6: bool,
+    pub use_stockham_quad_pad: bool,
+    pub schedule_name: &'static str,
 }
 
 fn generate_stockham_w<F: Float>(stages: &[StageType], lanes: usize) -> (Vec<F>, Vec<usize>) {
@@ -169,6 +176,7 @@ fn init_stockham_cfft_state<F: Float>(
     order: usize,
     lanes: usize,
     use_256: bool,
+    allow_r16: bool,
 ) -> (Vec<StageType>, Vec<F>, Vec<usize>, usize) {
     if order < 4 {
         (Vec::new(), Vec::new(), Vec::new(), 0)
@@ -189,7 +197,7 @@ fn init_stockham_cfft_state<F: Float>(
         // - 256-bit (x86-64 AVX2/AVX-512, 16 YMM / 12-way L1D) & f64:
         //   * {R8, R4} schedule (avoids 32-YMM Radix16FirstPass spills and eliminates extra R4
         //     memory passes on orders 9, 11, 12, 14).
-        let allow_r16 = crate::plan::tuning::current_tuning().allow_128_radix16_first;
+        let _ = allow_r16;
         let mut stages = Vec::new();
         if (use_256 && order == 7) || (!use_256 && allow_r16 && F::IS_F32 && order == 7) {
             stages.push(StageType::Radix16FirstPass);
@@ -329,7 +337,16 @@ fn init_radix4_digit_reversal(num_micro_ffts: usize, num_macro_stages: usize) ->
 }
 
 impl<F: Float> CfftState<F> {
+    #[allow(dead_code)]
     pub(crate) fn new(cfft_order: usize, level: Level) -> Self {
+        Self::new_with_tuning(cfft_order, level, tuning::detected_tuning())
+    }
+
+    pub(crate) fn new_with_tuning(
+        cfft_order: usize,
+        level: Level,
+        tuning: tuning::ArchTuning,
+    ) -> Self {
         let cfft_size = 1usize << cfft_order;
         let use_256 = level_uses_256(level);
         let (max_l1_order, hybrid_switch_order) = get_hybrid_order_thresholds::<F>();
@@ -338,7 +355,7 @@ impl<F: Float> CfftState<F> {
         // On 256-bit x86-64 (AVX2/AVX-512), use Stockham through the tuned cutoff
         // (default: order < 15 for f32, order < 16 for f64 so N = 32768 stays in L2-resident
         // Stockham), then transition directly to 256-bit Bailey 4-Step (2 memory passes).
-        let tuning = tuning::current_tuning();
+        let _ = &tuning;
         let stockham_limit = if use_256 {
             tuning.stockham_256_limit::<F>()
         } else {
@@ -352,7 +369,12 @@ impl<F: Float> CfftState<F> {
 
         if cfft_order < stockham_limit {
             let (micro_stages, micro_w, micro_w_strides, micro_stride) =
-                init_stockham_cfft_state::<F>(cfft_order, simd_lanes, use_256);
+                init_stockham_cfft_state::<F>(
+                    cfft_order,
+                    simd_lanes,
+                    use_256,
+                    tuning.allow_128_radix16_first,
+                );
             let color_pad = if use_256 {
                 CFFT_COLOR_SLOTS * (CACHE_LINE_BYTES / F::BYTE_SIZE)
             } else {
@@ -380,6 +402,23 @@ impl<F: Float> CfftState<F> {
                 transpose_tile_stride: 0,
                 radix4_digit_reversal: Vec::new(),
                 bailey: None,
+                use_x86_interleaved_order6: tuning.use_x86_interleaved_order6,
+                use_stockham_quad_pad: tuning.use_stockham_quad_pad,
+                schedule_name: if use_256 && F::IS_F32 && cfft_order == 6 {
+                    if cfg!(target_arch = "x86_64") && tuning.use_x86_interleaved_order6 {
+                        "order6-interleaved"
+                    } else {
+                        "order6-aosoa"
+                    }
+                } else if use_256 {
+                    if tuning.use_stockham_quad_pad {
+                        "stockham256-pad"
+                    } else {
+                        "stockham256-nopad"
+                    }
+                } else {
+                    "stockham128"
+                },
             }
         } else if cfft_order < bailey_start {
             // Hybrid Cooley-Tukey DIF + L1-resident micro-FFTs + 64-row tiled SIMD transpose:
@@ -392,7 +431,12 @@ impl<F: Float> CfftState<F> {
             let num_macro_stages = (cfft_order - micro_order) / 2;
 
             let (micro_stages, micro_w, micro_w_strides, micro_stride) =
-                init_stockham_cfft_state::<F>(micro_order, F::LANES, false);
+                init_stockham_cfft_state::<F>(
+                    micro_order,
+                    F::LANES,
+                    false,
+                    tuning.allow_128_radix16_first,
+                );
             let (macro_w, macro_stages, macro_stride) =
                 init_cooley_tukey_cfft_state::<F>(cfft_order, num_macro_stages);
 
@@ -425,10 +469,14 @@ impl<F: Float> CfftState<F> {
                 transpose_tile_stride,
                 radix4_digit_reversal,
                 bailey: None,
+                use_x86_interleaved_order6: tuning.use_x86_interleaved_order6,
+                use_stockham_quad_pad: tuning.use_stockham_quad_pad,
+                schedule_name: "hybrid128",
             }
         } else {
             // Out-of-L2 regime (N >= 65536): Bailey's 4-step batched AoSoA FFT (2 full passes).
-            let bailey = BaileyState::new(cfft_order, simd_lanes);
+            let bailey = BaileyState::new_with_tuning(cfft_order, simd_lanes, tuning);
+            let b256 = bailey.batch_256;
             Self {
                 cfft_size,
                 cfft_order,
@@ -446,6 +494,17 @@ impl<F: Float> CfftState<F> {
                 transpose_tile_stride: 0,
                 radix4_digit_reversal: Vec::new(),
                 bailey: Some(bailey),
+                use_x86_interleaved_order6: tuning.use_x86_interleaved_order6,
+                use_stockham_quad_pad: tuning.use_stockham_quad_pad,
+                schedule_name: if use_256 {
+                    match b256 {
+                        1 => "bailey256-b1",
+                        2 => "bailey256-b2",
+                        _ => "bailey256-b4",
+                    }
+                } else {
+                    "bailey128"
+                },
             }
         }
     }

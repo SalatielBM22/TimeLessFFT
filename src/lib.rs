@@ -119,6 +119,8 @@
 #![forbid(unsafe_code)]
 
 extern crate alloc;
+#[cfg(feature = "std")]
+extern crate std;
 
 pub use fearless_simd::Level;
 
@@ -132,5 +134,6 @@ mod types;
 
 pub use api::{Cfft, FloatSimdSealed, Rfft, detect_level};
 pub use error::{FftError, MAX_FFT_ORDER};
+pub use plan::wisdom::{PlanMode, Wisdom};
 pub use spectrum::UnorderedSpectrum;
 pub use types::{Complex, Float};

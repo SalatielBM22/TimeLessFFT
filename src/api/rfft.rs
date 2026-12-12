@@ -9,7 +9,11 @@ use super::{FloatSimdSealed, detect_level};
 use crate::error::{FftError, check_len, check_order, panic_fft_error};
 use crate::kernels::execute::SpectrumIn;
 use crate::kernels::rfft_native::NativeRfftPlan;
+#[cfg(feature = "std")]
+use crate::plan::measure::measure_rfft_schedule;
+use crate::plan::tuning::{ArchTuning, detected_tuning};
 use crate::plan::twiddle::{generate_rfft_fused_w, generate_rfft_pre_post_w};
+use crate::plan::wisdom::{PlanMode, RfftSchedule, Wisdom, WisdomKey};
 use crate::plan::{CfftState, get_cache_color_padding};
 use crate::simd::level_uses_256;
 use crate::spectrum::UnorderedSpectrum;
@@ -31,6 +35,7 @@ pub struct Rfft<F: Float> {
     unordered_im: Vec<F>,
     native_plan: Option<NativeRfftPlan<F>>,
     level: Level,
+    schedule_name: &'static str,
 }
 
 impl<F: Float> Rfft<F>
@@ -62,10 +67,62 @@ where
     /// Fallibly create a new `Rfft` plan of size `1 << order` (`1..=MAX_FFT_ORDER`)
     /// with an explicit SIMD [`Level`].
     pub fn try_with_level(order: usize, level: Level) -> Result<Self, FftError> {
+        Self::try_with_plan(order, level, PlanMode::Deterministic, None)
+    }
+
+    /// Create a new `Rfft` plan with an explicit SIMD [`Level`], [`PlanMode`], and optional [`Wisdom`].
+    ///
+    /// # Panics
+    /// Panics if `order < 1` or `order > MAX_FFT_ORDER`. Prefer [`Rfft::try_with_plan`] for fallible construction.
+    pub fn with_plan(
+        order: usize,
+        level: Level,
+        mode: PlanMode,
+        wisdom: Option<&mut Wisdom>,
+    ) -> Self {
+        Self::try_with_plan(order, level, mode, wisdom).unwrap_or_else(|e| panic_fft_error(e))
+    }
+
+    /// Fallibly create a new `Rfft` plan with an explicit SIMD [`Level`], [`PlanMode`],
+    /// and optional host-scoped [`Wisdom`] cache.
+    pub fn try_with_plan(
+        order: usize,
+        level: Level,
+        mode: PlanMode,
+        wisdom: Option<&mut Wisdom>,
+    ) -> Result<Self, FftError> {
+        check_order(order, 1)?;
+        let base_tuning = detected_tuning();
+        let key = WisdomKey::for_rfft::<F>(order, level);
+
+        if let Some(cached) = wisdom.as_deref().and_then(|w| w.get_rfft(key)) {
+            return Self::try_from_schedule(order, level, base_tuning, cached);
+        }
+
+        let chosen = match mode {
+            PlanMode::Deterministic => RfftSchedule::Default,
+            #[cfg(feature = "std")]
+            PlanMode::Measure => {
+                let measured = measure_rfft_schedule::<F>(order, level, base_tuning);
+                if let Some(w) = wisdom {
+                    w.insert_rfft(key, measured);
+                }
+                measured
+            }
+        };
+        Self::try_from_schedule(order, level, base_tuning, chosen)
+    }
+
+    pub(crate) fn try_from_schedule(
+        order: usize,
+        level: Level,
+        tuning: ArchTuning,
+        schedule: RfftSchedule,
+    ) -> Result<Self, FftError> {
         check_order(order, 1)?;
         let rfft_size = 1usize << order;
         let cfft_order = order - 1;
-        let mut state = CfftState::new(cfft_order, level);
+        let mut state = CfftState::new_with_tuning(cfft_order, level, tuning);
         let pad = get_cache_color_padding::<F>();
         let buf_len = state.cfft_size + pad;
         let max_lanes = if level_uses_256(level) {
@@ -74,7 +131,15 @@ where
             F::LANES
         };
         let rfft_w = generate_rfft_pre_post_w::<F>(cfft_order, max_lanes);
-        let native_plan = NativeRfftPlan::new(order, max_lanes);
+        let native_plan = match schedule {
+            RfftSchedule::Default => NativeRfftPlan::new_with_max_order(
+                order,
+                max_lanes,
+                tuning.native_rfft_max_order::<F>(),
+            ),
+            RfftSchedule::NativeRfft => NativeRfftPlan::new_with_max_order(order, max_lanes, 16),
+            RfftSchedule::CfftBacked => None,
+        };
         let rfft_w_k0 = if native_plan.is_none()
             && state.num_macro_stages == 0
             && state.bailey.is_none()
@@ -96,6 +161,11 @@ where
         } else {
             (Vec::new(), Vec::new())
         };
+        let schedule_name = if native_plan.is_some() {
+            "native-rfft"
+        } else {
+            "cfft-backed"
+        };
         Ok(Self {
             state,
             rfft_size,
@@ -107,7 +177,14 @@ where
             unordered_im,
             native_plan,
             level,
+            schedule_name,
         })
+    }
+
+    /// Returns the human-readable identifier of the internal execution schedule selected for this plan.
+    #[inline]
+    pub fn selected_schedule_name(&self) -> &'static str {
+        self.schedule_name
     }
 
     #[inline]

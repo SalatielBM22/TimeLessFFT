@@ -163,6 +163,7 @@ pub(crate) fn execute_cfft<const IS_FORWARD: bool, S: SimdPreferredWidth, F: Flo
                         &state.micro_w,
                         input,
                         output,
+                        state.use_x86_interleaved_order6,
                     );
                 }
                 7 => {
