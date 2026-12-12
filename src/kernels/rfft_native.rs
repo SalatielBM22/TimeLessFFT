@@ -2586,7 +2586,8 @@ fn radb4_stage_l1_4<S: Simd, F: Float, V: SimdVec<S, F>>(
     radb4_stage_k_const::<S, F, V, 4>(simd, q0, q1, q2, q3, dst, m_out, stage_w);
 }
 
-#[inline(never)]
+#[cfg_attr(target_arch = "aarch64", inline(never))]
+#[cfg_attr(not(target_arch = "aarch64"), inline(always))]
 #[allow(clippy::too_many_arguments)]
 fn radb4_stage_k_const<S: Simd, F: Float, V: SimdVec<S, F>, const L1_IN: usize>(
     simd: S,
@@ -2809,179 +2810,191 @@ fn radb4_stage_k_dyn<S: Simd, F: Float, V: SimdVec<S, F>>(
     l1_in: usize,
     stage_w: &[F],
 ) {
-    let l1_out = l1_in * 4;
-    let half_m = m_out / 2;
-    if half_m <= 1 || l1_in == 0 {
-        return;
-    }
-    let half_q = half_m * l1_in;
-    let w = V::LANES;
-    let (Some((q0_lo, q0_hi)), Some((q1_lo, q1_hi)), Some((q2_lo, q2_hi)), Some((q3_lo, q3_hi))) = (
-        q0.split_at_checked(half_q),
-        q1.split_at_checked(half_q),
-        q2.split_at_checked(half_q),
-        q3.split_at_checked(half_q),
-    ) else {
-        return;
-    };
-    let Some((lo_dst, hi_dst)) = dst.split_at_mut_checked(half_m * l1_out) else {
-        return;
-    };
-    let (
-        Some(tw_all),
-        Some(q0_p),
-        Some(q0_n),
-        Some(q1_p),
-        Some(q1_n),
-        Some(q2_p),
-        Some(q2_n),
-        Some(q3_p),
-        Some(q3_n),
-        Some(lo_k),
-        Some(hi_k),
-    ) = (
-        stage_w.get(..(half_m - 1) * 6),
-        q0_lo.get(l1_in..),
-        q0_hi.get(l1_in..),
-        q1_lo.get(l1_in..),
-        q1_hi.get(l1_in..),
-        q2_lo.get(l1_in..),
-        q2_hi.get(l1_in..),
-        q3_lo.get(l1_in..),
-        q3_hi.get(l1_in..),
-        lo_dst.get_mut(l1_out..),
-        hi_dst.get_mut(l1_out..),
+    simd.vectorize(
+        #[inline(always)]
+        || {
+            let l1_out = l1_in * 4;
+            let half_m = m_out / 2;
+            if half_m <= 1 || l1_in == 0 {
+                return;
+            }
+            let half_q = half_m * l1_in;
+            let w = V::LANES;
+            let (
+                Some((q0_lo, q0_hi)),
+                Some((q1_lo, q1_hi)),
+                Some((q2_lo, q2_hi)),
+                Some((q3_lo, q3_hi)),
+            ) = (
+                q0.split_at_checked(half_q),
+                q1.split_at_checked(half_q),
+                q2.split_at_checked(half_q),
+                q3.split_at_checked(half_q),
+            )
+            else {
+                return;
+            };
+            let Some((lo_dst, hi_dst)) = dst.split_at_mut_checked(half_m * l1_out) else {
+                return;
+            };
+            let (
+                Some(tw_all),
+                Some(q0_p),
+                Some(q0_n),
+                Some(q1_p),
+                Some(q1_n),
+                Some(q2_p),
+                Some(q2_n),
+                Some(q3_p),
+                Some(q3_n),
+                Some(lo_k),
+                Some(hi_k),
+            ) = (
+                stage_w.get(..(half_m - 1) * 6),
+                q0_lo.get(l1_in..),
+                q0_hi.get(l1_in..),
+                q1_lo.get(l1_in..),
+                q1_hi.get(l1_in..),
+                q2_lo.get(l1_in..),
+                q2_hi.get(l1_in..),
+                q3_lo.get(l1_in..),
+                q3_hi.get(l1_in..),
+                lo_dst.get_mut(l1_out..),
+                hi_dst.get_mut(l1_out..),
+            )
+            else {
+                return;
+            };
+
+            for ((((((((((tw, s0p), s0n), s1p), s1n), s2p), s2n), s3p), s3n), re_out), im_out) in
+                tw_all
+                    .as_chunks::<6>()
+                    .0
+                    .iter()
+                    .zip(q0_p.chunks_exact(l1_in))
+                    .zip(q0_n.chunks_exact(l1_in).rev())
+                    .zip(q1_p.chunks_exact(l1_in))
+                    .zip(q1_n.chunks_exact(l1_in).rev())
+                    .zip(q2_p.chunks_exact(l1_in))
+                    .zip(q2_n.chunks_exact(l1_in).rev())
+                    .zip(q3_p.chunks_exact(l1_in))
+                    .zip(q3_n.chunks_exact(l1_in).rev())
+                    .zip(lo_k.chunks_exact_mut(l1_out))
+                    .zip(hi_k.chunks_exact_mut(l1_out))
+            {
+                let w1r = V::splat(simd, tw[0]);
+                let w1i = V::splat(simd, tw[1]);
+                let w3r = V::splat(simd, tw[2]);
+                let w3i = V::splat(simd, tw[3]);
+                let w2r = V::splat(simd, tw[4]);
+                let w2i = V::splat(simd, tw[5]);
+
+                let Some((re0, rest)) = re_out.split_at_mut_checked(l1_in) else {
+                    break;
+                };
+                let Some((re1, rest)) = rest.split_at_mut_checked(l1_in) else {
+                    break;
+                };
+                let Some((re2, re3)) = rest.split_at_mut_checked(l1_in) else {
+                    break;
+                };
+                let Some((im0, rest)) = im_out.split_at_mut_checked(l1_in) else {
+                    break;
+                };
+                let Some((im1, rest)) = rest.split_at_mut_checked(l1_in) else {
+                    break;
+                };
+                let Some((im2, im3)) = rest.split_at_mut_checked(l1_in) else {
+                    break;
+                };
+
+                let mut j = 0usize;
+                while j + w <= l1_in {
+                    let (
+                        Some(c0p),
+                        Some(c0n),
+                        Some(c1p),
+                        Some(c1n),
+                        Some(c2p),
+                        Some(c2n),
+                        Some(c3p),
+                        Some(c3n),
+                    ) = (
+                        s0p.get(j..j + w),
+                        s0n.get(j..j + w),
+                        s1p.get(j..j + w),
+                        s1n.get(j..j + w),
+                        s2p.get(j..j + w),
+                        s2n.get(j..j + w),
+                        s3p.get(j..j + w),
+                        s3n.get(j..j + w),
+                    )
+                    else {
+                        break;
+                    };
+                    let (
+                        Some(dr0),
+                        Some(dr1),
+                        Some(dr2),
+                        Some(dr3),
+                        Some(di0),
+                        Some(di1),
+                        Some(di2),
+                        Some(di3),
+                    ) = (
+                        re0.get_mut(j..j + w),
+                        re1.get_mut(j..j + w),
+                        re2.get_mut(j..j + w),
+                        re3.get_mut(j..j + w),
+                        im0.get_mut(j..j + w),
+                        im1.get_mut(j..j + w),
+                        im2.get_mut(j..j + w),
+                        im3.get_mut(j..j + w),
+                    )
+                    else {
+                        break;
+                    };
+
+                    let y0r = V::load_slice(simd, c0p);
+                    let y3r = V::load_slice(simd, c1n);
+                    let ar = y0r + y3r;
+                    let cr = y0r - y3r;
+                    let y1r = V::load_slice(simd, c0n);
+                    let y2r = V::load_slice(simd, c1p);
+                    let br = y2r + y1r;
+                    let di = y2r - y1r;
+                    (ar + br).store_slice_at(dr0);
+                    let t2r = ar - br;
+
+                    let y0i = V::load_slice(simd, c2p);
+                    let y3i = V::load_slice(simd, c3n);
+                    let ai = y0i - y3i;
+                    let ci = y0i + y3i;
+                    let y1i = V::load_slice(simd, c2n);
+                    let y2i = V::load_slice(simd, c3p);
+                    let bi_v = y2i - y1i;
+                    let dr_neg = y1i + y2i;
+                    (ai + bi_v).store_slice_at(di0);
+                    let t2i = ai - bi_v;
+
+                    t2i.nmadd(w2i, t2r * w2r).store_slice_at(dr2);
+                    t2r.madd(w2i, t2i * w2r).store_slice_at(di2);
+
+                    let t1r = cr - dr_neg;
+                    let t1i = ci + di;
+                    t1i.nmadd(w1i, t1r * w1r).store_slice_at(dr1);
+                    t1r.madd(w1i, t1i * w1r).store_slice_at(di1);
+
+                    let t3r = cr + dr_neg;
+                    let t3i = ci - di;
+                    t3i.nmadd(w3i, t3r * w3r).store_slice_at(dr3);
+                    t3r.madd(w3i, t3i * w3r).store_slice_at(di3);
+
+                    j += w;
+                }
+            }
+        },
     )
-    else {
-        return;
-    };
-
-    for ((((((((((tw, s0p), s0n), s1p), s1n), s2p), s2n), s3p), s3n), re_out), im_out) in tw_all
-        .as_chunks::<6>()
-        .0
-        .iter()
-        .zip(q0_p.chunks_exact(l1_in))
-        .zip(q0_n.chunks_exact(l1_in).rev())
-        .zip(q1_p.chunks_exact(l1_in))
-        .zip(q1_n.chunks_exact(l1_in).rev())
-        .zip(q2_p.chunks_exact(l1_in))
-        .zip(q2_n.chunks_exact(l1_in).rev())
-        .zip(q3_p.chunks_exact(l1_in))
-        .zip(q3_n.chunks_exact(l1_in).rev())
-        .zip(lo_k.chunks_exact_mut(l1_out))
-        .zip(hi_k.chunks_exact_mut(l1_out))
-    {
-        let w1r = V::splat(simd, tw[0]);
-        let w1i = V::splat(simd, tw[1]);
-        let w3r = V::splat(simd, tw[2]);
-        let w3i = V::splat(simd, tw[3]);
-        let w2r = V::splat(simd, tw[4]);
-        let w2i = V::splat(simd, tw[5]);
-
-        let Some((re0, rest)) = re_out.split_at_mut_checked(l1_in) else {
-            break;
-        };
-        let Some((re1, rest)) = rest.split_at_mut_checked(l1_in) else {
-            break;
-        };
-        let Some((re2, re3)) = rest.split_at_mut_checked(l1_in) else {
-            break;
-        };
-        let Some((im0, rest)) = im_out.split_at_mut_checked(l1_in) else {
-            break;
-        };
-        let Some((im1, rest)) = rest.split_at_mut_checked(l1_in) else {
-            break;
-        };
-        let Some((im2, im3)) = rest.split_at_mut_checked(l1_in) else {
-            break;
-        };
-
-        let mut j = 0usize;
-        while j + w <= l1_in {
-            let (
-                Some(c0p),
-                Some(c0n),
-                Some(c1p),
-                Some(c1n),
-                Some(c2p),
-                Some(c2n),
-                Some(c3p),
-                Some(c3n),
-            ) = (
-                s0p.get(j..j + w),
-                s0n.get(j..j + w),
-                s1p.get(j..j + w),
-                s1n.get(j..j + w),
-                s2p.get(j..j + w),
-                s2n.get(j..j + w),
-                s3p.get(j..j + w),
-                s3n.get(j..j + w),
-            )
-            else {
-                break;
-            };
-            let (
-                Some(dr0),
-                Some(dr1),
-                Some(dr2),
-                Some(dr3),
-                Some(di0),
-                Some(di1),
-                Some(di2),
-                Some(di3),
-            ) = (
-                re0.get_mut(j..j + w),
-                re1.get_mut(j..j + w),
-                re2.get_mut(j..j + w),
-                re3.get_mut(j..j + w),
-                im0.get_mut(j..j + w),
-                im1.get_mut(j..j + w),
-                im2.get_mut(j..j + w),
-                im3.get_mut(j..j + w),
-            )
-            else {
-                break;
-            };
-
-            let y0r = V::load_slice(simd, c0p);
-            let y3r = V::load_slice(simd, c1n);
-            let ar = y0r + y3r;
-            let cr = y0r - y3r;
-            let y1r = V::load_slice(simd, c0n);
-            let y2r = V::load_slice(simd, c1p);
-            let br = y2r + y1r;
-            let di = y2r - y1r;
-            (ar + br).store_slice_at(dr0);
-            let t2r = ar - br;
-
-            let y0i = V::load_slice(simd, c2p);
-            let y3i = V::load_slice(simd, c3n);
-            let ai = y0i - y3i;
-            let ci = y0i + y3i;
-            let y1i = V::load_slice(simd, c2n);
-            let y2i = V::load_slice(simd, c3p);
-            let bi_v = y2i - y1i;
-            let dr_neg = y1i + y2i;
-            (ai + bi_v).store_slice_at(di0);
-            let t2i = ai - bi_v;
-
-            t2i.nmadd(w2i, t2r * w2r).store_slice_at(dr2);
-            t2r.madd(w2i, t2i * w2r).store_slice_at(di2);
-
-            let t1r = cr - dr_neg;
-            let t1i = ci + di;
-            t1i.nmadd(w1i, t1r * w1r).store_slice_at(dr1);
-            t1r.madd(w1i, t1i * w1r).store_slice_at(di1);
-
-            let t3r = cr + dr_neg;
-            let t3i = ci - di;
-            t3i.nmadd(w3i, t3r * w3r).store_slice_at(dr3);
-            t3r.madd(w3i, t3i * w3r).store_slice_at(di3);
-
-            j += w;
-        }
-    }
 }
 
 /// Final backward stage for even orders (`m = 4 -> 1`, `l1_in = n / 4`).

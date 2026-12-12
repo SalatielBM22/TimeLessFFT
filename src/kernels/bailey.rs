@@ -291,7 +291,8 @@ fn store_pair<S: Simd, F: Float, V: SimdVec<S, F>>(v: (V, V), dst: &mut [F]) {
     v.1.store_slice_at(di);
 }
 
-#[inline(never)]
+#[cfg_attr(target_arch = "x86_64", inline(always))]
+#[cfg_attr(not(target_arch = "x86_64"), inline(never))]
 fn vert_r4_first<S: Simd, F: Float, V: SimdVec<S, F>>(
     simd: S,
     in_buf: &[F],
@@ -612,7 +613,8 @@ fn vert_r8_stage<S: Simd, F: Float, V: SimdVec<S, F>>(
     );
 }
 
-#[inline(never)]
+#[cfg_attr(target_arch = "x86_64", inline(always))]
+#[cfg_attr(not(target_arch = "x86_64"), inline(never))]
 fn vert_r4_stage<S: Simd, F: Float, V: SimdVec<S, F>>(
     simd: S,
     in_buf: &[F],

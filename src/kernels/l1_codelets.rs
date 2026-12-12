@@ -12,7 +12,8 @@ use fearless_simd::Simd;
 
 use crate::kernels::codelets::radix8_butterfly_fwd_symbolic;
 use crate::kernels::radix256::{
-    radix4_first_256, radix4_last_256, radix4_stage_256, radix8_first_256, radix8_stage_256,
+    radix4_first_256_inner, radix4_last_256_inner, radix4_stage_256_inner, radix8_first_256_inner,
+    radix8_stage_256,
 };
 use crate::plan::CfftState;
 use crate::simd::{FloatSimd, SimdVec};
@@ -1864,20 +1865,32 @@ pub(crate) fn execute_cfft_l1_256<
             let w1_stride = state.micro_w_strides[1];
 
             if ORDER == 7 {
-                radix8_first_256::<IS_FORWARD, S, F, V>(simd, input, buf1, n);
-                radix4_stage_256::<S, F, V>(simd, buf1, buf0, 128, 8, w);
-                radix4_last_256::<IS_FORWARD, S, F, V>(simd, buf0, output, 128, &w[w1_stride..]);
+                radix8_first_256_inner::<IS_FORWARD, S, F, V>(simd, input, buf1, n);
+                radix4_stage_256_inner::<S, F, V>(simd, buf1, buf0, 128, 8, w);
+                radix4_last_256_inner::<IS_FORWARD, S, F, V>(
+                    simd,
+                    buf0,
+                    output,
+                    128,
+                    &w[w1_stride..],
+                );
             } else if ORDER == 8 {
                 if V::LANES == 4 {
                     let w2_off = w1_stride + state.micro_w_strides[2];
-                    radix4_first_256::<IS_FORWARD, S, F, V>(simd, input, buf1, 256);
-                    radix4_stage_256::<S, F, V>(simd, buf1, buf0, 256, 4, w);
-                    radix4_stage_256::<S, F, V>(simd, buf0, buf1, 256, 16, &w[w1_stride..]);
-                    radix4_last_256::<IS_FORWARD, S, F, V>(simd, buf1, output, 256, &w[w2_off..]);
+                    radix4_first_256_inner::<IS_FORWARD, S, F, V>(simd, input, buf1, 256);
+                    radix4_stage_256_inner::<S, F, V>(simd, buf1, buf0, 256, 4, w);
+                    radix4_stage_256_inner::<S, F, V>(simd, buf0, buf1, 256, 16, &w[w1_stride..]);
+                    radix4_last_256_inner::<IS_FORWARD, S, F, V>(
+                        simd,
+                        buf1,
+                        output,
+                        256,
+                        &w[w2_off..],
+                    );
                 } else {
-                    radix8_first_256::<IS_FORWARD, S, F, V>(simd, input, buf1, 256);
+                    radix8_first_256_inner::<IS_FORWARD, S, F, V>(simd, input, buf1, 256);
                     radix8_stage_256::<S, F, V>(simd, buf1, buf0, 256, 8, w);
-                    radix4_last_256::<IS_FORWARD, S, F, V>(
+                    radix4_last_256_inner::<IS_FORWARD, S, F, V>(
                         simd,
                         buf0,
                         output,
@@ -1887,10 +1900,10 @@ pub(crate) fn execute_cfft_l1_256<
                 }
             } else {
                 let w2_off = w1_stride + state.micro_w_strides[2];
-                radix8_first_256::<IS_FORWARD, S, F, V>(simd, input, buf1, 512);
-                radix4_stage_256::<S, F, V>(simd, buf1, buf0, 512, 8, w);
-                radix4_stage_256::<S, F, V>(simd, buf0, buf1, 512, 32, &w[w1_stride..]);
-                radix4_last_256::<IS_FORWARD, S, F, V>(simd, buf1, output, 512, &w[w2_off..]);
+                radix8_first_256_inner::<IS_FORWARD, S, F, V>(simd, input, buf1, 512);
+                radix4_stage_256_inner::<S, F, V>(simd, buf1, buf0, 512, 8, w);
+                radix4_stage_256_inner::<S, F, V>(simd, buf0, buf1, 512, 32, &w[w1_stride..]);
+                radix4_last_256_inner::<IS_FORWARD, S, F, V>(simd, buf1, output, 512, &w[w2_off..]);
             }
         },
     )
