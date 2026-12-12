@@ -335,11 +335,9 @@ impl<F: Float> CfftState<F> {
         let (max_l1_order, hybrid_switch_order) = get_hybrid_order_thresholds::<F>();
         let simd_lanes = if use_256 { F::LANES * 2 } else { F::LANES };
 
-        // On 256-bit x86-64 (AVX2/AVX-512), stay in 256-bit Stockham through N = 16384
-        // (order <= 14 for both f32 and f64), then transition directly to 256-bit Bailey 4-Step
-        // at order = 15 (N = 32768, 2 memory passes instead of 5-7 Stockham passes).
-        // For f32 256-bit, switch to Bailey at order = 15 (N = 32768); for f64 256-bit,
-        // keep order = 15 (512 KiB) in L2-resident Stockham and switch to Bailey at order = 16.
+        // On 256-bit x86-64 (AVX2/AVX-512), use Stockham through the tuned cutoff
+        // (default: order < 15 for f32, order < 16 for f64 so N = 32768 stays in L2-resident
+        // Stockham), then transition directly to 256-bit Bailey 4-Step (2 memory passes).
         let tuning = tuning::current_tuning();
         let stockham_limit = if use_256 {
             tuning.stockham_256_limit::<F>()

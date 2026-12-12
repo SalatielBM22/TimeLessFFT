@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 SalatielBM22
 
-//! Experimental `x86_64` interleaved-complex `f32x8` (4 complex/YMM) L1 codelet
+//! `x86_64` interleaved-complex `f32x8` (4 complex/YMM) L1 codelet
 //! for `order = 6` (`N = 64`), zero AoS<->AoSoA repack, 4x4x4 DIF radix-4.
 
 use fearless_simd::{Bytes, Simd, SimdBase, SimdCombine, SimdFloat, SimdSplit, f32x8, f64x4};
@@ -71,8 +71,8 @@ const P1_WR: [[f32; 8]; 12] = [
         1.950903220e-01f32,
     ],
     [
-        6.123233996e-17f32,
-        6.123233996e-17f32,
+        0.0f32,
+        0.0f32,
         -1.950903220e-01f32,
         -1.950903220e-01f32,
         -3.826834324e-01f32,
@@ -391,8 +391,8 @@ const P2_WR: [[f32; 8]; 3] = [
         1.000000000e+00f32,
         7.071067812e-01f32,
         7.071067812e-01f32,
-        6.123233996e-17f32,
-        6.123233996e-17f32,
+        0.0f32,
+        0.0f32,
         -7.071067812e-01f32,
         -7.071067812e-01f32,
     ],

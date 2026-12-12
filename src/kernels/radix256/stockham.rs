@@ -50,8 +50,12 @@ pub(crate) fn split_colored_cfft_workspace<F: Float>(
         let a1 = a0 + buf1_delta;
         if !aliases_4k(a0, input_addr)
             && !aliases_4k(a0, output_addr)
+            && !aliases_4k(a0 + 192, input_addr)
+            && !aliases_4k(a0 + 192, output_addr)
             && !aliases_4k(a1, input_addr)
             && !aliases_4k(a1, output_addr)
+            && !aliases_4k(a1 + 192, input_addr)
+            && !aliases_4k(a1 + 192, output_addr)
         {
             best_slot = slot;
             break;
