@@ -6,6 +6,7 @@
 //! Direct port of `zldsp_fft_common_init.hpp` and `zldsp_fft_common_system.hpp`.
 
 pub(crate) mod constants;
+pub(crate) mod tuning;
 pub(crate) mod twiddle;
 
 use alloc::vec;
@@ -333,12 +334,17 @@ impl<F: Float> CfftState<F> {
         // at order = 15 (N = 32768, 2 memory passes instead of 5-7 Stockham passes).
         // For f32 256-bit, switch to Bailey at order = 15 (N = 32768); for f64 256-bit,
         // keep order = 15 (512 KiB) in L2-resident Stockham and switch to Bailey at order = 16.
+        let tuning = tuning::current_tuning();
         let stockham_limit = if use_256 {
-            if F::IS_F32 { 15 } else { 16 }
+            tuning.stockham_256_limit::<F>()
         } else {
             hybrid_switch_order
         };
-        let bailey_start = if use_256 { stockham_limit } else { 16 };
+        let bailey_start = if use_256 {
+            stockham_limit
+        } else {
+            tuning.bailey_128_start
+        };
 
         if cfft_order < stockham_limit {
             let (micro_stages, micro_w, micro_w_strides, micro_stride) =

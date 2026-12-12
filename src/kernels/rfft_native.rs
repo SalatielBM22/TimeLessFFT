@@ -41,13 +41,7 @@ pub(crate) const NATIVE_RFFT_COLOR_SLOTS: usize = 8;
 /// unpack in the last Stockham pass (`radix256`), keeping L2/L3 traffic single-pass.
 #[inline(always)]
 pub(crate) const fn native_rfft_max_order<F: Float>() -> usize {
-    if cfg!(target_arch = "aarch64") {
-        if F::IS_F32 { 14 } else { 13 }
-    } else if F::IS_F32 {
-        15
-    } else {
-        13
-    }
+    crate::plan::tuning::current_tuning().native_rfft_max_order::<F>()
 }
 
 /// Intra-buffer quadrant stride padding (in scalar elements) to break 4096 B

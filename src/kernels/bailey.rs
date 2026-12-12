@@ -45,7 +45,8 @@ fn plan_vert_stages(order: usize) -> Vec<VertStage> {
     let mut stages = Vec::new();
     // On 16-register x86-64 (XMM/YMM), avoid VertStage::Radix16First (32 live vectors -> severe spills).
     // On 32-register AArch64 NEON, Radix16First fits with 0 spills and saves a memory pass.
-    let use_r16_first = cfg!(not(any(target_arch = "x86", target_arch = "x86_64")))
+    let policy = crate::plan::tuning::current_tuning().bailey_vert_policy;
+    let use_r16_first = matches!(policy, crate::plan::tuning::BaileyVertPolicy::Wide32Reg)
         && order >= 7
         && (order % 3) == 1;
     let mut rem = if use_r16_first {
