@@ -400,3 +400,36 @@ pub(crate) fn rfft_lanes_for_order(cfft_order: usize, max_lanes: usize) -> usize
         _ => max_lanes,
     }
 }
+
+/// Generate 16x16 twiddle table (`W_256^(n2 * k1)`, `k1_block in 0..2`, `n2 in 1..16`, 8 lanes)
+/// for the zero-spill 256-bit `order = 8` (`N = 256`, `f32x8`) L1 codelet (`480` scalars).
+pub(crate) fn generate_order8_16x16_w<F: Float>() -> Vec<F> {
+    let mut w = vec![F::ZERO; 2 * 15 * 16];
+    for k1_block in 0..2usize {
+        let p0 = k1_block * 8;
+        for n2 in 1..16usize {
+            let base = (k1_block * 15 + (n2 - 1)) * 16;
+            for j in 0..8usize {
+                let idx = (n2 * (p0 + j)) & 255;
+                let q = idx >> 6;
+                let r = idx & 63;
+                let (ca, sa) = if r <= 32 {
+                    let a = K_ANCHORS[r << 2];
+                    (a.c.hi, a.s.hi)
+                } else {
+                    let a = K_ANCHORS[(64 - r) << 2];
+                    (a.s.hi, a.c.hi)
+                };
+                let (c, s) = match q {
+                    0 => (ca, sa),
+                    1 => (-sa, ca),
+                    2 => (-ca, -sa),
+                    _ => (sa, -ca),
+                };
+                w[base + j] = F::from_f64(c);
+                w[base + 8 + j] = F::from_f64(-s);
+            }
+        }
+    }
+    w
+}

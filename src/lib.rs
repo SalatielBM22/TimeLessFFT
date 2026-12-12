@@ -1603,7 +1603,9 @@ fn run_rfft_forward_simd<S: SimdPreferredWidth, F: FloatSimd<S>>(
         );
         return;
     }
-    let use_inplace = state.num_macro_stages != 0 || matches!(output, ComplexOut::SoA(..));
+    let use_inplace = state.num_macro_stages != 0
+        || state.bailey.is_some()
+        || matches!(output, ComplexOut::SoA(..));
     if use_inplace {
         execute_cfft::<true, S, F>(simd, state, &inp, output);
         if S::USE_256 {

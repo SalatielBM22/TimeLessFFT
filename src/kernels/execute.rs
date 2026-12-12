@@ -16,7 +16,7 @@ use fearless_simd::Simd;
 use crate::kernels::bailey::execute_bailey_cfft;
 use crate::kernels::l1_codelets::{
     execute_cfft_l1_256, execute_cfft_order_6_128, execute_cfft_order_6_256,
-    execute_cfft_order_7_256,
+    execute_cfft_order_7_256, execute_cfft_order_8_256,
 };
 use crate::kernels::radix128::{
     radix4_aosoa, radix4_dif_aosoa_depth_first, radix4_first_pass_aosoa,
@@ -74,7 +74,11 @@ fn execute_stockham_cfft_fixed<
             let mut w_off = 0usize;
             let mut in_is_buf0 = false;
 
-            if F::IS_F32 && ORDER >= 7 && ORDER != 9 {
+            if crate::plan::tuning::current_tuning().allow_128_radix16_first
+                && F::IS_F32
+                && ORDER >= 7
+                && ORDER != 9
+            {
                 if ORDER % 3 == 1 {
                     radix16_first_pass_fused_aosoa::<IS_FORWARD, S, F>(simd, input, buf1, n);
                     let mut width = 16usize;
@@ -403,7 +407,11 @@ fn execute_stockham_micro_fixed<const ORDER: usize, S: Simd, F: FloatSimd<S>>(
     let mut w_off = 0usize;
     let mut in_is_leaf = false;
 
-    if F::IS_F32 && ORDER >= 7 && ORDER != 9 {
+    if crate::plan::tuning::current_tuning().allow_128_radix16_first
+        && F::IS_F32
+        && ORDER >= 7
+        && ORDER != 9
+    {
         if ORDER % 3 == 1 {
             radix16_first_pass_aosoa::<S, F>(simd, macro_leaf, micro_workspace, n);
             let mut width = 16usize;
@@ -812,9 +820,15 @@ pub(crate) fn execute_cfft<const IS_FORWARD: bool, S: SimdPreferredWidth, F: Flo
                     );
                 }
                 8 => {
-                    execute_cfft_l1_256::<8, IS_FORWARD, S, F, F::Vec256>(
-                        simd, state, input, output,
-                    );
+                    if F::IS_F32 {
+                        execute_cfft_order_8_256::<IS_FORWARD, S, F, F::Vec256>(
+                            simd, state, input, output,
+                        );
+                    } else {
+                        execute_cfft_l1_256::<8, IS_FORWARD, S, F, F::Vec256>(
+                            simd, state, input, output,
+                        );
+                    }
                 }
                 9 => {
                     execute_cfft_l1_256::<9, IS_FORWARD, S, F, F::Vec256>(

@@ -6,6 +6,7 @@
 //! Direct port of `zldsp_fft_common_init.hpp` and `zldsp_fft_common_system.hpp`.
 
 pub(crate) mod constants;
+pub(crate) mod tuning;
 pub(crate) mod twiddle;
 
 use alloc::vec;
@@ -14,7 +15,7 @@ use fearless_simd::Level;
 
 use crate::kernels::bailey::BaileyState;
 use crate::plan::twiddle::{
-    generate_dense_radix4_w, generate_dense_radix8_w, generate_order_4_5_w,
+    generate_dense_radix4_w, generate_dense_radix8_w, generate_order_4_5_w, generate_order8_16x16_w,
 };
 use crate::simd::level_uses_256;
 use crate::types::Float;
@@ -22,6 +23,7 @@ use crate::types::Float;
 pub(crate) const K_HYBRID_TRANSPOSE_TILE_ROWS: usize = 64;
 const DEFAULT_L1D_CACHE_BYTES: usize = 32_768;
 const CACHE_LINE_BYTES: usize = 64;
+pub(crate) const CFFT_COLOR_SLOTS: usize = 8;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum StageType {
@@ -173,6 +175,10 @@ fn init_stockham_cfft_state<F: Float>(
     } else if order < 6 {
         let w = generate_order_4_5_w::<F>(order);
         (Vec::new(), w, Vec::new(), 0)
+    } else if use_256 && F::IS_F32 && order == 8 {
+        let w = generate_order8_16x16_w::<F>();
+        let stride = get_cfft_stride::<F>(256);
+        (Vec::new(), w, Vec::new(), stride)
     } else {
         // Register- & cache-optimal Stockham schedule:
         // - 128-bit f32 (AArch64 NEON 32-reg / 4-way L1D, SSE4.2, WASM128):
@@ -183,11 +189,12 @@ fn init_stockham_cfft_state<F: Float>(
         // - 256-bit (x86-64 AVX2/AVX-512, 16 YMM / 12-way L1D) & f64:
         //   * {R8, R4} schedule (avoids 32-YMM Radix16FirstPass spills and eliminates extra R4
         //     memory passes on orders 9, 11, 12, 14).
+        let allow_r16 = crate::plan::tuning::current_tuning().allow_128_radix16_first;
         let mut stages = Vec::new();
-        if (use_256 && order == 7) || (!use_256 && F::IS_F32 && order == 7) {
+        if (use_256 && order == 7) || (!use_256 && allow_r16 && F::IS_F32 && order == 7) {
             stages.push(StageType::Radix16FirstPass);
             stages.push(StageType::Radix8LastPass);
-        } else if !use_256 && F::IS_F32 && order >= 7 && order != 9 {
+        } else if !use_256 && allow_r16 && F::IS_F32 && order >= 7 && order != 9 {
             if order % 3 == 1 {
                 stages.push(StageType::Radix16FirstPass);
                 let mut rem = order - 4;
@@ -333,18 +340,28 @@ impl<F: Float> CfftState<F> {
         // at order = 15 (N = 32768, 2 memory passes instead of 5-7 Stockham passes).
         // For f32 256-bit, switch to Bailey at order = 15 (N = 32768); for f64 256-bit,
         // keep order = 15 (512 KiB) in L2-resident Stockham and switch to Bailey at order = 16.
+        let tuning = tuning::current_tuning();
         let stockham_limit = if use_256 {
-            if F::IS_F32 { 15 } else { 16 }
+            tuning.stockham_256_limit::<F>()
         } else {
             hybrid_switch_order
         };
-        let bailey_start = if use_256 { stockham_limit } else { 16 };
+        let bailey_start = if use_256 {
+            stockham_limit
+        } else {
+            tuning.bailey_128_start
+        };
 
         if cfft_order < stockham_limit {
             let (micro_stages, micro_w, micro_w_strides, micro_stride) =
                 init_stockham_cfft_state::<F>(cfft_order, simd_lanes, use_256);
+            let color_pad = if use_256 {
+                CFFT_COLOR_SLOTS * (CACHE_LINE_BYTES / F::BYTE_SIZE)
+            } else {
+                0
+            };
             let workspace = if micro_stride > 0 {
-                vec![F::ZERO; 4 * micro_stride]
+                vec![F::ZERO; 4 * micro_stride + color_pad]
             } else {
                 Vec::new()
             };
