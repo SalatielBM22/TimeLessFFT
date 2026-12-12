@@ -4,13 +4,13 @@
 //! Raw IEEE-754 binary I/O harness for the >=128-bit Python `mpmath` oracle
 //! (`scripts/verify_oracle_mpmath.py`).
 //!
-//! Usage: `oracle_dump <cfft|rfft> <f32|f64> <order>`
+//! Usage: `oracle_dump <cfft|rfft|rfft_uconv> <f32|f64> <order> [auto|sse42|fallback]`
 //! Reads exact little-endian input samples from stdin and writes exact little-endian
 //! `[forward_out][roundtrip_out]` bytes to stdout with zero decimal rounding.
 
 use std::env;
 use std::io::{self, Read, Write};
-use timeless_fft::{Cfft, Complex, Rfft};
+use timeless_fft::{Cfft, Complex, Level, Rfft, detect_level};
 
 fn read_all_stdin() -> Vec<u8> {
     let mut buf = Vec::new();
@@ -20,7 +20,7 @@ fn read_all_stdin() -> Vec<u8> {
     buf
 }
 
-fn run_cfft_f32(order: usize, raw: &[u8]) {
+fn run_cfft_f32(order: usize, raw: &[u8], level: Level) {
     let n = 1usize << order;
     assert_eq!(raw.len(), n * 8, "expected {} bytes for CFFT f32", n * 8);
     let inp: Vec<Complex<f32>> = raw
@@ -35,7 +35,7 @@ fn run_cfft_f32(order: usize, raw: &[u8]) {
         .collect();
     let mut fwd = vec![Complex::default(); n];
     let mut rt = vec![Complex::default(); n];
-    let mut fft = Cfft::<f32>::new(order);
+    let mut fft = Cfft::<f32>::with_level(order, level);
     fft.forward_aos(&inp, &mut fwd);
     fft.backward_aos(&fwd, &mut rt);
 
@@ -51,7 +51,7 @@ fn run_cfft_f32(order: usize, raw: &[u8]) {
     io::stdout().write_all(&out).expect("stdout write failed");
 }
 
-fn run_cfft_f64(order: usize, raw: &[u8]) {
+fn run_cfft_f64(order: usize, raw: &[u8], level: Level) {
     let n = 1usize << order;
     assert_eq!(raw.len(), n * 16, "expected {} bytes for CFFT f64", n * 16);
     let inp: Vec<Complex<f64>> = raw
@@ -66,7 +66,7 @@ fn run_cfft_f64(order: usize, raw: &[u8]) {
         .collect();
     let mut fwd = vec![Complex::default(); n];
     let mut rt = vec![Complex::default(); n];
-    let mut fft = Cfft::<f64>::new(order);
+    let mut fft = Cfft::<f64>::with_level(order, level);
     fft.forward_aos(&inp, &mut fwd);
     fft.backward_aos(&fwd, &mut rt);
 
@@ -82,7 +82,7 @@ fn run_cfft_f64(order: usize, raw: &[u8]) {
     io::stdout().write_all(&out).expect("stdout write failed");
 }
 
-fn run_rfft_f32(order: usize, raw: &[u8]) {
+fn run_rfft_f32(order: usize, raw: &[u8], level: Level) {
     let n = 1usize << order;
     assert_eq!(raw.len(), n * 4, "expected {} bytes for RFFT f32", n * 4);
     let inp: Vec<f32> = raw
@@ -91,7 +91,7 @@ fn run_rfft_f32(order: usize, raw: &[u8]) {
         .iter()
         .map(|&c| f32::from_le_bytes(c))
         .collect();
-    let mut rfft = Rfft::<f32>::new(order);
+    let mut rfft = Rfft::<f32>::with_level(order, level);
     let spec_len = rfft.spectrum_size();
     let mut fwd = vec![Complex::default(); spec_len];
     let mut rt = vec![0.0f32; n];
@@ -109,7 +109,7 @@ fn run_rfft_f32(order: usize, raw: &[u8]) {
     io::stdout().write_all(&out).expect("stdout write failed");
 }
 
-fn run_rfft_f64(order: usize, raw: &[u8]) {
+fn run_rfft_f64(order: usize, raw: &[u8], level: Level) {
     let n = 1usize << order;
     assert_eq!(raw.len(), n * 8, "expected {} bytes for RFFT f64", n * 8);
     let inp: Vec<f64> = raw
@@ -118,7 +118,7 @@ fn run_rfft_f64(order: usize, raw: &[u8]) {
         .iter()
         .map(|&c| f64::from_le_bytes(c))
         .collect();
-    let mut rfft = Rfft::<f64>::new(order);
+    let mut rfft = Rfft::<f64>::with_level(order, level);
     let spec_len = rfft.spectrum_size();
     let mut fwd = vec![Complex::default(); spec_len];
     let mut rt = vec![0.0f64; n];
@@ -136,7 +136,7 @@ fn run_rfft_f64(order: usize, raw: &[u8]) {
     io::stdout().write_all(&out).expect("stdout write failed");
 }
 
-fn run_rfft_uconv_f32(order: usize, raw: &[u8]) {
+fn run_rfft_uconv_f32(order: usize, raw: &[u8], level: Level) {
     let n = 1usize << order;
     assert_eq!(
         raw.len(),
@@ -157,7 +157,7 @@ fn run_rfft_uconv_f32(order: usize, raw: &[u8]) {
         .iter()
         .map(|&c| f32::from_le_bytes(c))
         .collect();
-    let mut rfft = Rfft::<f32>::new(order);
+    let mut rfft = Rfft::<f32>::with_level(order, level);
     let mut ux = vec![0.0f32; n];
     let mut uh = vec![0.0f32; n];
     let mut uacc = vec![0.0f32; n];
@@ -177,7 +177,7 @@ fn run_rfft_uconv_f32(order: usize, raw: &[u8]) {
     io::stdout().write_all(&out).expect("stdout write failed");
 }
 
-fn run_rfft_uconv_f64(order: usize, raw: &[u8]) {
+fn run_rfft_uconv_f64(order: usize, raw: &[u8], level: Level) {
     let n = 1usize << order;
     assert_eq!(
         raw.len(),
@@ -198,7 +198,7 @@ fn run_rfft_uconv_f64(order: usize, raw: &[u8]) {
         .iter()
         .map(|&c| f64::from_le_bytes(c))
         .collect();
-    let mut rfft = Rfft::<f64>::new(order);
+    let mut rfft = Rfft::<f64>::with_level(order, level);
     let mut ux = vec![0.0f64; n];
     let mut uh = vec![0.0f64; n];
     let mut uacc = vec![0.0f64; n];
@@ -217,24 +217,49 @@ fn run_rfft_uconv_f64(order: usize, raw: &[u8]) {
     io::stdout().write_all(&out).expect("stdout write failed");
 }
 
+fn resolve_level(spec: &str) -> Level {
+    match spec {
+        "auto" => detect_level(),
+        "fallback" => Level::baseline(),
+        "sse42" => {
+            #[cfg(target_arch = "x86_64")]
+            {
+                assert!(
+                    std::arch::is_x86_feature_detected!("sse4.2")
+                        && std::arch::is_x86_feature_detected!("cmpxchg16b")
+                        && std::arch::is_x86_feature_detected!("popcnt"),
+                    "CPU does not support SSE4.2"
+                );
+                Level::Sse4_2(unsafe { fearless_simd::Sse4_2::assume_supported() })
+            }
+            #[cfg(not(target_arch = "x86_64"))]
+            {
+                panic!("--level sse42 is only supported on x86_64");
+            }
+        }
+        other => panic!("unsupported SIMD level '{other}' (expected auto|sse42|fallback)"),
+    }
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
-    assert_eq!(
-        args.len(),
-        4,
-        "Usage: oracle_dump <cfft|rfft|rfft_uconv> <f32|f64> <order>"
+    assert!(
+        args.len() == 4 || args.len() == 5,
+        "Usage: oracle_dump <cfft|rfft|rfft_uconv> <f32|f64> <order> [auto|sse42|fallback]"
     );
     let kind = args[1].as_str();
     let dtype = args[2].as_str();
     let order: usize = args[3].parse().expect("invalid order");
+    let level_spec = args.get(4).map(String::as_str).unwrap_or("auto");
+    let level = resolve_level(level_spec);
     let raw = read_all_stdin();
     match (kind, dtype) {
-        ("cfft", "f32") => run_cfft_f32(order, &raw),
-        ("cfft", "f64") => run_cfft_f64(order, &raw),
-        ("rfft", "f32") => run_rfft_f32(order, &raw),
-        ("rfft", "f64") => run_rfft_f64(order, &raw),
-        ("rfft_uconv", "f32") => run_rfft_uconv_f32(order, &raw),
-        ("rfft_uconv", "f64") => run_rfft_uconv_f64(order, &raw),
+        ("cfft", "f32") => run_cfft_f32(order, &raw, level),
+        ("cfft", "f64") => run_cfft_f64(order, &raw, level),
+        ("rfft", "f32") => run_rfft_f32(order, &raw, level),
+        ("rfft", "f64") => run_rfft_f64(order, &raw, level),
+        ("rfft_uconv", "f32") => run_rfft_uconv_f32(order, &raw, level),
+        ("rfft_uconv", "f64") => run_rfft_uconv_f64(order, &raw, level),
         _ => panic!("unsupported combination: {} {}", kind, dtype),
     }
 }

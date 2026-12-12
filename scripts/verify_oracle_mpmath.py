@@ -164,9 +164,9 @@ def parseval_rel_err_mp(x_time: list[mp.mpc], x_freq: list[mp.mpc], is_rfft: boo
     return float(abs(e_freq - e_time) / e_time)
 
 
-def run_rust_oracle_dump(bin_path: Path, kind: str, dtype: str, order: int, raw_in: bytes) -> bytes:
+def run_rust_oracle_dump(bin_path: Path, kind: str, dtype: str, order: int, raw_in: bytes, level: str = "auto") -> bytes:
     proc = subprocess.run(
-        [str(bin_path), kind, dtype, str(order)],
+        [str(bin_path), kind, dtype, str(order), level],
         input=raw_in,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -175,7 +175,7 @@ def run_rust_oracle_dump(bin_path: Path, kind: str, dtype: str, order: int, raw_
     return proc.stdout
 
 
-def audit_case(bin_path: Path, kind: str, dtype: str, order: int) -> tuple[float, float, float]:
+def audit_case(bin_path: Path, kind: str, dtype: str, order: int, level: str = "auto") -> tuple[float, float, float]:
     n = 1 << order
     fmt = "<f" if dtype == "f32" else "<d"
     elem_bytes = 4 if dtype == "f32" else 8
@@ -183,7 +183,7 @@ def audit_case(bin_path: Path, kind: str, dtype: str, order: int) -> tuple[float
     if kind == "cfft":
         inp = deterministic_complex_input(n, dtype)
         raw_in = b"".join(struct.pack(fmt, re) + struct.pack(fmt, im) for re, im in inp)
-        raw_out = run_rust_oracle_dump(bin_path, kind, dtype, order, raw_in)
+        raw_out = run_rust_oracle_dump(bin_path, kind, dtype, order, raw_in, level=level)
         fwd_bytes = n * 2 * elem_bytes
         fwd_raw = raw_out[:fwd_bytes]
         rt_raw = raw_out[fwd_bytes : 2 * fwd_bytes]
@@ -211,7 +211,7 @@ def audit_case(bin_path: Path, kind: str, dtype: str, order: int) -> tuple[float
     else:
         inp_r = deterministic_real_input(n, dtype)
         raw_in = b"".join(struct.pack(fmt, x) for x in inp_r)
-        raw_out = run_rust_oracle_dump(bin_path, kind, dtype, order, raw_in)
+        raw_out = run_rust_oracle_dump(bin_path, kind, dtype, order, raw_in, level=level)
         spec_len = n // 2 + 1
         fwd_bytes = spec_len * 2 * elem_bytes
         fwd_raw = raw_out[:fwd_bytes]
@@ -254,7 +254,7 @@ def mpmath_ifft_128(x: list[mp.mpc]) -> list[mp.mpc]:
     return [mp.conj(z) / n for z in fwd]
 
 
-def audit_rfft_uconv(bin_path: Path, dtype: str, order: int) -> float:
+def audit_rfft_uconv(bin_path: Path, dtype: str, order: int, level: str = "auto") -> float:
     """Validate forward_unordered + zconvolve_accumulate + backward_unordered vs 169-bit circular convolution."""
     n = 1 << order
     fmt = "<f" if dtype == "f32" else "<d"
@@ -262,7 +262,7 @@ def audit_rfft_uconv(bin_path: Path, dtype: str, order: int) -> float:
     x_r = deterministic_real_input(n, dtype)
     h_r = deterministic_real_kernel(n, dtype)
     raw_in = b"".join(struct.pack(fmt, v) for v in x_r) + b"".join(struct.pack(fmt, v) for v in h_r)
-    raw_out = run_rust_oracle_dump(bin_path, "rfft_uconv", dtype, order, raw_in)
+    raw_out = run_rust_oracle_dump(bin_path, "rfft_uconv", dtype, order, raw_in, level=level)
     dut = [mp.mpc(mp.mpf(struct.unpack_from(fmt, raw_out, i * elem_bytes)[0]), mp.mpf(0)) for i in range(n)]
 
     x_mp = [mp.mpc(mp.mpf(v), mp.mpf(0)) for v in x_r]
@@ -273,7 +273,7 @@ def audit_rfft_uconv(bin_path: Path, dtype: str, order: int) -> float:
     return snr_db_mp(dut, ref)
 
 
-def audit_bailey_65536(bin_path: Path, dtype: str, stimulus: str = "multitone") -> tuple[float, float, float]:
+def audit_bailey_65536(bin_path: Path, dtype: str, stimulus: str = "multitone", level: str = "auto") -> tuple[float, float, float]:
     """Validate Bailey 4-Step (N=65536) against exact 169-bit DFT of the quantized input x_q."""
     order = 16
     n = 1 << order
@@ -381,6 +381,7 @@ def emit_golden_rust(out_path: Path) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
+    parser.add_argument("--level", choices=["auto", "sse42", "fallback"], default="auto", help="SIMD level passed to oracle_dump")
     parser.add_argument("--emit-golden", type=Path, default=None)
     args = parser.parse_args()
 
@@ -431,11 +432,12 @@ def main() -> int:
         ("rfft", "f64", 11),
     ]
 
+    print(f"# verify_oracle_mpmath: level={args.level}")
     print(f"{'Kind':<6} {'Type':<4} {'N':>6} | {'SNR_fwd (dB)':>13} | {'SNR_rt (dB)':>12} | {'Parseval err':>13} | Status")
     print("-" * 78)
     failed = False
     for kind, dtype, order in cases:
-        snr_fwd, snr_rt, pars = audit_case(bin_path, kind, dtype, order)
+        snr_fwd, snr_rt, pars = audit_case(bin_path, kind, dtype, order, level=args.level)
         min_fwd = 125.0 if dtype == "f32" else 300.0
         min_rt = 123.0 if dtype == "f32" else 295.0
         max_pars = 5e-6 if dtype == "f32" else 1e-14
@@ -450,7 +452,7 @@ def main() -> int:
     print(f"# Bailey N=65536 exact 169-bit DFT(x_q) backend: {backend}")
     for stimulus, label in (("multitone", "bailey"), ("dyadic", "b-dyad")):
         for dtype in ("f32", "f64"):
-            snr_fwd, snr_rt, pars = audit_bailey_65536(bin_path, dtype, stimulus=stimulus)
+            snr_fwd, snr_rt, pars = audit_bailey_65536(bin_path, dtype, stimulus=stimulus, level=args.level)
             min_fwd = 115.0 if dtype == "f32" else 280.0
             min_rt = 115.0 if dtype == "f32" else 280.0
             max_pars = 1e-5 if dtype == "f32" else 1e-13
@@ -464,7 +466,7 @@ def main() -> int:
     for dtype in ("f32", "f64"):
         min_conv = 120.0 if dtype == "f32" else 290.0
         for order in (6, 7, 10, 11):
-            snr_conv = audit_rfft_uconv(bin_path, dtype, order)
+            snr_conv = audit_rfft_uconv(bin_path, dtype, order, level=args.level)
             ok = snr_conv >= min_conv
             status = "PASS" if ok else "FAIL"
             if not ok:
@@ -474,7 +476,7 @@ def main() -> int:
     if failed:
         print("ERROR: 128-bit mpmath metrological oracle FAILED", file=sys.stderr)
         return 1
-    print("verify_oracle_mpmath: ALL GATES PASS (prec=169 bits > 128-bit)")
+    print(f"verify_oracle_mpmath: ALL GATES PASS (level={args.level}, prec=169 bits > 128-bit)")
     return 0
 
 

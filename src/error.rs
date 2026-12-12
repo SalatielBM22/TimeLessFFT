@@ -45,6 +45,13 @@ pub enum FftError {
         /// Internal layout identifier tagged on the spectrum.
         actual_layout: u8,
     },
+    /// A serialized [`crate::Wisdom`] payload was syntactically or semantically invalid.
+    InvalidWisdom {
+        /// 1-based line number where parsing failed (`0` if empty or missing header).
+        line: usize,
+        /// Short static explanation of the parse error.
+        reason: &'static str,
+    },
 }
 
 impl fmt::Display for FftError {
@@ -70,6 +77,9 @@ impl fmt::Display for FftError {
                 f,
                 "incompatible unordered spectrum: expected (order={expected_order}, layout={expected_layout}), got (order={actual_order}, layout={actual_layout})"
             ),
+            Self::InvalidWisdom { line, reason } => {
+                write!(f, "invalid wisdom at line {line}: {reason}")
+            }
         }
     }
 }

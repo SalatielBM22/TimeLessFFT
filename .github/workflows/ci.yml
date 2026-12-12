@@ -27,10 +27,11 @@ jobs:
       - run: cargo test --release --all-features
       - name: Verify benchmark docs sync
         run: python3 scripts/sync_bench_docs.py --check
-      - name: 128-bit mpmath Metrological Oracle
+      - name: 169-bit mpmath Metrological Oracle (AVX2 + forced SSE4.2)
         run: |
           python3 -m pip install --quiet mpmath gmpy2
-          python3 scripts/verify_oracle_mpmath.py
+          python3 scripts/verify_oracle_mpmath.py --level auto
+          python3 scripts/verify_oracle_mpmath.py --level sse42
 
   asm-audit:
     name: Assembly & Hot-Loop Panic Audit (${{ matrix.label }})
@@ -93,3 +94,16 @@ jobs:
       - run: cargo check --no-default-features --target aarch64-unknown-none
       - run: cargo check --no-default-features --target thumbv7em-none-eabihf
       - run: cargo check --no-default-features --target riscv32imac-unknown-none-elf
+
+  oracle-aarch64:
+    name: 169-bit mpmath Oracle (aarch64-neon)
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run 169-bit mpmath oracle on aarch64-neon
+        run: |
+          python3 -m pip install --break-system-packages --quiet mpmath gmpy2 \
+            || python3 -m pip install --quiet mpmath gmpy2 \
+            || python3 -m pip install --break-system-packages --quiet mpmath
+          python3 scripts/verify_oracle_mpmath.py --level auto

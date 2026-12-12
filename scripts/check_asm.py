@@ -27,13 +27,13 @@ BRANCH_TARGET_RE = re.compile(r"\b(?:b(?:\.[a-z]+)?|cbn?z|tbn?z|j[a-z]+)\b.*?\b0
 X86_JMP_TARGET_RE = re.compile(r"\b(?:j[a-z]+)\s+(?:0x)?([0-9a-fA-F]+)\b")
 
 HOT_KERNEL_RE = re.compile(
-    r"(?:timeless_fft::kernels::(?:execute::execute_stockham_cfft_fixed"
-    r"|radix128::radix(?:4|8|16)_(?:aosoa|width4_aosoa|first_|last_|dif_aosoa_depth_first)"
-    r"|radix256::(?:execute_stockham_cfft_256|radix(?:4|8|16)_(?:first|stage|last)_256)"
-    r"|bailey::(?:execute_bailey_cfft|vert_(?:r4|r8|r16)_(?:first|stage)|run_vert_fft|twiddle_transpose_scatter)"
-    r"|rfft_native::(?:execute_rfft_native_|rad[fb](?:4|8)_|execute_zconvolve_accumulate_)"
-    r"|l1_codelets::(?:execute_cfft_|order[67]_))"
-    r"|vectorize(?:_[a-z0-9_]+)?::?<(?:<[^>]+as timeless_fft::FloatSimdSealed>::dispatch_|timeless_fft::(?:kernels::execute|lib)::)[^>]+>)"
+    r"(?:timeless_fft::kernels::(?:execute::(?:[a-z0-9_]+::)?execute_stockham_cfft_fixed"
+    r"|radix128::(?:[a-z0-9_]+::)?radix(?:4|8|16)_(?:aosoa|width4_aosoa|first_|last_|dif_aosoa_depth_first)"
+    r"|radix256::(?:[a-z0-9_]+::)?(?:execute_stockham_cfft_256|radix(?:4|8|16)_(?:first|stage|last)_256)"
+    r"|bailey::(?:[a-z0-9_]+::)?(?:execute_bailey_cfft|vert_(?:r4|r8|r16)_(?:first|stage)|run_vert_fft|twiddle_transpose_scatter)"
+    r"|rfft_native::(?:[a-z0-9_]+::)?(?:execute_rfft_native_|rad[fb](?:4|8)_|execute_zconvolve_accumulate_)"
+    r"|l1_codelets::(?:[a-z0-9_]+::)?(?:execute_cfft_|order[678]_))"
+    r"|vectorize(?:_[a-z0-9_]+)?::?<(?:<[^>]+as timeless_fft::(?:api::(?:[a-z0-9_]+::)?)?FloatSimdSealed>::dispatch_|timeless_fft::(?:kernels::execute(?:::[a-z0-9_]+)?|lib|api(?:::[a-z0-9_]+)?)::)[^>]+>)"
 )
 
 PANIC_SYM_RE = re.compile(

@@ -94,7 +94,7 @@ Measured directly on physical hardware using the **exact same v2 single-process 
 ### 2.2 `ryzen-2300u-zen1-avx2` — AMD Ryzen 3 PRO 2300U Zen 1 (core 2 pinned, `x86-64-v3`)
 
 - Raw CSV: [`hosts/ryzen-2300u-zen1-avx2/bench_ryzen-2300u-zen1-avx2.csv`](./hosts/ryzen-2300u-zen1-avx2/bench_ryzen-2300u-zen1-avx2.csv)
-- Summary: [`hosts/ryzen-2300u-zen1-avx2/summary.md`](./hosts/ryzen-2300u-zen1-avx2/summary.md)
+- Summary: [`hosts/ryzen-2300u-zen1-avx2/summary.md), [`latency_and_native_mode.md`](./hosts/ryzen-2300u-zen1-avx2/latency_and_native_mode.md), [`manifest.json`](./hosts/ryzen-2300u-zen1-avx2/manifest.json`](./hosts/ryzen-2300u-zen1-avx2/summary.md)
 - **Microarchitectural & DVFS Note**: AMD Zen 1 executes 256-bit AVX2 via double-pumped 128-bit execution units (unlike native 256-bit Zen 3/4/5 in CI), and the mobile 15 W U-series processor can exhibit thermal/DVFS drift across rounds (captured in `iqr_s`, BCa 95% CI, and the A/A noise-floor band).
 
 | Domain / Type | Peak `TimeLessFFT` | vs C++ `zldsp_fft` | vs C `PFFFT` (ordered) | vs `RustFFT` / `realfft` | vs `PhastFT 0.4` |

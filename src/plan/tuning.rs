@@ -6,6 +6,7 @@
 //! Keeps `aarch64` NEON parameters strictly frozen and decoupled from `x86_64`
 //! cache-blocking, register-pressure, and batching heuristics.
 
+use crate::plan::microarch::{MicroarchProfile, detect_host_profile};
 use crate::types::Float;
 
 /// Policy for Bailey 4-step vertical sub-FFT radix scheduling.
@@ -22,7 +23,7 @@ pub(crate) enum BaileyVertPolicy {
     X86ZeroSpillRadix4,
 }
 
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ArchTuning {
     /// First order where 256-bit Stockham yields to Bailey (`f32`).
     pub stockham_256_limit_f32: usize,
@@ -39,11 +40,85 @@ pub(crate) struct ArchTuning {
     /// Bailey 256-bit column batch factor (`1`, `2`, or `4`; allocates `B + 1` L1 scratch buffers).
     #[allow(dead_code)]
     pub bailey_256_batch: usize,
+    /// When `true`, honor `bailey_256_batch` without clamping down to `1` on L1 budget heuristic.
+    #[allow(dead_code)]
+    pub bailey_256_batch_force: bool,
     /// Allow 128-bit `Radix16FirstPass` (`true` on 32-reg AArch64 NEON, `false` on 16-XMM x86-64).
     pub allow_128_radix16_first: bool,
+    /// Use interleaved `f32x8` L1 codelet for 256-bit `Cfft<f32>` order 6 (`N = 64`).
+    #[allow(dead_code)]
+    pub use_x86_interleaved_order6: bool,
+    /// Apply `+64 B` quadrant padding inside 256-bit Stockham to mitigate 4 KiB set-aliasing.
+    #[allow(dead_code)]
+    pub use_stockham_quad_pad: bool,
 }
 
 impl ArchTuning {
+    /// Returns the deterministic tuning table for a specific [`MicroarchProfile`].
+    #[inline]
+    pub(crate) const fn for_profile(profile: MicroarchProfile) -> Self {
+        match profile {
+            MicroarchProfile::Aarch64Neon => Self {
+                stockham_256_limit_f32: 15,
+                stockham_256_limit_f64: 16,
+                bailey_128_start: 16,
+                native_rfft_max_order_f32: 14,
+                native_rfft_max_order_f64: 13,
+                bailey_vert_policy: BaileyVertPolicy::Wide32Reg,
+                bailey_256_batch: 4,
+                bailey_256_batch_force: false,
+                allow_128_radix16_first: true,
+                use_x86_interleaved_order6: false,
+                use_stockham_quad_pad: true,
+            },
+            MicroarchProfile::AmdZen1
+            | MicroarchProfile::AmdZen3Plus
+            | MicroarchProfile::GenericX86_64 => Self {
+                stockham_256_limit_f32: 15,
+                stockham_256_limit_f64: 16,
+                bailey_128_start: 16,
+                native_rfft_max_order_f32: 15,
+                native_rfft_max_order_f64: 13,
+                bailey_vert_policy: BaileyVertPolicy::X86ZeroSpillRadix4,
+                bailey_256_batch: 2,
+                bailey_256_batch_force: false,
+                allow_128_radix16_first: false,
+                use_x86_interleaved_order6: true,
+                use_stockham_quad_pad: true,
+            },
+            MicroarchProfile::IntelModern => Self {
+                stockham_256_limit_f32: 15,
+                stockham_256_limit_f64: 16,
+                bailey_128_start: 16,
+                native_rfft_max_order_f32: 15,
+                native_rfft_max_order_f64: 13,
+                bailey_vert_policy: BaileyVertPolicy::X86ZeroSpillRadix4,
+                bailey_256_batch: 2,
+                bailey_256_batch_force: false,
+                allow_128_radix16_first: false,
+                use_x86_interleaved_order6: true,
+                use_stockham_quad_pad: false,
+            },
+            MicroarchProfile::Generic => Self {
+                stockham_256_limit_f32: 15,
+                stockham_256_limit_f64: 16,
+                bailey_128_start: 16,
+                native_rfft_max_order_f32: 15,
+                native_rfft_max_order_f64: 13,
+                bailey_vert_policy: if cfg!(target_arch = "x86") {
+                    BaileyVertPolicy::X86Legacy
+                } else {
+                    BaileyVertPolicy::Wide32Reg
+                },
+                bailey_256_batch: 4,
+                bailey_256_batch_force: false,
+                allow_128_radix16_first: true,
+                use_x86_interleaved_order6: false,
+                use_stockham_quad_pad: true,
+            },
+        }
+    }
+
     #[inline(always)]
     pub(crate) const fn stockham_256_limit<F: Float>(&self) -> usize {
         if F::IS_F32 {
@@ -63,50 +138,26 @@ impl ArchTuning {
     }
 }
 
-/// Active compile-time architecture tuning.
+/// Active compile-time architecture tuning (used as static baseline).
 #[inline(always)]
 pub(crate) const fn current_tuning() -> ArchTuning {
     #[cfg(target_arch = "aarch64")]
     {
-        ArchTuning {
-            stockham_256_limit_f32: 15,
-            stockham_256_limit_f64: 16,
-            bailey_128_start: 16,
-            native_rfft_max_order_f32: 14,
-            native_rfft_max_order_f64: 13,
-            bailey_vert_policy: BaileyVertPolicy::Wide32Reg,
-            bailey_256_batch: 4,
-            allow_128_radix16_first: true,
-        }
+        ArchTuning::for_profile(MicroarchProfile::Aarch64Neon)
     }
     #[cfg(target_arch = "x86_64")]
     {
-        ArchTuning {
-            stockham_256_limit_f32: 15,
-            stockham_256_limit_f64: 16,
-            bailey_128_start: 16,
-            native_rfft_max_order_f32: 15,
-            native_rfft_max_order_f64: 13,
-            bailey_vert_policy: BaileyVertPolicy::X86ZeroSpillRadix4,
-            bailey_256_batch: 2,
-            allow_128_radix16_first: false,
-        }
+        ArchTuning::for_profile(MicroarchProfile::GenericX86_64)
     }
     #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
     {
-        ArchTuning {
-            stockham_256_limit_f32: 15,
-            stockham_256_limit_f64: 16,
-            bailey_128_start: 16,
-            native_rfft_max_order_f32: 15,
-            native_rfft_max_order_f64: 13,
-            bailey_vert_policy: if cfg!(target_arch = "x86") {
-                BaileyVertPolicy::X86Legacy
-            } else {
-                BaileyVertPolicy::Wide32Reg
-            },
-            bailey_256_batch: 4,
-            allow_128_radix16_first: true,
-        }
+        ArchTuning::for_profile(MicroarchProfile::Generic)
     }
+}
+
+/// Runtime-detected microarchitecture tuning (cached once per process under `std`;
+/// identical to [`current_tuning`] in `no_std`).
+#[inline]
+pub(crate) fn detected_tuning() -> ArchTuning {
+    ArchTuning::for_profile(detect_host_profile().profile)
 }

@@ -113,11 +113,43 @@ fn convolve_block() -> Result<(), FftError> {
 }
 ```
 
+### 4. Microarchitecture-Aware Planner & Optional `Wisdom`
+
+By default, `Cfft::new` / `Rfft::new` use `PlanMode::Deterministic` (zero measurement overhead, host-profile aware). Under `feature = "std"`, you can opt into `PlanMode::Measure` (`< 20 ms` budget/plan) and persist the measured schedules in a host-scoped `Wisdom` text cache (`timeless-fft-wisdom-v1`; foreign CPU fingerprints parse cleanly and are safely ignored):
+
+```rust
+use timeless_fft::{Cfft, PlanMode, Wisdom, detect_level};
+
+let mut wisdom = Wisdom::new();
+let level = detect_level();
+let mut fft = Cfft::<f32>::try_with_plan(15, level, PlanMode::Measure, Some(&mut wisdom))?;
+let saved = wisdom.to_text();
+
+// Later (works in no_std + alloc too):
+let mut loaded = Wisdom::from_text(&saved)?;
+let fft_cached = Cfft::<f32>::try_with_plan(15, level, PlanMode::Deterministic, Some(&mut loaded))?;
+assert_eq!(fft.selected_schedule_name(), fft_cached.selected_schedule_name());
+```
+
 ### Runnable Examples
 
 - `cargo run --example basic_fft` — `Cfft<f32>` (AoS & SoA) and `Rfft<f64>` on a `997 Hz` prime tone at `48 kHz` with peak detection, round-trip error, and Parseval check.
 - `cargo run --example partitioned_convolution` — Real-time zero-allocation **Overlap-Save / UPOLS (FDL)** convolution using `forward_unordered` + `zconvolve_accumulate` + `backward_unordered` verified against direct time-domain convolution.
 - `cargo run --example spectrum_analyzer` — Periodic Hann window + `Rfft::forward_sqr_mag` (`f32`) with coherent-gain dBFS calibration and multi-tone peak reporting.
+
+### Per-Call Tail Latency (`p50` / `p99`, `10,000` samples, Out-of-Place Ordered)
+
+| Transform | `N` | Zen 1 AVX2 `p50` / `p99` (ns) | Cortex-A78 NEON `p50` / `p99` (ns) |
+| :--- | ---: | ---: | ---: |
+| `CFFT f32` | 64 | `100.0` / `111.0` (`1.11×`) | `539.0` / `616.0` (`1.14×`) |
+| `CFFT f32` | 256 | `501.0` / `512.0` (`1.02×`) | `2,461.0` / `2,462.0` (`1.00×`) |
+| `CFFT f32` | 1024 | `2,466.0` / `2,657.2` (`1.08×`) | `11,385.0` / `11,693.0` (`1.03×`) |
+| `CFFT f32` | 4096 | `11,432.0` / `31,824.7` (`2.78×`) | `83,000.0` / `100,539.5` (`1.21×`) |
+| `RFFT f32` | 64 | `90.0` / `91.0` (`1.01×`) | `385.0` / `462.0` (`1.20×`) |
+| `RFFT f32` | 1024 | `1,016.0` / `1,027.0` (`1.01×`) | `6,307.0` / `6,462.0` (`1.02×`) |
+| `RFFT f64` | 1024 | `1,648.0` / `2,033.0` (`1.23×`) | `13,846.0` / `14,385.0` (`1.04×`) |
+
+Full `N = 64..4096` tables & API-vs-native separation: [Ryzen 2300U Zen 1 (`latency_and_native_mode.md`)](docs/benchmarks/hosts/ryzen-2300u-zen1-avx2/latency_and_native_mode.md) and [Cortex-A78 NEON (`latency_and_native_mode.md`)](docs/benchmarks/hosts/cortex-a78-neon-128bit/latency_and_native_mode.md).
 
 ## Verification & Metrology
 
