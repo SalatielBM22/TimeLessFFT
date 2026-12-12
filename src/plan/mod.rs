@@ -185,11 +185,12 @@ fn init_stockham_cfft_state<F: Float>(
         // - 256-bit (x86-64 AVX2/AVX-512, 16 YMM / 12-way L1D) & f64:
         //   * {R8, R4} schedule (avoids 32-YMM Radix16FirstPass spills and eliminates extra R4
         //     memory passes on orders 9, 11, 12, 14).
+        let allow_r16 = crate::plan::tuning::current_tuning().allow_128_radix16_first;
         let mut stages = Vec::new();
-        if (use_256 && order == 7) || (!use_256 && F::IS_F32 && order == 7) {
+        if (use_256 && order == 7) || (!use_256 && allow_r16 && F::IS_F32 && order == 7) {
             stages.push(StageType::Radix16FirstPass);
             stages.push(StageType::Radix8LastPass);
-        } else if !use_256 && F::IS_F32 && order >= 7 && order != 9 {
+        } else if !use_256 && allow_r16 && F::IS_F32 && order >= 7 && order != 9 {
             if order % 3 == 1 {
                 stages.push(StageType::Radix16FirstPass);
                 let mut rem = order - 4;

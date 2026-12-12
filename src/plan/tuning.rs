@@ -39,6 +39,8 @@ pub(crate) struct ArchTuning {
     /// Bailey 256-bit column batch factor (`1`, `2`, or `4`; allocates `B + 1` L1 scratch buffers).
     #[allow(dead_code)]
     pub bailey_256_batch: usize,
+    /// Allow 128-bit `Radix16FirstPass` (`true` on 32-reg AArch64 NEON, `false` on 16-XMM x86-64).
+    pub allow_128_radix16_first: bool,
 }
 
 impl ArchTuning {
@@ -74,6 +76,7 @@ pub(crate) const fn current_tuning() -> ArchTuning {
             native_rfft_max_order_f64: 13,
             bailey_vert_policy: BaileyVertPolicy::Wide32Reg,
             bailey_256_batch: 4,
+            allow_128_radix16_first: true,
         }
     }
     #[cfg(target_arch = "x86_64")]
@@ -86,6 +89,7 @@ pub(crate) const fn current_tuning() -> ArchTuning {
             native_rfft_max_order_f64: 13,
             bailey_vert_policy: BaileyVertPolicy::X86ZeroSpillRadix4,
             bailey_256_batch: 2,
+            allow_128_radix16_first: false,
         }
     }
     #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
@@ -102,6 +106,7 @@ pub(crate) const fn current_tuning() -> ArchTuning {
                 BaileyVertPolicy::Wide32Reg
             },
             bailey_256_batch: 4,
+            allow_128_radix16_first: true,
         }
     }
 }
