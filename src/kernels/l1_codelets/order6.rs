@@ -192,7 +192,7 @@ pub(crate) fn execute_cfft_order_6_256<
     w: &[F],
     input: &ComplexIn<'_, F>,
     output: &mut ComplexOut<'_, F>,
-    use_interleaved: bool,
+    #[allow(unused_variables)] use_interleaved: bool,
 ) {
     let w: &[F; 112] = (&w[..112]).try_into().unwrap();
     if V::LANES == 8 {
