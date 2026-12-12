@@ -10,6 +10,8 @@ Audits `llvm-objdump -d --demangle` disassembly of hot FFT kernels on AArch64 an
 2. Zero heap allocation calls (`--check-no-alloc`) inside hot FFT execution kernels.
 3. Zero NEON `fneg` regressions (`--forbid-neon-fneg`) on AArch64 complex multiplications.
 4. Bounded stack frames (`--max-stack`, default 1024 B) on prologue allocations.
+5. On x86-64, reports inner-loop spills and inner-loop `vzeroupper` strictly inside
+   backward-branching hot loops (`lo <= addr <= hi`), separated from prologue/cold-block totals.
 """
 
 from __future__ import annotations
@@ -28,7 +30,9 @@ HOT_KERNEL_RE = re.compile(
     r"(?:timeless_fft::kernels::(?:execute::execute_stockham_cfft_fixed"
     r"|radix128::radix(?:4|8|16)_(?:aosoa|width4_aosoa|first_|last_|dif_aosoa_depth_first)"
     r"|radix256::(?:execute_stockham_cfft_256|radix(?:4|8|16)_(?:first|stage|last)_256)"
-    r"|bailey::vert_(?:r8_first|r16_first|r8_stage|r4_stage))"
+    r"|bailey::(?:execute_bailey_cfft|vert_(?:r4|r8|r16)_(?:first|stage)|run_vert_fft|twiddle_transpose_scatter)"
+    r"|rfft_native::(?:execute_rfft_native_|rad[fb](?:4|8)_|execute_zconvolve_accumulate_)"
+    r"|l1_codelets::(?:execute_cfft_|order[67]_))"
     r"|vectorize(?:_[a-z0-9_]+)?::?<(?:<[^>]+as timeless_fft::FloatSimdSealed>::dispatch_|timeless_fft::(?:kernels::execute|lib)::)[^>]+>)"
 )
 
@@ -87,6 +91,16 @@ def _extract_branch_target(arch: str, insn: str) -> int | None:
     return int(m.group(1), 16) if m else None
 
 
+def find_backward_loops(arch: str, insns: list[tuple[int, str]]) -> list[tuple[int, int]]:
+    """Return all `(target_addr, branch_addr)` backward-branching loop ranges."""
+    loops: list[tuple[int, int]] = []
+    for addr, insn in insns:
+        tgt = _extract_branch_target(arch, insn)
+        if tgt is not None and tgt < addr:
+            loops.append((tgt, addr))
+    return loops
+
+
 def find_panic_block_starts(insns: list[tuple[int, str]]) -> set[int]:
     """Identify cold panic block start addresses inside a function."""
     panic_addrs: set[int] = set()
@@ -107,12 +121,7 @@ def find_loop_panic_edges(arch: str, insns: list[tuple[int, str]]) -> list[str]:
     """Return any panic/bounds-check edges reachable from inside a backward-branching loop."""
     if not insns:
         return []
-    loops: list[tuple[int, int]] = []
-    for addr, insn in insns:
-        tgt = _extract_branch_target(arch, insn)
-        if tgt is not None and tgt < addr:
-            loops.append((tgt, addr))
-
+    loops = find_backward_loops(arch, insns)
     if not loops:
         return []
 
@@ -129,6 +138,29 @@ def find_loop_panic_edges(arch: str, insns: list[tuple[int, str]]) -> list[str]:
         if tgt is not None and tgt in panic_addrs:
             violations.append(f"0x{addr:x}: {insn} -> cold panic block 0x{tgt:x}")
     return violations
+
+
+def measure_x86_loop_metrics(insns: list[tuple[int, str]]) -> tuple[int, int, int, int, int]:
+    """Return `(loop_spills, total_spills, loop_vzu, total_vzu, scalar_fp)` for an x86-64 kernel."""
+    loops = find_backward_loops("x86_64", insns)
+    loop_spills = 0
+    total_spills = 0
+    loop_vzu = 0
+    total_vzu = 0
+    scalar_fp = 0
+    for addr, insn in insns:
+        in_loop = any(lo <= addr <= hi for lo, hi in loops)
+        if X86_SPILL_RE.search(insn):
+            total_spills += 1
+            if in_loop:
+                loop_spills += 1
+        if X86_VZEROUPPER_RE.search(insn):
+            total_vzu += 1
+            if in_loop:
+                loop_vzu += 1
+        if X86_SCALAR_FP_RE.search(insn):
+            scalar_fp += 1
+    return loop_spills, total_spills, loop_vzu, total_vzu, scalar_fp
 
 
 def measure_stack_bytes(arch: str, insns: list[tuple[int, str]]) -> int:
@@ -239,18 +271,36 @@ def run_self_test() -> int:
     errs, _, _, _ = audit_disassembly(bad_fneg, "aarch64", 1024, True, True, True)
     assert errs and "fneg" in errs[0], f"fneg should fail: {errs}"
 
-    # 4. Clean x86-64 kernel
+    # 4. Clean x86-64 kernel + loop-only spill & vzeroupper separation + rfft_native/l1_codelets/bailey match
     clean_x86 = (
-        "0000000000020000 <timeless_fft::kernels::radix128::radix4_aosoa::<Avx2, f32>>:\n"
+        "0000000000020000 <timeless_fft::kernels::rfft_native::radf4_stage::<Avx2, f32, f32x8>>:\n"
         "   20000: 48 83 ec 40  subq $0x40, %rsp\n"
-        "   20004: c4 e2 75 b8  vfmadd231ps %ymm1, %ymm2, %ymm0\n"
-        "   20008: 48 ff c8     decq %rax\n"
-        "   2000b: 75 f7        jne 20004\n"
-        "   2000d: 48 83 c4 40  addq $0x40, %rsp\n"
-        "   20011: c3           retq\n"
+        "   20004: 48 89 44 24  movq %rax, 0x10(%rsp)\n"
+        "   20008: c4 e2 75 b8  vfmadd231ps %ymm1, %ymm2, %ymm0\n"
+        "   2000c: c5 fc 11 44  vmovups %ymm0, 0x20(%rsp)\n"
+        "   20010: 48 ff c8     decq %rax\n"
+        "   20013: 75 f3        jne 20008\n"
+        "   20015: c5 f8 77     vzeroupper\n"
+        "   20018: 48 83 c4 40  addq $0x40, %rsp\n"
+        "   2001c: c3           retq\n"
     )
     errs, n, stk, _ = audit_disassembly(clean_x86, "x86_64", 1024, True, True, False)
     assert not errs and n == 1 and stk == 64, f"clean x86 failed: {errs}, n={n}, stk={stk}"
+    parsed = parse_objdump(clean_x86)
+    loop_spills, total_spills, loop_vzu, total_vzu, _ = measure_x86_loop_metrics(parsed[0][1])
+    assert (loop_spills, total_spills, loop_vzu, total_vzu) == (1, 2, 0, 1), (
+        f"unexpected loop metrics: {(loop_spills, total_spills, loop_vzu, total_vzu)}"
+    )
+
+    # 5. Match l1_codelets and bailey execute symbols
+    extra_syms = (
+        "0000000000030000 <timeless_fft::kernels::l1_codelets::execute_cfft_order_7_256::<true, Avx2, f32, f32x8>>:\n"
+        "   30000: c3           retq\n"
+        "0000000000030010 <timeless_fft::kernels::bailey::execute_bailey_cfft::<true, Avx2, f32, f32x8>>:\n"
+        "   30010: c3           retq\n"
+    )
+    errs, n, _, _ = audit_disassembly(extra_syms, "x86_64", 1024, True, True, False)
+    assert not errs and n == 2, f"l1_codelets/bailey match failed: errs={errs}, n={n}"
 
     print("check_asm: self-test PASS")
     return 0
@@ -297,14 +347,18 @@ def main() -> int:
             if not HOT_KERNEL_RE.search(name):
                 continue
             stk = measure_stack_bytes("x86_64", insns)
-            spills = sum(1 for _, insn in insns if X86_SPILL_RE.search(insn))
-            scalar_fp = sum(1 for _, insn in insns if X86_SCALAR_FP_RE.search(insn))
-            vzu = sum(1 for _, insn in insns if X86_VZEROUPPER_RE.search(insn))
-            rows.append((spills, stk, scalar_fp, vzu, len(insns), name))
+            loop_spills, total_spills, loop_vzu, total_vzu, scalar_fp = measure_x86_loop_metrics(insns)
+            rows.append((loop_spills, total_spills, stk, scalar_fp, loop_vzu, total_vzu, len(insns), name))
         rows.sort(reverse=True)
-        print("check_asm: x86_64 top hot kernels (spills, stack_B, scalar_fp, vzeroupper, insns):")
-        for spills, stk, scalar_fp, vzu, n_insns, name in rows[:15]:
-            print(f"  spills={spills:4d} stack={stk:4d}B scalar_fp={scalar_fp:3d} vzu={vzu:2d} insns={n_insns:5d} | {name}")
+        print(
+            "check_asm: x86_64 top hot kernels "
+            "(loop_spills/total_spills, stack_B, scalar_fp, loop_vzu/total_vzu, insns):"
+        )
+        for loop_spills, total_spills, stk, scalar_fp, loop_vzu, total_vzu, n_insns, name in rows[:20]:
+            print(
+                f"  spills={loop_spills:4d}/{total_spills:4d} stack={stk:4d}B "
+                f"scalar_fp={scalar_fp:3d} vzu={loop_vzu:2d}/{total_vzu:3d} insns={n_insns:5d} | {name}"
+            )
     return 0
 
 
