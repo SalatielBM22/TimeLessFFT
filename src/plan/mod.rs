@@ -23,7 +23,7 @@ use crate::types::Float;
 pub(crate) const K_HYBRID_TRANSPOSE_TILE_ROWS: usize = 64;
 const DEFAULT_L1D_CACHE_BYTES: usize = 32_768;
 const CACHE_LINE_BYTES: usize = 64;
-pub(crate) const CFFT_COLOR_SLOTS: usize = 8;
+pub(crate) const CFFT_COLOR_SLOTS: usize = 16;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum StageType {

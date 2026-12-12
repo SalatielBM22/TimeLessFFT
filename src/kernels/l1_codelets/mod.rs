@@ -285,30 +285,52 @@ pub(crate) fn execute_cfft_l1_256<
             let w1_stride = state.micro_w_strides[1];
 
             if ORDER == 7 {
-                radix8_first_256_inner::<IS_FORWARD, S, F, V>(simd, input, buf1, n);
-                radix4_stage_256_inner::<S, F, V>(simd, buf1, buf0, 128, 8, w);
+                radix8_first_256_inner::<IS_FORWARD, S, F, V>(simd, input, buf1, n, (n) >> 1);
+                radix4_stage_256_inner::<S, F, V>(simd, buf1, buf0, 128, 8, w, (128) >> 1);
                 radix4_last_256_inner::<IS_FORWARD, S, F, V>(
                     simd,
                     buf0,
                     output,
                     128,
                     &w[w1_stride..],
+                    64,
                 );
             } else if ORDER == 8 {
                 if V::LANES == 4 {
                     let w2_off = w1_stride + state.micro_w_strides[2];
-                    radix4_first_256_inner::<IS_FORWARD, S, F, V>(simd, input, buf1, 256);
-                    radix4_stage_256_inner::<S, F, V>(simd, buf1, buf0, 256, 4, w);
-                    radix4_stage_256_inner::<S, F, V>(simd, buf0, buf1, 256, 16, &w[w1_stride..]);
+                    radix4_first_256_inner::<IS_FORWARD, S, F, V>(
+                        simd,
+                        input,
+                        buf1,
+                        256,
+                        (256) >> 1,
+                    );
+                    radix4_stage_256_inner::<S, F, V>(simd, buf1, buf0, 256, 4, w, (256) >> 1);
+                    radix4_stage_256_inner::<S, F, V>(
+                        simd,
+                        buf0,
+                        buf1,
+                        256,
+                        16,
+                        &w[w1_stride..],
+                        (256) >> 1,
+                    );
                     radix4_last_256_inner::<IS_FORWARD, S, F, V>(
                         simd,
                         buf1,
                         output,
                         256,
                         &w[w2_off..],
+                        128,
                     );
                 } else {
-                    radix8_first_256_inner::<IS_FORWARD, S, F, V>(simd, input, buf1, 256);
+                    radix8_first_256_inner::<IS_FORWARD, S, F, V>(
+                        simd,
+                        input,
+                        buf1,
+                        256,
+                        (256) >> 1,
+                    );
                     radix8_stage_256::<S, F, V>(simd, buf1, buf0, 256, 8, w);
                     radix4_last_256_inner::<IS_FORWARD, S, F, V>(
                         simd,
@@ -316,14 +338,30 @@ pub(crate) fn execute_cfft_l1_256<
                         output,
                         256,
                         &w[w1_stride..],
+                        128,
                     );
                 }
             } else {
                 let w2_off = w1_stride + state.micro_w_strides[2];
-                radix8_first_256_inner::<IS_FORWARD, S, F, V>(simd, input, buf1, 512);
-                radix4_stage_256_inner::<S, F, V>(simd, buf1, buf0, 512, 8, w);
-                radix4_stage_256_inner::<S, F, V>(simd, buf0, buf1, 512, 32, &w[w1_stride..]);
-                radix4_last_256_inner::<IS_FORWARD, S, F, V>(simd, buf1, output, 512, &w[w2_off..]);
+                radix8_first_256_inner::<IS_FORWARD, S, F, V>(simd, input, buf1, 512, (512) >> 1);
+                radix4_stage_256_inner::<S, F, V>(simd, buf1, buf0, 512, 8, w, (512) >> 1);
+                radix4_stage_256_inner::<S, F, V>(
+                    simd,
+                    buf0,
+                    buf1,
+                    512,
+                    32,
+                    &w[w1_stride..],
+                    (512) >> 1,
+                );
+                radix4_last_256_inner::<IS_FORWARD, S, F, V>(
+                    simd,
+                    buf1,
+                    output,
+                    512,
+                    &w[w2_off..],
+                    (512) >> 1,
+                );
             }
         },
     )

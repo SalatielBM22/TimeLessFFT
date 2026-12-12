@@ -649,11 +649,11 @@ pub(crate) fn execute_stockham_cfft_256_rfft_fused<S: Simd, F: Float, V: SimdVec
 
     let mut width = match stages[0] {
         StageType::Radix4FirstPass if V::LANES == 4 => {
-            radix4_first_256::<true, S, F, V>(simd, input, buf1, n);
+            radix4_first_256::<true, S, F, V>(simd, input, buf1, n, (n) >> 1);
             4usize
         }
         _ => {
-            radix8_first_256::<true, S, F, V>(simd, input, buf1, n);
+            radix8_first_256::<true, S, F, V>(simd, input, buf1, n, (n) >> 1);
             8usize
         }
     };
@@ -672,9 +672,9 @@ pub(crate) fn execute_stockham_cfft_256_rfft_fused<S: Simd, F: Float, V: SimdVec
             }
             _ => {
                 if in_is_buf0 {
-                    radix4_stage_256::<S, F, V>(simd, buf0, buf1, n, width, &w[w_off..]);
+                    radix4_stage_256::<S, F, V>(simd, buf0, buf1, n, width, &w[w_off..], (n) >> 1);
                 } else {
-                    radix4_stage_256::<S, F, V>(simd, buf1, buf0, n, width, &w[w_off..]);
+                    radix4_stage_256::<S, F, V>(simd, buf1, buf0, n, width, &w[w_off..], (n) >> 1);
                 }
                 width <<= 2;
             }
