@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 SalatielBM22
+
 //! Fused L1-resident `RFFT N = 128` (`cfft_order = 6`, `f32`) codelets.
 //!
 //! Eliminates the generic layout dispatch in `execute_cfft_order_6_*` and

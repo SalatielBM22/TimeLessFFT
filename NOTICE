@@ -1,49 +1,54 @@
 TimeLessFFT (timeless-fft)
 Copyright (c) 2026 SalatielBM22
 
-This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+This product is developed and maintained by SalatielBM22 and licensed under the
+Apache License, Version 2.0 (see LICENSE).
+
+Under Section 4(c) and 4(d) of the Apache License, Version 2.0, any
+redistribution of source or derivative works (including compiled binaries and
+commercial applications) must retain existing copyright and SPDX attribution
+headers in source files and include a readable copy of this NOTICE.
 
 ================================================================================
-Third-Party Attributions & Upstream Derivations
+Original Components (Copyright (c) 2026 SalatielBM22)
+================================================================================
+
+The majority of TimeLessFFT consists of original, independent engineering in
+100% safe Rust (#![no_std], #![forbid(unsafe_code)]), including:
+- Public API, fallible FftError contracts, exact dyadic *_normalized scaling,
+  and plan-tagged UnorderedSpectrum<F> (src/api/, src/error.rs, src/spectrum.rs)
+- Native real-data RFFT engine (radf4/radf8, radb4/radb8), unordered spectral
+  convolution (zconvolve_accumulate), and bidirectional ordered Hermitian bridge
+  (src/kernels/rfft_native/, src/kernels/rfft_codelets.rs)
+- 256-bit AVX2+FMA AoSoA Stockham with 4K-aliasing workspace coloring, fused
+  RFFT unpack, Bailey 4-Step Batched AoSoA, and L1 small-N codelets including
+  order6_interleaved (src/kernels/radix256/, src/kernels/bailey/,
+  src/kernels/l1_codelets/)
+- Microarchitecture/cache-geometry detection, PlanMode::{Deterministic, Measure},
+  and host-scoped Wisdom serialization (src/plan/{microarch,tuning,wisdom,measure}.rs)
+- Build-time symbolic pending-phase R8/R16 codelet generator (build.rs)
+
+================================================================================
+Third-Party Attributions & Limited Upstream Derivations
 ================================================================================
 
 1. ZL-Audio/zldsp_fft (Apache License, Version 2.0)
    Repository: https://github.com/ZL-Audio/zldsp_fft
    Copyright (c) ZL Audio contributors
 
-   TimeLessFFT contains FFT architectures, plan structures, Stockham/Hybrid
-   schedules, twiddle table generation, and RFFT packing algorithms derived and
-   reimplemented in 100% safe Rust (#![no_std], #![forbid(unsafe_code)]) from
-   ZL-Audio/zldsp_fft, originally licensed under the Apache License, Version 2.0.
-   Every derived Rust source file carries a modification notice in its header
-   and is redistributed under the terms of the Apache License, Version 2.0.
+   Early foundational components of TimeLessFFT — specifically the first-octant
+   twiddle anchor tables, small-order (0..=5) CFFT kernels, and portions of the
+   128-bit Stockham/Hybrid scheduling and execution scaffolding in
+   src/plan/{constants,twiddle,mod}.rs, src/kernels/small.rs,
+   src/kernels/radix128/, and src/kernels/execute/ — were derived and
+   reimplemented in safe Rust from ZL-Audio/zldsp_fft under the Apache License,
+   Version 2.0. Every derived module retains an explicit modification notice in
+   its header in compliance with Section 4(b) of the Apache License, Version 2.0.
 
-2. JuliaMath/FFTL.jl (MIT License)
+2. JuliaMath/FFTL.jl (MIT License — Architectural Inspiration)
    Repository: https://github.com/JuliaMath/FFTL.jl
-   Copyright (c) 2026 Tobias Knopp and JuliaMath/FFTL.jl contributors
 
-   The compile-time pending-phase symbolic codelet generator (R8/R16 butterfly
-   IR in build.rs) is inspired by the symbolic codelet generation approach of
-   JuliaMath/FFTL.jl, originally licensed under the MIT License:
-
-   MIT License
-
-   Copyright (c) 2026 Tobias Knopp and contributors
-
-   Permission is hereby granted, free of charge, to any person obtaining a copy
-   of this software and associated documentation files (the "Software"), to deal
-   in the Software without restriction, including without limitation the rights
-   to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-   copies of the Software, and to permit persons to whom the Software is
-   furnished to do so, subject to the following conditions:
-
-   The above copyright notice and this permission notice shall be included in all
-   copies or substantial portions of the Software.
-
-   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-   AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-   LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-   SOFTWARE.
+   The independent Rust codelet generator in build.rs is conceptually inspired
+   by the pending-phase (-i)^k symbolic codelet approach described in
+   JuliaMath/FFTL.jl; no Julia source code from FFTL.jl is copied into this
+   repository.

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 SalatielBM22
-// Derived and reimplemented from ZL-Audio/zldsp_fft (Apache-2.0).
 
 //! **TimeLessFFT** (`timeless-fft`) is a 100% safe (`#![forbid(unsafe_code)]`),
 //! `#![no_std]` (`alloc`) power-of-two FFT and Real-FFT library accelerated via
