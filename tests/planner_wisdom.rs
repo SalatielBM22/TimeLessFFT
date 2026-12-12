@@ -113,6 +113,10 @@ fn wisdom_roundtrip_and_validation() {
         "timeless-fft-wisdom-v1\narch x\ncfft f32 6 1024 default\n",
         "timeless-fft-wisdom-v1\narch x\ncfft f32 6 256 unknown-sched\n",
         "timeless-fft-wisdom-v1\narch x\nrfft f32 12 256 stockham256-pad\n",
+        "timeless-fft-wisdom-v1\narch x\ncfft f32 4 256 bailey256-b1\n",
+        "timeless-fft-wisdom-v1\narch x\ncfft f64 7 256 bailey256-b2\n",
+        "timeless-fft-wisdom-v1\narch x\ncfft f32 8 256 order6-interleaved\n",
+        "timeless-fft-wisdom-v1\narch x\ncfft f32 5 256 order6-aosoa\n",
     ];
     for bad in bad_cases {
         let err = Wisdom::from_text(bad).expect_err("malformed wisdom must fail");

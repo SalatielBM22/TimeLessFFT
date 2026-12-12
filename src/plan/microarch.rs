@@ -149,8 +149,6 @@ fn detect_host_profile_uncached() -> HostProfile {
     {
         if let Some(prof) = detect_x86_profile_from_proc_cpuinfo() {
             host.profile = prof;
-        } else if std::arch::is_x86_feature_detected!("avx512f") {
-            host.profile = MicroarchProfile::IntelModern;
         }
     }
     host

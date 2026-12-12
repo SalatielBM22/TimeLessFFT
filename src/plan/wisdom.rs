@@ -186,6 +186,9 @@ impl CfftSchedule {
                 base
             }
             Self::Bailey256 { batch } => {
+                if order < 8 {
+                    return base;
+                }
                 if F::IS_F32 {
                     base.stockham_256_limit_f32 = base.stockham_256_limit_f32.min(order);
                 } else {
@@ -454,6 +457,23 @@ impl Wisdom {
                         line: line_no,
                         reason: "unknown CFFT schedule name",
                     })?;
+                    match sched {
+                        CfftSchedule::Bailey256 { .. } if order < 8 => {
+                            return Err(FftError::InvalidWisdom {
+                                line: line_no,
+                                reason: "bailey256 schedule requires order >= 8",
+                            });
+                        }
+                        CfftSchedule::Order6Interleaved | CfftSchedule::Order6AoSoA
+                            if order != 6 =>
+                        {
+                            return Err(FftError::InvalidWisdom {
+                                line: line_no,
+                                reason: "order6 schedule requires order == 6",
+                            });
+                        }
+                        _ => {}
+                    }
                     ScheduleChoice::Cfft(sched)
                 }
                 Domain::Rfft => {

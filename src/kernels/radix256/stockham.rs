@@ -30,7 +30,7 @@ pub(crate) fn complex_out_addr<F: Float>(out: &ComplexOut<'_, F>) -> usize {
 }
 
 /// Split `workspace` into `(buf0, buf1)` of length `two_stride` each, selecting a
-/// 64-byte-aligned cache-color slot that avoids 4K-aliasing (`±128 B mod 4096 B`)
+/// 64-byte-aligned cache-color slot that avoids 4K-aliasing (`±256 B mod 4096 B`)
 /// against `input_addr` and `output_addr`.
 #[inline(always)]
 pub(crate) fn split_colored_cfft_workspace<F: Float>(
