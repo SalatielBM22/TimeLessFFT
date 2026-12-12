@@ -182,6 +182,14 @@ pub trait Float:
     const INV_SQRT2: Self;
     /// Whether this type is `f32` (used for twiddle table precision selection).
     const IS_F32: bool;
+    #[inline(always)]
+    fn as_complex_f32_slice(_s: &[Complex<Self>]) -> Option<&[Complex<f32>]> {
+        None
+    }
+    #[inline(always)]
+    fn as_complex_f32_slice_mut(_s: &mut [Complex<Self>]) -> Option<&mut [Complex<f32>]> {
+        None
+    }
 
     /// Convert from `f64`.
     fn from_f64(v: f64) -> Self;
@@ -196,6 +204,14 @@ impl Float for f32 {
     const HALF: Self = 0.5;
     const INV_SQRT2: Self = crate::plan::constants::K_INV_SQRT2 as f32;
     const IS_F32: bool = true;
+    #[inline(always)]
+    fn as_complex_f32_slice(s: &[Complex<Self>]) -> Option<&[Complex<f32>]> {
+        Some(s)
+    }
+    #[inline(always)]
+    fn as_complex_f32_slice_mut(s: &mut [Complex<Self>]) -> Option<&mut [Complex<f32>]> {
+        Some(s)
+    }
 
     #[inline(always)]
     fn from_f64(v: f64) -> Self {

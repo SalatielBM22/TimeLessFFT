@@ -204,6 +204,23 @@ pub(crate) fn execute_cfft_order_6_256<
                 execute_cfft_order_6_256_soa::<IS_FORWARD, S, F, V>(simd, w, ri, ii, ro, io);
             }
             (ComplexIn::AoS(inp), ComplexOut::AoS(out)) => {
+                #[cfg(target_arch = "x86_64")]
+                if F::IS_F32
+                    && crate::plan::tuning::current_tuning().use_x86_interleaved_order6
+                    && let (Some(inp32), Some(out32)) = (
+                        F::as_complex_f32_slice(inp),
+                        F::as_complex_f32_slice_mut(out),
+                    )
+                {
+                    let inp32: &[crate::Complex<f32>; 64] = (&inp32[..64]).try_into().unwrap();
+                    let out32: &mut [crate::Complex<f32>; 64] =
+                        (&mut out32[..64]).try_into().unwrap();
+                    super::order6_interleaved::execute_cfft_order_6_256_interleaved_aos::<
+                        IS_FORWARD,
+                        S,
+                    >(simd, inp32, out32);
+                    return;
+                }
                 let inp: &[crate::Complex<F>; 64] = (&inp[..64]).try_into().unwrap();
                 let out: &mut [crate::Complex<F>; 64] = (&mut out[..64]).try_into().unwrap();
                 execute_cfft_order_6_256_aos::<IS_FORWARD, S, F, V>(simd, w, inp, out);

@@ -9,6 +9,8 @@
 //! AArch64 NEON (zero `fneg`, zero inner-loop panics, zero allocations).
 
 mod order6;
+#[cfg(target_arch = "x86_64")]
+mod order6_interleaved;
 mod order7;
 mod order8;
 

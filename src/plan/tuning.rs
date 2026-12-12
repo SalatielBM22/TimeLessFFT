@@ -41,6 +41,8 @@ pub(crate) struct ArchTuning {
     pub bailey_256_batch: usize,
     /// Allow 128-bit `Radix16FirstPass` (`true` on 32-reg AArch64 NEON, `false` on 16-XMM x86-64).
     pub allow_128_radix16_first: bool,
+    #[allow(dead_code)]
+    pub use_x86_interleaved_order6: bool,
 }
 
 impl ArchTuning {
@@ -77,6 +79,7 @@ pub(crate) const fn current_tuning() -> ArchTuning {
             bailey_vert_policy: BaileyVertPolicy::Wide32Reg,
             bailey_256_batch: 4,
             allow_128_radix16_first: true,
+            use_x86_interleaved_order6: false,
         }
     }
     #[cfg(target_arch = "x86_64")]
@@ -90,6 +93,7 @@ pub(crate) const fn current_tuning() -> ArchTuning {
             bailey_vert_policy: BaileyVertPolicy::X86ZeroSpillRadix4,
             bailey_256_batch: 2,
             allow_128_radix16_first: false,
+            use_x86_interleaved_order6: true,
         }
     }
     #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
@@ -107,6 +111,7 @@ pub(crate) const fn current_tuning() -> ArchTuning {
             },
             bailey_256_batch: 4,
             allow_128_radix16_first: true,
+            use_x86_interleaved_order6: false,
         }
     }
 }
