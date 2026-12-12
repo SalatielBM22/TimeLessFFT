@@ -76,7 +76,7 @@ Measured directly on physical hardware using the **exact same v2 single-process 
 ### 2.1 `cortex-a78-neon-128bit` — ARM Cortex-A78 (MediaTek Dimensity 7030, `cpu7` pinned)
 
 - Raw CSV: [`hosts/cortex-a78-neon-128bit/bench_cortex-a78-neon-128bit.csv`](./hosts/cortex-a78-neon-128bit/bench_cortex-a78-neon-128bit.csv)
-- Summary: [`hosts/cortex-a78-neon-128bit/summary.md`](./hosts/cortex-a78-neon-128bit/summary.md)
+- Summary: [`hosts/cortex-a78-neon-128bit/summary.md`](./hosts/cortex-a78-neon-128bit/summary.md), [`latency_and_native_mode.md`](./hosts/cortex-a78-neon-128bit/latency_and_native_mode.md)
 
 | Domain / Type | Peak `TimeLessFFT` | vs C++ `zldsp_fft` | vs C `PFFFT` (ordered) | vs `RustFFT` / `realfft` | vs `PhastFT 0.4` |
 | :--- | ---: | ---: | ---: | ---: | ---: |
@@ -142,6 +142,7 @@ Full circular convolution pipeline (`forward_unordered` → `zconvolve_accumulat
 | 16384 | 81.646 / 70.237 | **1.162×** | 158.096 / 155.615 | **1.016×** |
 | 32768 | 191.186 / 174.994 | **1.093×** | 414.782 / 425.487 | 0.975× |
 | 65536 | 472.603 / 433.192 | **1.091×** | 1 255.942 / 1 236.077 | **1.016×** |
+
 ## 4. API Out-of-Place vs. Native In-Place Kernel & Per-Call Tail Latency
 
 To separate uniform out-of-place API comparisons from native in-place kernel throughput and measure real-time audio tail latency, `compare_rs` supports `--mode <out-of-place|native|both>` and `--latency-samples <K>` (summarized by `scripts/summarize_latency.py`).
@@ -158,3 +159,27 @@ To separate uniform out-of-place API comparisons from native in-place kernel thr
   - `N = 512`: `p50 = 2 461 ns`, `p99 = 2 462 ns` (`p99/p50 = 1.00×`).
   - `N = 1024`: `p50 = 5 461 ns`, `p99 = 5 539 ns` (`p99/p50 = 1.01×`).
   - `N = 4096`: `p50 = 35 077 ns`, `p99 = 36 396.5 ns` (`p99/p50 = 1.04×`).
+
+### 4.2 `ryzen-2300u-zen1-avx2` — AMD Ryzen 3 PRO 2300U Zen 1 (`N = 64..65536` `--mode both`, 10 000 per-call latency samples)
+
+- Raw CSV: [`hosts/ryzen-2300u-zen1-avx2/latency_and_native_mode.csv`](./hosts/ryzen-2300u-zen1-avx2/latency_and_native_mode.csv)
+- Full Summary & Provenance: [`hosts/ryzen-2300u-zen1-avx2/latency_and_native_mode.md`](./hosts/ryzen-2300u-zen1-avx2/latency_and_native_mode.md), [`hosts/ryzen-2300u-zen1-avx2/manifest.json`](./hosts/ryzen-2300u-zen1-avx2/manifest.json)
+- **Environment Note**: Pinned via `taskset -c 2` inside WSL2 on Windows (`scaling_governor: "unexposed_wsl2_windows_power_plan"`, `frequency_lock: false`; Windows power plan / turbo DVFS active).
+- **Copy-Overhead Isolation (`N = 64..65536` geomean)**:
+  - `realfft` (`RFFT f32` / `f64`): removing `copy_from_slice` saves `8.3%` / `5.5%`; `TimeLessFFT` remains **1.518×** / **1.345×** vs. out-of-place and **1.409×** / **1.252×** vs. native in-place.
+  - `PhastFT` (`CFFT f32` / `f64`): removing SoA input copy saves `4.7%` / `6.4%`; `TimeLessFFT` remains **1.360×** / **1.415×** vs. out-of-place and **1.275×** / **1.318×** vs. native in-place.
+  - `RustFFT` (`CFFT f32` / `f64`): `TimeLessFFT` is **1.103×** / **1.062×** vs. out-of-place and **0.985×** / **0.976×** vs. native in-place.
+- **Real-Time Per-Call Tail Latency (`TimeLessFFT`, 10 000 calls, `x86-64-v3`)**:
+  - `RFFT f32`: `N = 64` (`90.0 / 91.0 ns`, `1.01×`), `N = 512` (`521.0 / 522.0 ns`, `1.00×`), `N = 1024` (`1 016.0 / 1 027.0 ns`, `1.01×`), `N = 4096` (`5 331.0 / 6 562.1 ns`, `1.23×`).
+  - `CFFT f32`: `N = 64` (`100.0 / 111.0 ns`, `1.11×`), `N = 256` (`501.0 / 512.0 ns`, `1.02×`), `N = 1024` (`2 466.0 / 2 657.2 ns`, `1.08×`), `N = 4096` (`11 432.0 / 31 824.7 ns`, `2.78×`).
+
+## 5. `PlanMode::Deterministic` vs. `PlanMode::Measure` (`Wisdom`) on AMD Zen 1
+
+Host fingerprint `x86_64:amd-zen1:l1=32k:l2=512k`, `RUSTFLAGS="-C target-cpu=x86-64-v3"`, `taskset -c 2`, 31 Fisher-Yates interleaved rounds with A/A control (`<= 2.74%`). Highlighting sizes where `PlanMode::Measure` discovered a statistically significant gain outside the A/A noise band:
+
+| Domain | `N` | `Deterministic` Schedule | `Measure` Schedule | `Det` (GF/s) | `Mea` (GF/s) | Ratio `M/D` | A/A Band |
+| :--- | ---: | :--- | :--- | ---: | ---: | ---: | ---: |
+| `CFFT f32` | 32768 | `bailey256-b1` | `stockham256-pad` | 17.83 | 21.39 | **1.200×** (`+20.0%`) | 0.69% |
+| `RFFT f64` | 16384 | `cfft-backed` | `native-rfft` | 9.57 | 12.19 | **1.273×** (`+27.3%`) | 0.89% |
+| `RFFT f64` | 32768 | `cfft-backed` | `native-rfft` | 8.94 | 11.35 | **1.270×** (`+27.0%`) | 0.34% |
+| `RFFT f64` | 65536 | `cfft-backed` | `native-rfft` | 8.55 | 11.65 | **1.362×** (`+36.2%`) | 1.63% |

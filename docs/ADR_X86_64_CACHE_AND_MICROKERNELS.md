@@ -1,8 +1,8 @@
 # ADR-001: x86-64 Cache Blocking, 16-YMM Microkernels, and Library-Level Anti-4K-Aliasing
 
-- **Status:** Accepted
-- **Date:** 2026-12-11
-- **Branch:** `perf/x86-64-cache-and-microkernels` (base `main` @ `1d6aa0f`)
+- **Status:** Accepted & Implemented (PR #29, evolved through PRs #30–#31 for `v0.1.0`)
+- **Date:** 2026-12-11 (updated 2026-12-12)
+- **Initial Branch:** `perf/x86-64-cache-and-microkernels` (base `main` @ `1d6aa0f`)
 - **Scope:** `x86_64` (SSE4.2 128-bit and AVX2+FMA 256-bit). **Golden Invariant:** zero behavioral or performance regression on `aarch64` NEON.
 
 ## 1. Context & Forensic Findings (Phase 0)
@@ -10,18 +10,18 @@
 Forensic benchmarking and disassembly on `main` (`1d6aa0f`) across Intel Xeon 6973P-C/6975P-C (CI), AMD Ryzen 3 PRO 2300U Zen 1 (physical host, core 2 pinned), and ARM Cortex-A78 (physical host, `cpu7` pinned) exposed five root causes specific to `x86_64`:
 
 1. **Out-of-L1d Stockham Valley (`CFFT f32 8k–16k`, `CFFT f64 4k–32k`)**:
-   - `src/plan/mod.rs` fixes `stockham_limit = 15` (`f32`) and `16` (`f64`) on 256-bit targets, keeping `CFFT f32 8k/16k` (128–256 KiB ping-pong) and `CFFT f64 4k..32k` (128 KiB–1 MiB ping-pong) in 6–7 full Stockham passes instead of 2-pass Bailey 4-Step.
-2. **Bailey 256-bit L1d Overflow on Zen 1 (`src/kernels/bailey.rs:226, 888–935`)**:
-   - On 256-bit targets, `BaileyState` allocates `5` scratch buffers (`B = 4` gather batching = `5 × 16 KiB = 80 KiB` at `N = 65536`), overflowing Zen 1's 32 KiB L1d (and Xeon's 48 KiB L1d) while also executing `VertStage::Radix8` with YMM spills. Consequently, Bailey regressed on Zen 1 (`CFFT f32`: `18.2 → 14.9 → 13.5 GFLOPS`; `CFFT f64`: `9.7 → 5.9 GFLOPS`).
+   - `src/plan/mod.rs` fixed `stockham_limit = 15` (`f32`) and `16` (`f64`) on 256-bit targets, keeping `CFFT f32 8k/16k` (128–256 KiB ping-pong) and `CFFT f64 4k..32k` (128 KiB–1 MiB ping-pong) in 6–7 full Stockham passes instead of 2-pass Bailey 4-Step.
+2. **Bailey 256-bit L1d Overflow on Zen 1 (originally `src/kernels/bailey.rs`, now `src/kernels/bailey/`)**:
+   - On 256-bit targets, `BaileyState` allocated `5` scratch buffers (`B = 4` gather batching = `5 × 16 KiB = 80 KiB` at `N = 65536`), overflowing Zen 1's 32 KiB L1d (and Xeon's 48 KiB L1d) while also executing `VertStage::Radix8` with YMM spills. Consequently, Bailey regressed on Zen 1 (`CFFT f32`: `18.2 → 14.9 → 13.5 GFLOPS`; `CFFT f64`: `9.7 → 5.9 GFLOPS`).
 3. **16-YMM Register Saturation, GPR Spills (9-way `.zip()`), and `vzeroupper` Bloat**:
    - `llvm-objdump` / `check_asm.py` on `SalatielPC` measured `562–602` spills (`103` YMM spills in `execute_stockham_cfft_256<f64>`), `1048–1080 B` frames, and `122–150` `vzeroupper` instructions (including non-inlined `Zip::new` calls and cold panic pads).
-   - `radix8_first_256` / `radix8_last_256` hold 8 complex vectors (`16 YMM`) plus twiddles and constants, exceeding x86-64's 16 YMM registers.
-   - `l1_codelets.rs` (`order = 7`, `N = 128`) loads 16 complex vectors (`32 YMM`) simultaneously.
-   - `execute_stockham_cfft_256` and `execute_stockham_cfft_256_rfft_fused` only dispatch `radix4_stage_256` in their intermediate loops, silently ignoring `StageType::Radix8`.
+   - `radix8_first_256` / `radix8_last_256` held 8 complex vectors (`16 YMM`) plus twiddles and constants, exceeding x86-64's 16 YMM registers.
+   - `l1_codelets` (`order = 7`, `N = 128`) loaded 16 complex vectors (`32 YMM`) simultaneously.
+   - `execute_stockham_cfft_256` and `execute_stockham_cfft_256_rfft_fused` only dispatched `radix4_stage_256` in their intermediate loops, silently ignoring `StageType::Radix8`.
 4. **4K-Aliasing Sensitivity Driving Reproducible `A/A` Drift (`±26–36%` CI, `±16–19%` Zen 1)**:
-   - `CfftState` lacks workspace cache-coloring (`split_colored_workspace` only exists in `rfft_native.rs`), and Stockham quadrant strides (`n/2`, `n/4`) are exact multiples of `4096 B` for `N >= 4k` (`f64`) and `N >= 8k` (`f32`). Independent heap allocations for `timeless_fft` and `timeless_fft_aa` in `compare_rs` therefore land at different `addr mod 4096` offsets, exposing genuine library 4K-aliasing sensitivity.
+   - `CfftState` lacked workspace cache-coloring (`split_colored_workspace` only existed in `rfft_native`), and Stockham quadrant strides (`n/2`, `n/4`) were exact multiples of `4096 B` for `N >= 4k` (`f64`) and `N >= 8k` (`f32`). Independent heap allocations for `timeless_fft` and `timeless_fft_aa` in `compare_rs` therefore landed at different `addr mod 4096` offsets, exposing genuine library 4K-aliasing sensitivity.
 5. **RFFT Post-2k Cliff (`RFFT f64 4k–64k`, `RFFT f32 32k–64k`)**:
-   - `rfft_native` runs out-of-L1d Stockham up to `order = 15` (`f32`) / `13` (`f64`), and larger sizes fall back to slow `Cfft(N/2)` + separate post-pass when Bailey is active.
+   - `rfft_native` ran out-of-L1d Stockham up to `order = 15` (`f32`) / `13` (`f64`), and larger sizes fell back to slower `Cfft(N/2)` + separate post-pass when Bailey was active.
 
 ## 2. Literature Foundation (Verified References)
 
@@ -30,29 +30,45 @@ Forensic benchmarking and disassembly on `main` (`1d6aa0f`) across Intel Xeon 69
 2. **Takahashi, D. (2019).** *Fast Fourier Transform Algorithms for Parallel Computers.* High-Performance Computing Series 2, Springer. DOI: `10.1007/978-981-13-9965-7`.
    - Blocked six-step/four-step FFT with $O(\sqrt{N})$ L1-resident scratch and transposed output eliminating the redundant final global transpose.
 3. **Frigo, M. & Johnson, S. G. (2005).** *"The Design and Implementation of FFTW3."* *Proceedings of the IEEE*, 93(2), 216–231. DOI: `10.1109/JPROC.2004.840301`.
-   - Demonstrates why per-architecture planning (matching register count and L1d associativity) and straight-line baselets outperform one-size-fits-all schedules.
+   - Demonstrates why per-architecture planning (matching register count and L1d associativity), host-scoped wisdom, and straight-line baselets outperform one-size-fits-all schedules.
 4. **Sorensen, H. V., Jones, D. L., Heideman, M. T., & Burrus, C. S. (1987).** *"Real-Valued Fast Fourier Transform Algorithms."* *IEEE Transactions on Acoustics, Speech, and Signal Processing*, 35(6), 849–863.
    - Establishes the trade-off between direct real-valued Stockham FFT (optimal while L1d-resident) and length-$N/2$ complex FFT + symmetric Hermitian unpack (optimal when combined with cache-blocked $N/2$ CFFT).
 5. **Fog, A. (2024).** *The Microarchitecture of Intel, AMD, and VIA CPUs* & *Instruction Tables*. Technical University of Denmark.
-   - Documents x86-64 16-YMM register budget, 4K-aliasing store-to-load forwarding stalls (`±128 B mod 4096 B`), Port 5 shuffle saturation (`vperm2f128`/`vshufps`), and Zen 1 double-pumped 128-bit AVX2 execution vs. native 256-bit Intel Xeon.
+   - Documents x86-64 16-YMM register budget, 4K-aliasing store-to-load forwarding stalls (`±128 B..±256 B mod 4096 B`), Port 5 shuffle saturation (`vperm2f128`/`vshufps`), and Zen 1 double-pumped 128-bit AVX2 execution vs. native 256-bit AMD Zen 3–5 / Intel Xeon.
 
-## 3. Architectural Decisions
+## 3. Initial Architectural Decisions (PR #29)
 
-1. **Isolated Per-Architecture Tuning (`src/plan/tuning.rs` — Phase 2)**:
-   - Centralize architecture-specific thresholds and kernel policies (`#[cfg(target_arch = "x86_64")]` vs. `#[cfg(target_arch = "aarch64")]`): Stockham/Bailey byte-footprint cutoffs, vertical Bailey radix policy, 256-bit Bailey batch size `B`, and `native_rfft_max_order`.
-   - Guarantee `aarch64` NEON paths remain bit-identical and untouched.
-2. **Codegen Hygiene & Extended Assembly Audit (Phase 3.1)**:
-   - Extend `scripts/check_asm.py` to cover `rfft_native`, `l1_codelets`, and `bailey`, and report inner-loop spills and `vzeroupper` counts (`lo <= addr <= hi`) separately from cold panic pads/prologues.
-   - Fix `StageType::Radix8` dispatch in `execute_stockham_cfft_256` and `execute_stockham_cfft_256_rfft_fused`.
-   - Replace 9-way `.chunks_exact().zip()` chains with low-GPR-pressure slice loops; use `#[inline(never)]` stage boundaries where needed to curb frame bloat.
-   - Eliminate simultaneous 16-complex (`32 YMM`) live sets in `l1_codelets.rs` (`order = 7`) and audit `f32x8::store_aos_slice`.
-   - Add library-level 4K-aliasing workspace cache-coloring (`split_colored_cfft_workspace`) in `CfftState` (never masking A/A drift in the benchmark harness).
-3. **Fix `bailey.rs` Before Threshold Ablation (Phase 3.2)**:
-   - Under `x86_64`, reduce 256-bit Bailey batching from `B = 4` (`5` scratch buffers, `80 KiB`) to `B = 1` or `B = 2` (`<= 24 KiB` fitting inside 32 KiB L1d) and switch `plan_vert_stages` on `x86_64` to zero-spill `Radix4` stages (`Radix4First` + `Radix4*`, with at most one `Radix8First` on odd orders).
-   - Ablate `order = 12..15` (`f32` and `f64`) on `SalatielPC` (Zen 1) comparing cache-colored Stockham vs. fixed Bailey 4-Step, selecting thresholds that improve Zen 1 without regressing Xeon CI.
-4. **RFFT Post-2k & Small-`N` `CFFT f32` (Phases 3.3–3.4)**:
-   - Tune `x86_64` `native_rfft_max_order` and combine Bailey `Cfft(N/2)` with L1-tiled symmetric unpack (or Pass-2 fusion).
-   - Verify pure 128-bit `Level::Sse4_2` explicitly on `SalatielPC` in addition to runtime-AVX2 `+sse4.2` and `x86-64-v3`.
-5. **Honest Benchmarking & Release Hygiene (Phases 4–5)**:
-   - Keep independent heap allocations in `compare_rs` so A/A drift remains an honest detector (`<= 5%` gate for local publication runs; cloud CI runs explicitly labeled).
-   - Update `README.md` and `docs/` with ISA-separated tables and verify all `crates.io` gates (`cargo test`, `clippy -D warnings`, doctests, `no_std`, `cargo package --list`, 169-bit `mpmath` oracle, NEON zero-regression).
+1. **Isolated Per-Architecture Tuning (`src/plan/tuning.rs`)**:
+   - Centralized architecture-specific thresholds and kernel policies (`aarch64` vs. `x86_64`): Stockham/Bailey cutoffs, vertical Bailey radix policy, 256-bit Bailey batch size `B`, and `native_rfft_max_order`, keeping `aarch64` NEON paths bit-identical.
+2. **Codegen Hygiene & Extended Assembly Audit**:
+   - Expanded `scripts/check_asm.py` to cover `rfft_native`, `l1_codelets`, and `bailey`, reporting inner-loop spills and `vzeroupper` counts (`lo <= addr <= hi`) separately from cold panic pads/prologues.
+   - Fixed `StageType::Radix8` dispatch, eliminated 9-way `.zip()` spills, added zero-spill `N = 128`/`256` L1 codelets (`l1_codelets/order7.rs`, `order8.rs`), and added library-level 4K-aliasing workspace coloring (`split_colored_cfft_workspace`) in `CfftState`.
+3. **L1d-Bounded Bailey 4-Step (`src/kernels/bailey/`)**:
+   - Reduced 256-bit `x86_64` Bailey batching to fit inside 32 KiB L1d (`(B + 1) * buf_bytes <= 24 KiB`) and switched `plan_vert_stages` on `x86_64` to zero-spill `X86ZeroSpillRadix4` (`Radix4First` + `Radix4*`, with at most one `Radix8First` on odd orders).
+
+## 4. Follow-Up Evolution & Empirical Ablation Ledger (PRs #30–#31, `v0.1.0`)
+
+Building directly on PR #29, PR #30 and PR #31 completed modular decomposition, controlled x86-64 ablations (A/A-gated on pinned Zen 1 + multi-ISA CI), runtime microarchitecture-aware planning with `Wisdom`, and full-ISA 169-bit verification:
+
+### 4.1 Internal Modular Decomposition (Zero Regression)
+- Decomposed all 7 oversized source files (`> 1,100 LOC`) into cohesive submodules (`src/api/`, `src/plan/`, `src/kernels/{bailey,execute,l1_codelets,radix128,radix256,rfft_native}/`) and updated `HOT_KERNEL_RE` in `scripts/check_asm.py` (expanding audited hot kernels across all 3 CI targets with zero throughput or SNR regression).
+- Isolated `order7_lane4_pass1_r4x4` with `#[cfg_attr(target_arch = "x86_64", inline(never))]` + `simd.vectorize(...)` to eliminate a latent `5,448 B` spill frame exposed by CGU splitting on `x86-64-v3`.
+
+### 4.2 Controlled x86-64 Ablation Ledger (Zen 1 Pinned 31-Round A/A Band `0.980×..1.021×` + Multi-ISA CI)
+
+| Hypothesis | Change Tested | Outcome & Disassembly / Benchmark Evidence | Verdict |
+| :--- | :--- | :--- | :--- |
+| **H1** | Lower `stockham_256_limit_f64`: `16 → 14` | Regressed Zen 1 outside A/A band (`16k`: `-7.3%`, `32k`: `-9.3%`) | Rejected & reverted |
+| **H2** | Harden 4K-aliasing (`±256 B`, `CFFT_COLOR_SLOTS = 16`, `+192 B` quadrant guards) + `+64 B` quadrant read-stride padding in `radix256/stockham.rs` | Improved `CFFT f64 4k..32k` by `+3.7%..+7.9%` vs. `PFFFT`/`zldsp_fft` on AMD Zen 1 and EPYC 7763 | **Accepted** (gated by `use_stockham_quad_pad`) |
+| **H3** | Split `execute_bailey_b1`/`b2` + inline `_inner` helpers | Reduced `b1` (`f64`) stack/GPR spills, but inflated `b2` (`f32`) to `2995` insns / `221` YMM spills and regressed `64k` (`0.731×` PFFFT) | Rejected & reverted |
+| **H4** | Outline `order8_lane8_pass{1,2}_block` (`inline(never)` + `simd.vectorize`) | Cut stack `2024 B → 992 B`, but `4×` call + `vzeroupper` regressed `N = 256` by `~-7.5%` on `v3` and `+sse4.2` | Rejected & reverted |
+| **H4b** | `order = 9` (`N = 512`, `radix8_first_256` `eta = 0.37`) | 256-bit Stockham lacks Radix-2; `order = 9` structurally requires one Radix-8 stage (`3+2+2+2`), and untwiddled `Radix8FirstPass` is strictly lightest | Documented |
+| **H5** | Safe interleaved `f32x8` (`4×4×4` DIF) L1 codelet (`l1_codelets/order6_interleaved.rs`) for `CFFT f32 N = 64` | Raised `eta_vec` `0.530 → 0.619`, cut `vperm2f128`/shuffles (`32 → 24`, `122 → 96`); **`+35.3%..+38.0%`** on Zen 1, **`1.922×`** PFFFT on EPYC 7763 | **Accepted** (`use_x86_interleaved_order6`) |
+| **H5b** | Expand interleaved codelet to `2×64` (`N = 128`) and `4×64` (`N = 256`) | Zeroed stack at `N = 256`, but extra L1 passes + 98 cross-lane permutes regressed `N = 128` (`-6.9%`) and `N = 256` (`-5.6%`) vs. 2-pass AoSoA | Rejected & reverted |
+
+### 4.3 Evolution to Runtime Microarchitecture Planning & `Wisdom`
+- Because AMD Zen (`Zen 1`, `Zen 3–5`) and Intel Xeon (`Emerald`/`Granite Rapids`, 48 KiB 12-way L1d) exhibit distinct optimal schedules, static `target_arch` heuristics were superseded by safe runtime `HostProfile` detection (`src/plan/microarch.rs`, `#![forbid(unsafe_code)]`), explicit per-plan `ArchTuning` plumbing, and opt-in `PlanMode::Measure` + host-scoped `Wisdom` (`timeless-fft-wisdom-v1`).
+- On pinned AMD Zen 1 (`x86_64:amd-zen1:l1=32k:l2=512k`, 31 interleaved rounds, A/A band `<= 2.74%`), `PlanMode::Measure` discovered real speedups of **`+20.0%`** on `CFFT f32 N = 32768` (`stockham256-pad` over `bailey256-b1`) and **`+27.0%..+36.2%`** on `RFFT f64 N = 16384..65536` (`native-rfft` over `cfft-backed`), while keeping `PlanMode::Deterministic` zero-overhead by default.
+
+### 4.4 Remaining Post-`v0.1.0` Follow-Up (Issue #25)
+- **Intel Xeon `CFFT f64 4k..32k` write-side stride conflicts:** H2 broke 4K-aliasing on the 4 read quadrants (`in_q0..in_q3`), while the 4 write destinations in `radix4_stage_256_inner` still step by power-of-two multiples of `4096 B` for `f64` `width = 256..2048`. Addressing write-side strides or adding a cache-oblivious Six-Step path on `IntelModern` without regressing AMD Zen or AArch64 NEON remains tracked in Issue #25.
