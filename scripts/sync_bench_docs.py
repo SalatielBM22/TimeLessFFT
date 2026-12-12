@@ -110,12 +110,17 @@ def parse_summary(target_dir: Path) -> TargetSummary:
 
 
 def short_cpu_name(cpu: str) -> str:
-    if "EPYC 9V45" in cpu:
-        return "EPYC 9V45"
-    if "EPYC 7763" in cpu:
-        return "EPYC 7763"
-    if "Neoverse-N2" in cpu:
-        return "Neoverse-N2"
+    for token in (
+        "EPYC 9V45",
+        "EPYC 9V74",
+        "EPYC 7763",
+        "Xeon(R) 6975P-C",
+        "Xeon(R) 6973P-C",
+        "Neoverse-V3",
+        "Neoverse-N2",
+    ):
+        if token in cpu:
+            return token.replace("(R)", "")
     return cpu
 
 
@@ -257,9 +262,17 @@ def main() -> int:
     ]
 
     drifted = False
+    sse42_cpu = ci_map["x86_64-sse42"].cpu
+    chart_re = re.compile(
+        r"!\[Throughput — x86_64-sse42 \([^)]*\)\]\(\./docs/benchmarks/ci/x86_64-sse42/throughput_x86_64-sse42\.png\)"
+    )
+    chart_repl = f"![Throughput — x86_64-sse42 ({sse42_cpu}, +sse4.2 binary with runtime AVX2)](./docs/benchmarks/ci/x86_64-sse42/throughput_x86_64-sse42.png)"
+
     for path, new_body in targets:
         old_text = path.read_text(encoding="utf-8")
         new_text = replace_synced_block(old_text, new_body, path)
+        if path.name == "README.md" and path.parent == ROOT:
+            new_text = chart_re.sub(chart_repl, new_text, count=1)
         if old_text != new_text:
             if args.check:
                 drifted = True
