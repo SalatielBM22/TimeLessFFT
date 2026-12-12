@@ -16,7 +16,7 @@ use fearless_simd::Simd;
 use crate::kernels::bailey::execute_bailey_cfft;
 use crate::kernels::l1_codelets::{
     execute_cfft_l1_256, execute_cfft_order_6_128, execute_cfft_order_6_256,
-    execute_cfft_order_7_256,
+    execute_cfft_order_7_256, execute_cfft_order_8_256,
 };
 use crate::kernels::radix128::{
     radix4_aosoa, radix4_dif_aosoa_depth_first, radix4_first_pass_aosoa,
@@ -820,9 +820,15 @@ pub(crate) fn execute_cfft<const IS_FORWARD: bool, S: SimdPreferredWidth, F: Flo
                     );
                 }
                 8 => {
-                    execute_cfft_l1_256::<8, IS_FORWARD, S, F, F::Vec256>(
-                        simd, state, input, output,
-                    );
+                    if F::IS_F32 {
+                        execute_cfft_order_8_256::<IS_FORWARD, S, F, F::Vec256>(
+                            simd, state, input, output,
+                        );
+                    } else {
+                        execute_cfft_l1_256::<8, IS_FORWARD, S, F, F::Vec256>(
+                            simd, state, input, output,
+                        );
+                    }
                 }
                 9 => {
                     execute_cfft_l1_256::<9, IS_FORWARD, S, F, F::Vec256>(

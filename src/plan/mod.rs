@@ -15,7 +15,7 @@ use fearless_simd::Level;
 
 use crate::kernels::bailey::BaileyState;
 use crate::plan::twiddle::{
-    generate_dense_radix4_w, generate_dense_radix8_w, generate_order_4_5_w,
+    generate_dense_radix4_w, generate_dense_radix8_w, generate_order_4_5_w, generate_order8_16x16_w,
 };
 use crate::simd::level_uses_256;
 use crate::types::Float;
@@ -175,6 +175,10 @@ fn init_stockham_cfft_state<F: Float>(
     } else if order < 6 {
         let w = generate_order_4_5_w::<F>(order);
         (Vec::new(), w, Vec::new(), 0)
+    } else if use_256 && F::IS_F32 && order == 8 {
+        let w = generate_order8_16x16_w::<F>();
+        let stride = get_cfft_stride::<F>(256);
+        (Vec::new(), w, Vec::new(), stride)
     } else {
         // Register- & cache-optimal Stockham schedule:
         // - 128-bit f32 (AArch64 NEON 32-reg / 4-way L1D, SSE4.2, WASM128):

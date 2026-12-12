@@ -54,10 +54,7 @@ pub(crate) fn split_colored_cfft_workspace<F: Float>(
     output_addr: usize,
 ) -> (&mut [F], &mut [F]) {
     let cl_elems = 64 / F::BYTE_SIZE;
-    let max_slot = workspace
-        .len()
-        .saturating_sub(2 * two_stride)
-        / cl_elems;
+    let max_slot = workspace.len().saturating_sub(2 * two_stride) / cl_elems;
     let slots = max_slot.min(CFFT_COLOR_SLOTS);
     let base_addr = workspace.as_ptr() as usize;
     let buf1_delta = two_stride * F::BYTE_SIZE;
@@ -139,37 +136,37 @@ pub(crate) fn radix4_first_256<const IS_FORWARD: bool, S: Simd, F: Float, V: Sim
     simd.vectorize(
         #[inline(always)]
         || {
-    let lanes = V::LANES;
-    debug_assert_eq!(lanes, 4);
-    let q = n >> 2;
-    let out_step = lanes << 3;
-    let mut idx = 0usize;
-    for out_blk in out_aosoa[..n << 1].chunks_exact_mut(out_step) {
-        let (x0_r, x0_i) = V::load_complex::<IS_FORWARD>(simd, input, idx);
-        let (x1_r, x1_i) = V::load_complex::<IS_FORWARD>(simd, input, q + idx);
-        let (x2_r, x2_i) = V::load_complex::<IS_FORWARD>(simd, input, 2 * q + idx);
-        let (x3_r, x3_i) = V::load_complex::<IS_FORWARD>(simd, input, 3 * q + idx);
+            let lanes = V::LANES;
+            debug_assert_eq!(lanes, 4);
+            let q = n >> 2;
+            let out_step = lanes << 3;
+            let mut idx = 0usize;
+            for out_blk in out_aosoa[..n << 1].chunks_exact_mut(out_step) {
+                let (x0_r, x0_i) = V::load_complex::<IS_FORWARD>(simd, input, idx);
+                let (x1_r, x1_i) = V::load_complex::<IS_FORWARD>(simd, input, q + idx);
+                let (x2_r, x2_i) = V::load_complex::<IS_FORWARD>(simd, input, 2 * q + idx);
+                let (x3_r, x3_i) = V::load_complex::<IS_FORWARD>(simd, input, 3 * q + idx);
 
-        let (a0_r, a0_i) = (x0_r + x2_r, x0_i + x2_i);
-        let (a1_r, a1_i) = (x0_r - x2_r, x0_i - x2_i);
-        let (a2_r, a2_i) = (x1_r + x3_r, x1_i + x3_i);
-        let (a3_r, a3_i) = (x1_r - x3_r, x1_i - x3_i);
+                let (a0_r, a0_i) = (x0_r + x2_r, x0_i + x2_i);
+                let (a1_r, a1_i) = (x0_r - x2_r, x0_i - x2_i);
+                let (a2_r, a2_i) = (x1_r + x3_r, x1_i + x3_i);
+                let (a3_r, a3_i) = (x1_r - x3_r, x1_i - x3_i);
 
-        let (y0_r, y0_i) = (a0_r + a2_r, a0_i + a2_i);
-        let (y1_r, y1_i) = (a1_r + a3_i, a1_i - a3_r);
-        let (y2_r, y2_i) = (a0_r - a2_r, a0_i - a2_i);
-        let (y3_r, y3_i) = (a1_r - a3_i, a1_i + a3_r);
+                let (y0_r, y0_i) = (a0_r + a2_r, a0_i + a2_i);
+                let (y1_r, y1_i) = (a1_r + a3_i, a1_i - a3_r);
+                let (y2_r, y2_i) = (a0_r - a2_r, a0_i - a2_i);
+                let (y3_r, y3_i) = (a1_r - a3_i, a1_i + a3_r);
 
-        let (r0, r1, r2, r3) = V::transpose_4x4(simd, y0_r, y1_r, y2_r, y3_r);
-        let (i0, i1, i2, i3) = V::transpose_4x4(simd, y0_i, y1_i, y2_i, y3_i);
-        let pairs = [(r0, i0), (r1, i1), (r2, i2), (r3, i3)];
-        for (l, dst) in out_blk.chunks_exact_mut(8).enumerate() {
-            let (dr, di) = dst.split_at_mut(4);
-            pairs[l].0.store_slice_at(dr);
-            pairs[l].1.store_slice_at(di);
-        }
-        idx += lanes;
-    }
+                let (r0, r1, r2, r3) = V::transpose_4x4(simd, y0_r, y1_r, y2_r, y3_r);
+                let (i0, i1, i2, i3) = V::transpose_4x4(simd, y0_i, y1_i, y2_i, y3_i);
+                let pairs = [(r0, i0), (r1, i1), (r2, i2), (r3, i3)];
+                for (l, dst) in out_blk.chunks_exact_mut(8).enumerate() {
+                    let (dr, di) = dst.split_at_mut(4);
+                    pairs[l].0.store_slice_at(dr);
+                    pairs[l].1.store_slice_at(di);
+                }
+                idx += lanes;
+            }
         },
     )
 }
@@ -184,25 +181,25 @@ pub(crate) fn radix8_first_256<const IS_FORWARD: bool, S: Simd, F: Float, V: Sim
     simd.vectorize(
         #[inline(always)]
         || {
-    let lanes = V::LANES;
-    let oct = n >> 3;
-    let out_step = lanes << 4;
-    let mut idx = 0usize;
-    for out_blk in out_aosoa[..n << 1].chunks_exact_mut(out_step) {
-        let x = [
-            V::load_complex::<IS_FORWARD>(simd, input, idx),
-            V::load_complex::<IS_FORWARD>(simd, input, oct + idx),
-            V::load_complex::<IS_FORWARD>(simd, input, 2 * oct + idx),
-            V::load_complex::<IS_FORWARD>(simd, input, 3 * oct + idx),
-            V::load_complex::<IS_FORWARD>(simd, input, 4 * oct + idx),
-            V::load_complex::<IS_FORWARD>(simd, input, 5 * oct + idx),
-            V::load_complex::<IS_FORWARD>(simd, input, 6 * oct + idx),
-            V::load_complex::<IS_FORWARD>(simd, input, 7 * oct + idx),
-        ];
-        let y = crate::kernels::codelets::radix8_butterfly_fwd_symbolic::<S, F, V>(simd, x);
-        store_r8_block_256::<S, F, V>(simd, y, out_blk);
-        idx += lanes;
-    }
+            let lanes = V::LANES;
+            let oct = n >> 3;
+            let out_step = lanes << 4;
+            let mut idx = 0usize;
+            for out_blk in out_aosoa[..n << 1].chunks_exact_mut(out_step) {
+                let x = [
+                    V::load_complex::<IS_FORWARD>(simd, input, idx),
+                    V::load_complex::<IS_FORWARD>(simd, input, oct + idx),
+                    V::load_complex::<IS_FORWARD>(simd, input, 2 * oct + idx),
+                    V::load_complex::<IS_FORWARD>(simd, input, 3 * oct + idx),
+                    V::load_complex::<IS_FORWARD>(simd, input, 4 * oct + idx),
+                    V::load_complex::<IS_FORWARD>(simd, input, 5 * oct + idx),
+                    V::load_complex::<IS_FORWARD>(simd, input, 6 * oct + idx),
+                    V::load_complex::<IS_FORWARD>(simd, input, 7 * oct + idx),
+                ];
+                let y = crate::kernels::codelets::radix8_butterfly_fwd_symbolic::<S, F, V>(simd, x);
+                store_r8_block_256::<S, F, V>(simd, y, out_blk);
+                idx += lanes;
+            }
         },
     )
 }
@@ -427,8 +424,12 @@ pub(crate) fn radix4_stage_256<S: Simd, F: Float, V: SimdVec<S, F>>(
                     let (r0_s, i0_s) = c0.split_at(lanes);
                     let r0 = V::load_slice(simd, r0_s);
                     let i0_v = V::load_slice(simd, i0_s);
-                    let (t1_r, t1_i) =
-                        cmul_load_256::<S, F, V>(simd, &in_s[i0 + half_n..i0 + half_n + pair], w1_r, w1_i);
+                    let (t1_r, t1_i) = cmul_load_256::<S, F, V>(
+                        simd,
+                        &in_s[i0 + half_n..i0 + half_n + pair],
+                        w1_r,
+                        w1_i,
+                    );
                     let (t2_r, t2_i) = cmul_load_256::<S, F, V>(
                         simd,
                         &in_s[i0 + 2 * half_n..i0 + 2 * half_n + pair],
