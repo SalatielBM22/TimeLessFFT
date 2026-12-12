@@ -8,7 +8,13 @@
 [![no_std](https://img.shields.io/badge/no__std-alloc-blue.svg)](#quick-start)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-orange.svg)](https://github.com/SalatielBM22/TimeLessFFT/blob/main/LICENSE)
 
-100% safe (`#![forbid(unsafe_code)]`), `#![no_std]` (`alloc`) power-of-two FFT & Real-FFT library in Rust powered by [`fearless_simd`](https://github.com/linebender/fearless_simd). Built for real-time audio DSP and scientific computing, it reaches up to **100 GFLOPS** (`RFFT f32` on x86-64 AVX2+FMA), outperforms `realfft` by **1.26–2.06×** and `PhastFT` by **1.32–1.96×** across x86-64 and AArch64 NEON, outperforms `RustFFT` by **1.35–1.52×** on AArch64 NEON and **1.07–1.10×** on Zen 1 AVX2 (while remaining competitive on modern x86-64 CFFT), and beats C `PFFFT` on native 256-bit AVX2 `f32` and unordered frequency-domain convolution (`zconvolve_accumulate`, `+8–10%`).
+> **For those in a hurry — transforms in *less time*.**
+>
+> **TimeLessFFT** is a literal play on **Time Less**: less execution time, less tail-latency jitter, less boilerplate, and zero `unsafe` detours. Straight to the point, it is a 100% safe (`#![forbid(unsafe_code)]`), `#![no_std]` (`alloc`) power-of-two FFT & Real-FFT engine in Rust powered by [`fearless_simd`](https://github.com/linebender/fearless_simd), engineered for real-time audio DSP (STFT, Overlap-Save / UPOLS partitioned convolution, low-latency spectral processing) and high-precision scientific pipelines.
+
+On modern hardware, `timeless-fft` reaches up to **100 GFLOPS** (`RFFT f32` on x86-64 AVX2+FMA), outperforms `realfft` by **1.26–2.06×** and `PhastFT` by **1.32–1.96×** across x86-64 and AArch64 NEON, outperforms `RustFFT` by **1.35–1.52×** on AArch64 NEON and **1.07–1.10×** on Zen 1 AVX2 (while staying competitive on modern x86-64 CFFT), and beats C `PFFFT` on native 256-bit AVX2 `f32` and unordered frequency-domain convolution (`zconvolve_accumulate`, `+8–10%`).
+
+**Documentation:** [Architecture & Limitations](docs/ARCHITECTURE_AND_LIMITATIONS.md) · [x86-64 Cache & Microkernels ADR](docs/ADR_X86_64_CACHE_AND_MICROKERNELS.md) · [Benchmarks & Tail Latency](docs/benchmarks/README.md) · [Changelog](CHANGELOG.md)
 
 ## Feature Comparison
 
@@ -18,7 +24,9 @@
 | `#![no_std]` (`alloc`) | **Yes** | `RustFFT` only | No | C freestanding | No |
 | `f32` + `f64` | **Yes** | Yes | Yes | Fork-dependent | Yes |
 | Native Real-FFT (`RFFT`) | **Yes** (`radf4/8`, `radb4/8`) | Wrapper (`realfft`) | Wrapper | Yes | Yes |
-| Unordered `zconvolve_accumulate` | **Yes** | No | No | Yes | No |
+| Unordered `zconvolve_accumulate` + Ordered Bridge | **Yes** (`UnorderedSpectrum<F>`) | No | No | Unordered only | No |
+| Exact Dyadic `*_normalized` Backward | **Yes** (`1/N`, `2/N`) | No | No | No | No |
+| Microarch-Aware Planner & `Wisdom` | **Yes** (`Deterministic` / `Measure`) | Heuristic | Heuristic | Fixed | Yes (`FFTW_MEASURE`) |
 | Arbitrary non-power-of-two `N` | No (`2^k` only) | Yes | No (`2^k` only) | `2^a 3^b 5^c` | Yes |
 | License | **Apache-2.0** | MIT / Apache-2.0 | MIT | BSD-like | GPL-2.0 / Commercial |
 
@@ -29,7 +37,7 @@ All CI runners and physical hosts run the **same unified v2 single-process FFI h
 > **Benchmarking & Hardware Notes:**
 > - **`x86_64-sse42` vs. Pure 128-bit `Level::Sse4_2`**: The default `x86_64-sse42` CI target compiles a portable `+sse4.2` binary (`crates.io` default) that dynamically dispatches to **256-bit AVX2+FMA at runtime** via `fearless_simd` when the host CPU supports it. On CPUs without AVX2 (or when forcing `Level::Sse4_2`), `TimeLessFFT` executes its 128-bit AoSoA Stockham/RFFT kernels (`allow_128_radix16_first = false` on x86-64 to avoid XMM register spills).
 > - **Cloud VM A/A Jitter vs. Pinned Physical Hosts**: Shared GitHub Actions cloud VMs can exhibit `±11–26%` A/A noise-floor jitter due to virtualized host scheduling and turbo variance (reported transparently on every plot and `summary.md`), whereas single-core pinned physical hosts (`taskset`) stay much tighter (`±7.9%` on Cortex-A78 NEON; `±4.8%` in short pinned runs and `±14.7%` across 31-round mobile 15 W Zen 1 runs due to laptop thermal/DVFS drift).
-> - **AMD Zen 4/5 vs. Intel Granite Rapids (`CFFT f64 4k..32k`)**: On AMD Zen 4/5 (`EPYC 9V45`/`9V74`), 256-bit Stockham achieves `50.6 GFLOPS` (`1.23×` `zldsp_fft`, `0.95–1.04×` `RustFFT`). On Intel Granite Rapids (`Xeon 6975P-C`), power-of-two 4-quadrant Stockham strides in `CFFT f64` (`4k..32k`) remain more sensitive to Intel L1d 4K-aliasing/set-associativity pressure than `PFFFT`/`RustFFT`'s mixed-radix/four-step schedules.
+> - **AMD Zen 4/5 vs. Intel Xeon (`CFFT f64 4k..32k`)**: On AMD Zen 4/5 (`EPYC 9V45`/`9V74`), 256-bit Stockham achieves `50.6 GFLOPS` (`1.23×` `zldsp_fft`, `0.95–1.04×` `RustFFT`). On Intel Emerald/Granite Rapids (`Xeon 8573C`/`6975P-C`), power-of-two 4-quadrant Stockham write strides in `CFFT f64` (`4k..32k`) remain more sensitive to Intel L1d 4K-aliasing/set-associativity pressure than `PFFFT`/`RustFFT`'s mixed-radix/four-step schedules (tracked for a post-`v0.1.0` follow-up).
 
 ### Multi-ISA CI & Physical Host Overview (`CFFT` / `RFFT` Geo Mean)
 
@@ -54,9 +62,7 @@ Full `forward_unordered` + `zconvolve_accumulate` + `backward_unordered` pipelin
 
 ![Throughput — x86_64-sse42 (AMD EPYC 7763 64-Core Processor, +sse4.2 binary with runtime AVX2)](https://raw.githubusercontent.com/SalatielBM22/TimeLessFFT/main/docs/benchmarks/ci/x86_64-sse42/throughput_x86_64-sse42.png)
 
-See [`docs/benchmarks/README.md`](https://github.com/SalatielBM22/TimeLessFFT/blob/main/docs/benchmarks/README.md) for all 300 DPI throughput & speedup charts, raw CSVs, and per-size unordered convolution tables, and [`docs/ARCHITECTURE_AND_LIMITATIONS.md`](https://github.com/SalatielBM22/TimeLessFFT/blob/main/docs/ARCHITECTURE_AND_LIMITATIONS.md) for architecture details and known limitations.
-
-- **Normalized backward variants & `UnorderedSpectrum` bridge**: `Cfft::{try_,}backward_*_normalized` (`1/N`), `Rfft::{try_,}backward_*_normalized` (`2/N`), `Rfft::try_unordered_to_ordered_{aos,soa}`, and `Rfft::try_ordered_{aos,soa}_to_unordered`.
+See [`docs/benchmarks/README.md`](https://github.com/SalatielBM22/TimeLessFFT/blob/main/docs/benchmarks/README.md) for all 300 DPI throughput & speedup charts, raw CSVs, tail-latency profiles, adaptive-planner results, and per-size unordered convolution tables.
 
 ## Quick Start
 
@@ -74,7 +80,9 @@ For `#![no_std]` targets (still requires `alloc` for plan construction):
 timeless-fft = { version = "0.1", default-features = false }
 ```
 
-### 2. Ordered `Cfft` and `Rfft`
+### 2. Ordered `Cfft` and `Rfft` (Raw & Exact `*_normalized` Inverse)
+
+Raw `backward_*` transforms are unnormalized (`Cfft`: `N * x`, `Rfft`: `(N / 2) * x`) so convolution pipelines can fuse scaling for free. When you want direct unit-gain round-trip reconstruction with zero extra rounding error outside subnormals (exact dyadic IEEE-754 scaling by `1/N` or `2/N`), use `*_normalized`:
 
 ```rust
 use timeless_fft::{Cfft, Complex, Rfft};
@@ -82,18 +90,24 @@ use timeless_fft::{Cfft, Complex, Rfft};
 let mut cfft = Cfft::<f32>::new(10); // N = 1024
 let input = vec![Complex::new(1.0, 0.0); cfft.size()];
 let mut spectrum = vec![Complex::default(); cfft.size()];
+let mut recovered = vec![Complex::default(); cfft.size()];
 cfft.forward_aos(&input, &mut spectrum);
+cfft.backward_aos_normalized(&spectrum, &mut recovered); // recovered ~= input
 
 let mut rfft = Rfft::<f64>::new(10); // N = 1024 -> 513 Hermitian bins
 let signal = vec![0.0f64; rfft.size()];
 let mut rfft_spec = vec![Complex::default(); rfft.spectrum_size()];
+let mut rfft_out = vec![0.0f64; rfft.size()];
 rfft.forward_aos(&signal, &mut rfft_spec);
+rfft.backward_aos_normalized(&rfft_spec, &mut rfft_out); // rfft_out ~= signal
 ```
 
-### 3. Fast Circular / Partitioned Convolution (`UnorderedSpectrum` + Fallible API)
+### 3. Fast Partitioned Convolution & Ordered Bridge (`UnorderedSpectrum` + Fallible API)
+
+Use `UnorderedSpectrum<F>` for maximum-throughput Overlap-Save / UPOLS convolution (zero shuffles, plan-checked `(order, layout_id)`), and convert to or from canonical Hermitian bins whenever you need to inspect an accumulator or inject an arbitrary frequency-domain filter:
 
 ```rust
-use timeless_fft::{FftError, Rfft};
+use timeless_fft::{Complex, FftError, Rfft};
 
 fn convolve_block() -> Result<(), FftError> {
     let mut rfft = Rfft::<f32>::try_new(9)?; // N = 512
@@ -108,9 +122,14 @@ fn convolve_block() -> Result<(), FftError> {
 
     rfft.try_forward_unordered_into(&a, &mut dft_a)?;
     rfft.try_forward_unordered_into(&b, &mut dft_b)?;
-    // backward_unordered(forward_unordered(x)) == (N / 2) * x -> scaling = 2.0 / N
+    // Fuse 2.0 / N scaling into the multiply-accumulate so backward_unordered stays free
     rfft.try_zconvolve_accumulate_typed(&dft_a, &dft_b, &mut acc, 2.0 / n as f32)?;
     rfft.try_backward_unordered_from(&acc, &mut out)?;
+
+    // Optional zero-alloc bridge to canonical Hermitian bins (N / 2 + 1)
+    let mut ordered = vec![Complex::default(); rfft.spectrum_size()];
+    rfft.try_unordered_to_ordered_aos(&acc, &mut ordered)?;
+    rfft.try_ordered_aos_to_unordered(&ordered, &mut acc)?;
     Ok(())
 }
 ```
@@ -163,7 +182,7 @@ Every PR runs:
 ```bash
 cargo test --release --all-features
 cargo test --doc
-python3 scripts/verify_oracle_mpmath.py
+python3 scripts/verify_oracle_mpmath.py --level auto
 python3 scripts/check_asm.py --self-test
 ```
 
