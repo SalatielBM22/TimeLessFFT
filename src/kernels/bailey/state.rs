@@ -18,11 +18,17 @@ pub(super) enum VertStage {
 
 fn plan_vert_stages(order: usize, policy: crate::plan::tuning::BaileyVertPolicy) -> Vec<VertStage> {
     let mut stages = Vec::new();
-    if matches!(
-        policy,
-        crate::plan::tuning::BaileyVertPolicy::X86ZeroSpillRadix4
-    ) {
+    if order < 2 {
+        return stages;
+    }
+    if cfg!(target_arch = "x86_64")
+        || matches!(
+            policy,
+            crate::plan::tuning::BaileyVertPolicy::X86ZeroSpillRadix4
+        )
+    {
         // 16-YMM zero-spill schedule: pure Radix4 on even orders, Radix8First + Radix4* on odd orders.
+        // Enforced unconditionally on x86_64 so Radix16First/Radix8 arms in vertical.rs stay unreachable.
         let mut rem = if order.is_multiple_of(2) {
             stages.push(VertStage::Radix4First);
             order - 2
@@ -34,6 +40,15 @@ fn plan_vert_stages(order: usize, policy: crate::plan::tuning::BaileyVertPolicy)
             stages.push(VertStage::Radix4);
             rem -= 2;
         }
+        return stages;
+    }
+    if order == 2 {
+        stages.push(VertStage::Radix4First);
+        return stages;
+    }
+    if order == 4 {
+        stages.push(VertStage::Radix4First);
+        stages.push(VertStage::Radix4);
         return stages;
     }
     // On 32-register AArch64 NEON, Radix16First fits with 0 spills and saves a memory pass.
@@ -248,6 +263,66 @@ impl<F: Float> BaileyState<F> {
             bailey_buf: vec![F::ZERO; r_blks * row_group_stride],
             batch_256,
             l1_scratch: vec![F::ZERO; scratch_bufs * max_rc * pair],
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{VertStage, plan_vert_stages};
+    use crate::plan::tuning::BaileyVertPolicy;
+
+    #[test]
+    fn plan_vert_stages_total_and_exact_for_all_policies() {
+        let policies = [
+            BaileyVertPolicy::Wide32Reg,
+            BaileyVertPolicy::X86Legacy,
+            BaileyVertPolicy::X86ZeroSpillRadix4,
+        ];
+        for policy in policies {
+            assert!(plan_vert_stages(0, policy).is_empty());
+            assert!(plan_vert_stages(1, policy).is_empty());
+            for order in 2..=13 {
+                let stages = plan_vert_stages(order, policy);
+                assert!(!stages.is_empty(), "empty stages for order={order} {policy:?}");
+                let mut prod = 1usize;
+                for (idx, &st) in stages.iter().enumerate() {
+                    if cfg!(target_arch = "x86_64") {
+                        assert!(
+                            !matches!(st, VertStage::Radix16First | VertStage::Radix8),
+                            "x86_64 must never emit {st:?}"
+                        );
+                    }
+                    let radix = match st {
+                        VertStage::Radix16First => {
+                            assert_eq!(idx, 0);
+                            16
+                        }
+                        VertStage::Radix8First => {
+                            assert_eq!(idx, 0);
+                            8
+                        }
+                        VertStage::Radix4First => {
+                            assert_eq!(idx, 0);
+                            4
+                        }
+                        VertStage::Radix8 => {
+                            assert!(idx > 0);
+                            8
+                        }
+                        VertStage::Radix4 => {
+                            assert!(idx > 0);
+                            4
+                        }
+                    };
+                    prod *= radix;
+                }
+                assert_eq!(
+                    prod,
+                    1usize << order,
+                    "radix product mismatch for order={order} {policy:?}: stages={stages:?}"
+                );
+            }
         }
     }
 }
