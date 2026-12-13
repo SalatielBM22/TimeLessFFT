@@ -10,21 +10,21 @@
 
 > **Why *TimeLessFFT*?** Because when your audio callback or real-time DSP pipeline is on the clock, you want your FFT done in **less time**. Fast, deterministic, and straight to the point — no `unsafe` shortcuts, no runtime allocations, and no bloated setup. Just power-of-two transforms built for speed that get out of your way and let you ship.
 
-`timeless-fft` is a `#![forbid(unsafe_code)]`, `#![no_std]` (`alloc`) power-of-two FFT, Real-FFT, and spectral convolution crate in Rust powered by [`fearless_simd`](https://github.com/linebender/fearless_simd). Built for real-time audio DSP (STFT, Overlap-Save / UPOLS partitioned convolution, low-latency spectral processing) and scientific computing, it reaches up to **100 GFLOPS** (`RFFT f32` on x86-64 AVX2+FMA), outperforms `realfft` by **1.26–2.06×** and `PhastFT` by **1.32–1.96×** across x86-64 and AArch64 NEON, outperforms `RustFFT` by **1.35–1.52×** on AArch64 NEON and **1.07–1.10×** on Zen 1 AVX2 (while remaining competitive on modern x86-64 CFFT), and beats C `PFFFT` on native 256-bit AVX2 `f32` and unordered frequency-domain convolution (`zconvolve_accumulate`, `+8–10%`).
+`timeless-fft` is a `#![forbid(unsafe_code)]`, `#![no_std]` (`alloc`) power-of-two FFT, Real-FFT, and spectral convolution crate in Rust powered by [`fearless_simd`](https://github.com/linebender/fearless_simd). Built for real-time audio DSP (STFT, Overlap-Save / UPOLS partitioned convolution, low-latency spectral processing) and scientific computing, `v0.1.0` is strongest on **native `RFFT f32`** (up to **100 GFLOPS** on x86-64 AVX2+FMA), **unordered frequency-domain convolution** (`zconvolve_accumulate`, beating C `PFFFT` unordered by **+8–10%**), and **AArch64 NEON** (**1.35–1.52×** faster than `RustFFT`, **1.66–2.06×** faster than `realfft`, and **1.32–1.71×** faster than `PhastFT`). Across x86-64 and AArch64 it outperforms `realfft` by **1.26–2.06×** and `PhastFT 0.4.1` by **1.32–1.96×**; on modern x86-64 AVX2/AVX-512 CPUs, `v0.1.0` currently caps execution at 256-bit vectors, so `CFFT` vs. `RustFFT` and large/Intel-Xeon `f64` sizes remain open optimization targets (tracked in Issues #34–#38 for `v0.1.1`/`v0.2.0`).
 
 ## Feature Comparison
 
 | Feature | `timeless-fft` | `RustFFT` + `realfft` | `PhastFT` | `PFFFT` (C) | `FFTW3` (C) |
 | :--- | :---: | :---: | :---: | :---: | :---: |
-| `#![forbid(unsafe_code)]` | **Yes** | No (`unsafe` SIMD) | Partial | No (C) | No (C) |
-| `#![no_std]` (`alloc`) | **Yes** | `RustFFT` only | No | C freestanding | No |
+| `#![forbid(unsafe_code)]` | **Yes** | No (`unsafe` SIMD) | **Yes** | No (C) | No (C) |
+| `#![no_std]` (`alloc`) | **Yes** | No | No | C freestanding | No |
 | `f32` + `f64` | **Yes** | Yes | Yes | Fork-dependent | Yes |
-| Native Real-FFT (`RFFT`) | **Yes** (`radf4/8`, `radb4/8`) | Wrapper (`realfft`) | Wrapper | Yes | Yes |
+| Real-FFT (`RFFT`) | **Native** (`radf4/8`, `radb4/8`) | `N/2` CFFT + unpack | `N/2` CFFT + unpack | Native | Native |
 | Unordered `zconvolve_accumulate` + Ordered Bridge | **Yes** (`UnorderedSpectrum<F>`) | No | No | Unordered only | No |
-| Exact Dyadic `*_normalized` Backward | **Yes** (`1/N`, `2/N`) | No | No | No | No |
+| Unnormalized + Normalized Backward | **Both** (`raw` + exact `1/N`, `2/N`) | Unnormalized | Normalized (`1/N`) | Unnormalized | Unnormalized |
 | Optional `Measure` Planner + `Wisdom` | **Yes** (`timeless-fft-wisdom-v1`) | No | No | No | Yes |
-| Arbitrary non-power-of-two `N` | No (`2^k` only) | Yes | No (`2^k` only) | `2^a 3^b 5^c` | Yes |
-| License | **Apache-2.0** | MIT / Apache-2.0 | MIT | BSD-like | GPL-2.0 / Commercial |
+| Arbitrary non-power-of-two `N` | No (`2^k` only) | Yes | Yes (`Bluestein` on `main`; `2^k` in `0.4.1`) | `2^a 3^b 5^c` | Yes |
+| License | **Apache-2.0** | MIT / Apache-2.0 | MIT / Apache-2.0 | BSD-like | GPL-2.0 / Commercial |
 
 ## Benchmarks (`N = 64..65536`, 31 Fisher-Yates Randomized Interleaved Rounds)
 
