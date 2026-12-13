@@ -29,7 +29,7 @@ pub(super) use order6::{
     order6_128_pass1_store, order6_128_pass2_compute, order6_256_core, order6_lane4_pass1_store,
     order6_lane4_pass2_compute,
 };
-pub(crate) use order7::execute_cfft_order_7_256;
+pub(crate) use order7::{execute_cfft_order_7_128_aos, execute_cfft_order_7_256};
 pub(crate) use order8::execute_cfft_order_8_256;
 
 #[inline(always)]

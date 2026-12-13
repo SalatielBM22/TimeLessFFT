@@ -676,6 +676,53 @@ fn execute_cfft_order_7_256_lane4_generic<
     )
 }
 
+type O7Scratch<'a, F> = (
+    &'a [F; 224],
+    &'a mut [F; 128],
+    &'a mut [F; 128],
+    &'a mut [F; 128],
+    &'a mut [F; 128],
+);
+
+/// Twiddles (`R16First + R8Last` table) and the four 128-float workspace planes.
+#[inline(always)]
+fn o7_scratch<F: Float>(state: &mut CfftState<F>) -> O7Scratch<'_, F> {
+    let w: &[F; 224] = (&state.micro_w[..224]).try_into().unwrap();
+    let (ws0, rest) = state.workspace.split_at_mut(128);
+    let (ws1, rest) = rest.split_at_mut(128);
+    let (ws2, ws3) = rest.split_at_mut(128);
+    (
+        w,
+        ws2.try_into().unwrap(),
+        (&mut ws3[..128]).try_into().unwrap(),
+        ws0.try_into().unwrap(),
+        ws1.try_into().unwrap(),
+    )
+}
+
+/// 128-bit `f32x4` (`V::LANES == 4`) AoS -> AoS entry of the `16x8` codelet for `aarch64` NEON
+/// (#37 H-D2c). Only AoS is routed here: the 4-lane SoA variant exceeds the 1024 B NEON frame
+/// budget, so other layouts keep the 128-bit Stockham path.
+#[inline(always)]
+pub(crate) fn execute_cfft_order_7_128_aos<
+    const IS_FORWARD: bool,
+    S: Simd,
+    F: Float,
+    V: SimdVec<S, F>,
+>(
+    simd: S,
+    state: &mut CfftState<F>,
+    inp: &[crate::Complex<F>],
+    out: &mut [crate::Complex<F>],
+) {
+    let (w, mid_r, mid_i, tmp_r, tmp_i) = o7_scratch(state);
+    let inp: &[crate::Complex<F>; 128] = (&inp[..128]).try_into().unwrap();
+    let out: &mut [crate::Complex<F>; 128] = (&mut out[..128]).try_into().unwrap();
+    execute_cfft_order_7_256_lane4_aos::<IS_FORWARD, S, F, V>(
+        simd, w, mid_r, mid_i, tmp_r, tmp_i, inp, out,
+    );
+}
+
 /// 2-pass `N = 128` (`16x8`) L1-resident CFFT codelet for 256-bit `f32x8` (`V::LANES == 8`)
 /// and `f64x4` (`V::LANES == 4`). Uses `state.workspace` as the intermediate buffer
 /// (zero stack buffer allocation, cutting 1 full memory pass vs. 3-pass `8x4x4`) with a
@@ -692,14 +739,7 @@ pub(crate) fn execute_cfft_order_7_256<
     input: &ComplexIn<'_, F>,
     output: &mut ComplexOut<'_, F>,
 ) {
-    let w: &[F; 224] = (&state.micro_w[..224]).try_into().unwrap();
-    let (ws0, rest) = state.workspace.split_at_mut(128);
-    let (ws1, rest) = rest.split_at_mut(128);
-    let (ws2, ws3) = rest.split_at_mut(128);
-    let tmp_r: &mut [F; 128] = ws0.try_into().unwrap();
-    let tmp_i: &mut [F; 128] = ws1.try_into().unwrap();
-    let mid_r: &mut [F; 128] = ws2.try_into().unwrap();
-    let mid_i: &mut [F; 128] = (&mut ws3[..128]).try_into().unwrap();
+    let (w, mid_r, mid_i, tmp_r, tmp_i) = o7_scratch(state);
 
     if V::LANES == 8 {
         match (input, output) {
