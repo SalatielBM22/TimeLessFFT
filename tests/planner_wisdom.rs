@@ -4,7 +4,27 @@
 //! Integration tests for Etapa 3: microarchitecture-aware planner, `PlanMode`,
 //! `Wisdom` serialization/isolation, and numerical equivalence of all candidate schedules.
 
-use timeless_fft::{Cfft, Complex, FftError, PlanMode, Rfft, Wisdom, detect_level};
+use timeless_fft::{Cfft, Complex, FftError, Level, PlanMode, Rfft, Wisdom, detect_level};
+
+fn active_simd_width_bits(level: Level) -> u16 {
+    if level.is_fallback() {
+        return 64;
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if level.as_avx512().is_some() {
+            return 512;
+        }
+        if level.as_avx2().is_some() {
+            return 256;
+        }
+        return 128;
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        128
+    }
+}
 
 fn gen_complex_f32(n: usize) -> Vec<Complex<f32>> {
     (0..n)
@@ -173,7 +193,18 @@ fn make_host_wisdom(entries: &[&str]) -> Wisdom {
 #[test]
 fn all_cfft_candidate_schedules_numerically_equivalent() {
     let level = detect_level();
-    let width = if level.is_fallback() { 64 } else { 256 };
+    let width = active_simd_width_bits(level);
+    if width < 256 {
+        // 256-bit CFFT candidate schedules (order6-interleaved, stockham256-*, bailey256-*)
+        // only apply on >= 256-bit SIMD targets; verify deterministic fallback still works cleanly.
+        let mut w = make_host_wisdom(&[&format!("cfft f32 6 {width} default")]);
+        let mut p =
+            Cfft::<f32>::try_with_plan(6, level, PlanMode::Deterministic, Some(&mut w)).unwrap();
+        let input = gen_complex_f32(64);
+        let mut fwd = vec![Complex::default(); 64];
+        p.forward_aos(&input, &mut fwd);
+        return;
+    }
 
     // CFFT f32 order 6: interleaved vs AoSoA
     {
@@ -186,6 +217,7 @@ fn all_cfft_candidate_schedules_numerically_equivalent() {
             let mut w = make_host_wisdom(&[&format!("cfft f32 6 {width} {sched}")]);
             let mut p = Cfft::<f32>::try_with_plan(6, level, PlanMode::Deterministic, Some(&mut w))
                 .unwrap();
+            assert_eq!(p.selected_schedule_name(), sched);
             let mut fwd = vec![Complex::default(); 64];
             let mut bwd = vec![Complex::default(); 64];
             p.forward_aos(&input, &mut fwd);
@@ -224,6 +256,7 @@ fn all_cfft_candidate_schedules_numerically_equivalent() {
             let mut p =
                 Cfft::<f64>::try_with_plan(order, level, PlanMode::Deterministic, Some(&mut w))
                     .unwrap();
+            assert_eq!(p.selected_schedule_name(), sched);
             let mut fwd = vec![Complex::default(); n];
             let mut bwd = vec![Complex::default(); n];
             p.forward_aos(&input, &mut fwd);
@@ -267,6 +300,7 @@ fn all_cfft_candidate_schedules_numerically_equivalent() {
             let mut p =
                 Cfft::<f32>::try_with_plan(order, level, PlanMode::Deterministic, Some(&mut w))
                     .unwrap();
+            assert_eq!(p.selected_schedule_name(), sched);
             let mut fwd = vec![Complex::default(); n];
             p.forward_aos(&input, &mut fwd);
             assert!(
@@ -280,9 +314,11 @@ fn all_cfft_candidate_schedules_numerically_equivalent() {
 #[test]
 fn all_rfft_candidate_schedules_numerically_equivalent() {
     let level = detect_level();
-    let width = if level.is_fallback() { 64 } else { 256 };
+    let width = active_simd_width_bits(level);
 
-    for order in 12..=16 {
+    // Include order = 7 (N = 128) to exercise the fused rfft_codelets.rs cfft-backed path
+    // alongside native-rfft across all SIMD widths (including 128-bit NEON and SSE4.2).
+    for &order in &[7usize, 12, 13, 14, 15, 16] {
         let n = 1usize << order;
         let spec_len = n / 2 + 1;
 
@@ -296,6 +332,8 @@ fn all_rfft_candidate_schedules_numerically_equivalent() {
         let mut p_cfft =
             Rfft::<f64>::try_with_plan(order, level, PlanMode::Deterministic, Some(&mut w_cfft))
                 .unwrap();
+        assert_eq!(p_nat.selected_schedule_name(), "native-rfft");
+        assert_eq!(p_cfft.selected_schedule_name(), "cfft-backed");
         let mut s_nat = vec![Complex::default(); spec_len];
         let mut s_cfft = vec![Complex::default(); spec_len];
         p_nat.forward_aos(&in64, &mut s_nat);
@@ -323,6 +361,8 @@ fn all_rfft_candidate_schedules_numerically_equivalent() {
         let mut p_cfft32 =
             Rfft::<f32>::try_with_plan(order, level, PlanMode::Deterministic, Some(&mut w_cfft32))
                 .unwrap();
+        assert_eq!(p_nat32.selected_schedule_name(), "native-rfft");
+        assert_eq!(p_cfft32.selected_schedule_name(), "cfft-backed");
         let mut s_nat32 = vec![Complex::default(); spec_len];
         let mut s_cfft32 = vec![Complex::default(); spec_len];
         p_nat32.forward_aos(&in32, &mut s_nat32);
