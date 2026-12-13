@@ -62,6 +62,15 @@ pub trait FloatSimdSealed: Float {
         dft_ab: &mut [Self],
         scaling: Self,
     );
+    fn dispatch_zconvolve_accumulate_ordered_soa(
+        level: Level,
+        half: usize,
+        a: (&[Self], &[Self]),
+        b: (&[Self], &[Self]),
+        acc_re: &mut [Self],
+        acc_im: &mut [Self],
+        scaling: Self,
+    );
     #[allow(clippy::too_many_arguments)]
     fn dispatch_rfft_forward(
         level: Level,
@@ -389,6 +398,19 @@ macro_rules! impl_float_simd_dispatch {
                 scaling: Self,
             ) {
                 dispatch!(level, simd => run_zconvolve_accumulate_simd::<_, $ty>(simd, order, native_lanes, dft_a, dft_b, dft_ab, scaling));
+            }
+
+            #[inline(never)]
+            fn dispatch_zconvolve_accumulate_ordered_soa(
+                level: Level,
+                half: usize,
+                a: (&[Self], &[Self]),
+                b: (&[Self], &[Self]),
+                acc_re: &mut [Self],
+                acc_im: &mut [Self],
+                scaling: Self,
+            ) {
+                dispatch!(level, simd => run_zconvolve_accumulate_ordered_soa_simd::<_, $ty>(simd, half, a, b, acc_re, acc_im, scaling));
             }
 
             fn dispatch_rfft_forward(

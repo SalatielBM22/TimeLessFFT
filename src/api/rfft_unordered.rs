@@ -165,6 +165,12 @@ where
     /// configuration. With `scaling = 2.0 / (self.size() as F)`, calling
     /// [`Rfft::backward_unordered`] on `dft_ab` yields exact unitary circular convolution
     /// (supporting multi-partition UPOLS/FDL accumulation).
+    ///
+    /// The unnormalized round trip is `backward_unordered(forward_unordered(x)) == (size / 2) * x`,
+    /// so `scaling = 1.0` on raw spectra gives output `size / 2` times too large (not a
+    /// `-6.02 dB` error). Fastest FDL pattern: pre-scale each IR partition spectrum once at load
+    /// time by `2.0 / size` (an exact power of two) and pass `scaling = 1.0`, which selects a
+    /// 4-FMA kernel per complex vector instead of 4 FMA + 2 MUL.
     pub fn zconvolve_accumulate(&self, dft_a: &[F], dft_b: &[F], dft_ab: &mut [F], scaling: F) {
         self.try_zconvolve_accumulate(dft_a, dft_b, dft_ab, scaling)
             .unwrap_or_else(|e| panic_fft_error(e));

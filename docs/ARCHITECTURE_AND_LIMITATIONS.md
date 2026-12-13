@@ -4,7 +4,7 @@ This document records the modular `src/` architecture, execution tiers, microarc
 
 ## 1. Module Organization (`src/`)
 
-The crate is organized into focused, cohesive modules (`<= 800 LOC` for logic modules, excluding pure LUT constants in `constants.rs`, trait boilerplate in `simd/mod.rs`, and `rfft_native/unordered.rs` at `823 LOC`) under `#![no_std]` (`alloc`) and `#![forbid(unsafe_code)]`:
+The crate is organized into focused, cohesive modules (`<= 800 LOC` for logic modules, excluding pure LUT constants in `constants.rs` and trait boilerplate in `simd/mod.rs`) under `#![no_std]` (`alloc`) and `#![forbid(unsafe_code)]`:
 
 ```text
 src/
@@ -17,6 +17,7 @@ src/
 │   ├── cfft.rs                     # Cfft<F> constructors (new/try_new/try_with_plan), forward/backward & *_normalized
 │   ├── rfft.rs                     # Rfft<F> ordered API, forward_sqr_mag, convolve_* & *_normalized
 │   ├── rfft_unordered.rs           # Unordered RFFT API, zconvolve_accumulate, *_normalized & ordered bridge
+│   ├── rfft_fdl.rs                 # Ordered Hermitian SoA FDL multiply-accumulate (zconvolve_accumulate_soa)
 │   ├── scale.rs                    # Branchless zero-alloc fearless_simd in-place dyadic scaling
 │   ├── dispatch_rfft.rs            # RFFT SIMD dispatch helpers (native, fused, fallback)
 │   └── dispatch_sealed.rs          # FloatSimdSealed bridge to fearless_simd::dispatch!
@@ -52,7 +53,8 @@ src/
         ├── mod.rs, plan.rs, l1.rs
         ├── forward_stages.rs, forward_last.rs
         ├── backward_stages.rs, backward_last.rs
-        ├── unordered.rs            # Native unordered radf4/radb4 + zconvolve_accumulate
+        ├── unordered.rs            # Native unordered radf4/radb4
+        ├── cmac.rs                 # CMAC (unit-scale 4-FMA fast path) & spec_mul kernels
         └── unordered_reorder.rs    # Bidirectional UnorderedSpectrum<F> <-> ordered Hermitian bridge
 ```
 

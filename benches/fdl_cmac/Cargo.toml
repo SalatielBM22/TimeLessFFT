@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 SalatielBM22
+
+[package]
+name = "fdl_cmac"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+timeless-fft = { path = "../.." }
+
+[profile.release]
+debug = false
+
+[workspace]
