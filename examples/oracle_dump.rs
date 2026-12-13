@@ -15,22 +15,24 @@ use std::io::{self, Read, Write};
 use timeless_fft::{Cfft, Complex, Level, PlanMode, Rfft, Wisdom, detect_level};
 
 fn active_simd_width_bits(level: Level) -> u16 {
+    // Matches `src/plan/wisdom.rs::level_width_bits`: `v0.1.0` caps vector width at 256-bit
+    // even on AVX-512 hosts.
     if level.is_fallback() {
-        return 64;
-    }
-    #[cfg(target_arch = "x86_64")]
-    {
-        if level.as_avx512().is_some() {
-            return 512;
+        64
+    } else {
+        #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+        {
+            if level.as_avx2().is_some() || level.as_avx512().is_some() {
+                256
+            } else {
+                128
+            }
         }
-        if level.as_avx2().is_some() {
-            return 256;
+        #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+        {
+            let _ = level;
+            128
         }
-        return 128;
-    }
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        128
     }
 }
 

@@ -274,10 +274,25 @@ def audit_disassembly(
                     break
 
         if forbid_x86_vinsertps and arch == "x86_64":
-            for addr, insn in insns:
-                if X86_VINSERTPS_RE.search(insn):
-                    errors.append(f"hot kernel `{name}` emits AVX2 vinsertps at 0x{addr:x}: {insn}")
-                    break
+            # Audit inner loops of 256-bit kernels for `vinsertps` lane inserts;
+            # exclude 128-bit small/hybrid kernels and prologue/epilogue scalar packing.
+            is_256_kernel = (
+                "::radix256::" in name
+                or "::bailey::" in name
+                or "::l1_codelets::" in name
+                or "::rfft_native::" in name
+                or "::rfft_codelets::" in name
+                or "f32x8" in name
+                or "f64x4" in name
+            )
+            if is_256_kernel:
+                loops = find_backward_loops("x86_64", insns)
+                for addr, insn in insns:
+                    if any(lo <= addr <= hi for lo, hi in loops) and X86_VINSERTPS_RE.search(insn):
+                        errors.append(
+                            f"hot kernel `{name}` emits AVX2 vinsertps inside loop at 0x{addr:x}: {insn}"
+                        )
+                        break
 
         if check_hot_panics:
             loop_panics = find_loop_panic_edges(arch, insns)
@@ -400,14 +415,30 @@ def run_self_test() -> int:
     errs, n, _, _ = audit_disassembly(tail_merge_arm, "aarch64", 1024, True, True, True)
     assert not errs and n == 1, f"tail-merge non-loop backward jump false positive: {errs}"
 
-    # 8. x86-64 AVX2 vinsertps MUST fail when --forbid-x86-vinsertps is enabled
+    # 8. x86-64 AVX2 vinsertps inside a 256-bit kernel loop MUST fail when --forbid-x86-vinsertps is enabled
     bad_vinsertps = (
         "0000000000060000 <timeless_fft::kernels::radix256::radix4_stage_256::<Avx2, f32, f32x8>>:\n"
         "   60000: c4 e3 79 21  vinsertps $0x10, %xmm1, %xmm0, %xmm0\n"
-        "   60004: c3           retq\n"
+        "   60004: 48 ff c8     decq %rax\n"
+        "   60007: 75 f7        jne 0x60000\n"
+        "   60009: c3           retq\n"
     )
     errs, _, _, _ = audit_disassembly(bad_vinsertps, "x86_64", 1024, True, True, False, True)
-    assert errs and "vinsertps" in errs[0], f"vinsertps check failed: {errs}"
+    assert errs and "vinsertps" in errs[0], f"vinsertps loop check failed: {errs}"
+
+    # 9. x86-64 AVX2 vinsertps outside loops (prologue/epilogue) or in 128-bit order_4 MUST NOT fail
+    non_loop_vinsertps = (
+        "0000000000070000 <timeless_fft::kernels::rfft_native::radf4_stage::<Avx2, f32, f32x8>>:\n"
+        "   70000: c4 e3 79 21  vinsertps $0x10, %xmm1, %xmm0, %xmm0\n"
+        "   70004: c3           retq\n"
+        "0000000000070010 <timeless_fft::kernels::small::execute_cfft_order_4::<true, Avx2, f32>>:\n"
+        "   70010: c4 e3 79 21  vinsertps $0x10, %xmm1, %xmm0, %xmm0\n"
+        "   70014: 48 ff c8     decq %rax\n"
+        "   70017: 75 f7        jne 0x70010\n"
+        "   70019: c3           retq\n"
+    )
+    errs, _, _, _ = audit_disassembly(non_loop_vinsertps, "x86_64", 1024, True, True, False, True)
+    assert not errs, f"non-loop/128-bit vinsertps false positive: {errs}"
 
     print("check_asm: self-test PASS")
     return 0
