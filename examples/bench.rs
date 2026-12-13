@@ -141,6 +141,33 @@ fn main() {
                 2.0 / (n as f64),
             );
             r64.backward_unordered(black_box(&u64c), black_box(&mut y64));
+
+            // Unit-scale 4-FMA paths (#52): unordered + ordered SoA CMAC
+            r32.zconvolve_accumulate(&u32a, &u32b, black_box(&mut u32c), black_box(1.0));
+            r64.zconvolve_accumulate(&u64a, &u64b, black_box(&mut u64c), black_box(1.0));
+            let h = n / 2 + 1;
+            let (s32, s64) = (vec![0.25f32; h], vec![0.25f64; h]);
+            let (mut c32r, mut c32i) = (vec![0.0f32; h], vec![0.0f32; h]);
+            let (mut c64r, mut c64i) = (vec![0.0f64; h], vec![0.0f64; h]);
+            r32.zconvolve_accumulate_soa(
+                black_box(&s32),
+                &s32,
+                &s32,
+                &s32,
+                &mut c32r,
+                black_box(&mut c32i),
+                black_box(1.0),
+            );
+            r64.zconvolve_accumulate_soa(
+                black_box(&s64),
+                &s64,
+                &s64,
+                &s64,
+                &mut c64r,
+                black_box(&mut c64i),
+                black_box(1.0),
+            );
+            black_box((&c32r, &c32i, &c64r, &c64i));
         }
         return;
     }

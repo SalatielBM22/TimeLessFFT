@@ -17,7 +17,8 @@ use crate::kernels::rfft_native::{
     execute_rfft_native_forward_order11, execute_rfft_native_forward_unordered,
     execute_rfft_native_forward_unordered_order6, execute_rfft_native_forward_unordered_order8,
     execute_rfft_native_forward_unordered_order9, execute_rfft_native_spec_mul,
-    execute_zconvolve_accumulate_native, execute_zconvolve_accumulate_soa_fallback,
+    execute_zconvolve_accumulate_native, execute_zconvolve_accumulate_ordered_soa,
+    execute_zconvolve_accumulate_soa_fallback,
 };
 use crate::plan::CfftState;
 use crate::simd::{FloatSimd, SimdPreferredWidth};
@@ -431,6 +432,28 @@ pub(super) fn run_zconvolve_accumulate_simd<S: SimdPreferredWidth, F: FloatSimd<
                 );
             }
         }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+pub(super) fn run_zconvolve_accumulate_ordered_soa_simd<S: SimdPreferredWidth, F: FloatSimd<S>>(
+    simd: S,
+    half: usize,
+    a: (&[F], &[F]),
+    b: (&[F], &[F]),
+    acc_re: &mut [F],
+    acc_im: &mut [F],
+    scaling: F,
+) {
+    if S::USE_256 {
+        execute_zconvolve_accumulate_ordered_soa::<S, F, F::Vec256>(
+            simd, half, a, b, acc_re, acc_im, scaling,
+        );
+    } else {
+        execute_zconvolve_accumulate_ordered_soa::<S, F, F::Vec>(
+            simd, half, a, b, acc_re, acc_im, scaling,
+        );
     }
 }
 

@@ -17,6 +17,7 @@
 
 mod backward_last;
 mod backward_stages;
+mod cmac;
 mod forward_last;
 mod forward_stages;
 mod l1;
@@ -24,6 +25,10 @@ mod plan;
 mod unordered;
 mod unordered_reorder;
 
+pub(crate) use cmac::{
+    execute_rfft_native_spec_mul, execute_zconvolve_accumulate_native,
+    execute_zconvolve_accumulate_ordered_soa, execute_zconvolve_accumulate_soa_fallback,
+};
 pub(crate) use l1::{
     execute_rfft_native_backward, execute_rfft_native_backward_order6,
     execute_rfft_native_backward_order7, execute_rfft_native_backward_order10,
@@ -39,8 +44,6 @@ pub(crate) use unordered::{
     execute_rfft_native_backward_unordered, execute_rfft_native_backward_unordered_order6,
     execute_rfft_native_forward_unordered, execute_rfft_native_forward_unordered_order6,
     execute_rfft_native_forward_unordered_order8, execute_rfft_native_forward_unordered_order9,
-    execute_rfft_native_spec_mul, execute_zconvolve_accumulate_native,
-    execute_zconvolve_accumulate_soa_fallback,
 };
 pub(crate) use unordered_reorder::{
     fallback_ordered_aos_to_unordered, fallback_ordered_soa_to_unordered,

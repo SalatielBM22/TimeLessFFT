@@ -39,7 +39,8 @@ HOT_KERNEL_RE = re.compile(
     r"|rfft_codelets::(?:[a-z0-9_]+::)?(?:rfft_order_7_|try_rfft_order_7_)"
     r"|small::(?:[a-z0-9_]+::)?execute_cfft_order_"
     r"|l1_codelets::(?:[a-z0-9_]+::)?(?:execute_cfft_|order[678]_))"
-    r"|api::scale::(?:[a-z0-9_]+::)?scale_)"
+    r"|api::scale::(?:[a-z0-9_]+::)?scale_"
+    r"|api::dispatch_sealed::FloatSimdSealed>::dispatch_zconvolve_accumulate)"
     r"|vectorize(?:_[a-z0-9_]+)?::?<(?:<[^>]+as timeless_fft::(?:api::(?:[a-z0-9_]+::)?)?FloatSimdSealed>::dispatch_|timeless_fft::(?:kernels::execute(?:::[a-z0-9_]+)?|lib|api(?:::[a-z0-9_]+)?)::)[^>]+>)"
 )
 
@@ -439,6 +440,11 @@ def run_self_test() -> int:
     )
     errs, _, _, _ = audit_disassembly(non_loop_vinsertps, "x86_64", 1024, True, True, False, True)
     assert not errs, f"non-loop/128-bit vinsertps false positive: {errs}"
+
+    # CMAC dispatch bodies (kernels inlined there on aarch64) must be audited
+    for sym in ("<f32 as timeless_fft::api::dispatch_sealed::FloatSimdSealed>::dispatch_zconvolve_accumulate",
+                "<f64 as timeless_fft::api::dispatch_sealed::FloatSimdSealed>::dispatch_zconvolve_accumulate_ordered_soa"):
+        assert HOT_KERNEL_RE.search(sym), f"CMAC dispatch not covered: {sym}"
 
     print("check_asm: self-test PASS")
     return 0

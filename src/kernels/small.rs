@@ -530,42 +530,21 @@ pub(crate) fn execute_cfft_order_5<const IS_FORWARD: bool, S: Simd, F: FloatSimd
                     }
                 }
                 ComplexOut::SoA(re, im) => {
-                    let (or0, rest) = re.split_at_mut(8);
-                    let (or1, rest) = rest.split_at_mut(8);
-                    let (or2, or3) = rest.split_at_mut(8);
-                    let (oi0, rest) = im.split_at_mut(8);
-                    let (oi1, rest) = rest.split_at_mut(8);
-                    let (oi2, oi3) = rest.split_at_mut(8);
-                    let it_o = or0
-                        .chunks_exact_mut(lanes)
-                        .zip(oi0.chunks_exact_mut(lanes))
-                        .zip(or1.chunks_exact_mut(lanes))
-                        .zip(oi1.chunks_exact_mut(lanes))
-                        .zip(or2.chunks_exact_mut(lanes))
-                        .zip(oi2.chunks_exact_mut(lanes))
-                        .zip(or3.chunks_exact_mut(lanes))
-                        .zip(oi3.chunks_exact_mut(lanes));
-                    for (
-                        (
-                            (((((((r0, i0), r1), i1), r2), i2), r3), i3),
-                            (((((w1_r, w1_i), w2_r), w2_i), w3_r), w3_i),
-                        ),
-                        (((((((dr0, di0), dr1), di1), dr2), di2), dr3), di3),
-                    ) in it_t.zip(it_w).zip(it_o)
-                    {
+                    // Indexed stores (constant after unrolling): an 8-way `ChunksExactMut` zip
+                    // here pushed the chain to 22 iterators and LLVM outlined `Zip::next`.
+                    for (j, (t, w)) in it_t.zip(it_w).enumerate() {
+                        let (((((((r0, i0), r1), i1), r2), i2), r3), i3) = t;
+                        let (((((w1_r, w1_i), w2_r), w2_i), w3_r), w3_i) = w;
                         let (y0, y1, y2, y3) = pass2_compute::<S, F>(
                             simd, r0, i0, r1, i1, r2, i2, r3, i3, w1_r, w1_i, w2_r, w2_i, w3_r,
                             w3_i,
                         );
-                        let store_pair = |y: (F::Vec, F::Vec), rs: &mut [F], is: &mut [F]| {
+                        for (q, y) in [y0, y1, y2, y3].into_iter().enumerate() {
                             let (a, b) = if IS_FORWARD { y } else { (y.1, y.0) };
-                            a.store_slice_at(rs);
-                            b.store_slice_at(is);
-                        };
-                        store_pair(y0, dr0, di0);
-                        store_pair(y1, dr1, di1);
-                        store_pair(y2, dr2, di2);
-                        store_pair(y3, dr3, di3);
+                            let k = q * 8 + j * lanes;
+                            a.store_slice_at(&mut re[k..k + lanes]);
+                            b.store_slice_at(&mut im[k..k + lanes]);
+                        }
                     }
                 }
             }
