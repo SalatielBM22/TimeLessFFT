@@ -1,0 +1,10 @@
+# Cortex-A78 (cpu7, taskset 80), benches/rfft_schedule_ab on perf/issue-52 (aarch64 cap f32=14, f64=13), forward_aos
+# level=Neon(Neon { _private: () }); ratio = default_time / native_time (>1: native faster)
+precision,n,default_sched,forced_sched,default_gflops,native_gflops,ratio,lo,hi,aa_band,verdict
+f64,8192,native-rfft,native-rfft,8.119,8.055,1.0037,0.9970,1.0110,0.0213,SAME
+f64,16384,cfft-backed,native-rfft,6.068,7.089,1.1497,1.1376,1.1651,0.0220,NATIVE_WINS
+f64,32768,cfft-backed,native-rfft,5.681,6.160,1.0835,1.0720,1.0884,0.0180,NATIVE_WINS
+f64,65536,cfft-backed,native-rfft,3.389,4.510,1.2823,1.2128,1.3749,0.1027,NATIVE_WINS
+f32,16384,native-rfft,native-rfft,14.525,14.459,0.9982,0.9967,1.0010,0.0106,SAME
+f32,32768,cfft-backed,native-rfft,12.375,13.058,1.0754,1.0632,1.0871,0.0904,SAME
+f32,65536,cfft-backed,native-rfft,9.686,11.856,1.2156,1.1986,1.2268,0.0236,NATIVE_WINS

@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - **4-FMA unit-scale CMAC fast path (#52)**: `zconvolve_accumulate` (native and fallback layouts) and the new ordered SoA CMAC branch once on `scaling == 1.0` and run 4 FMAs per complex vector instead of 4 FMA + 2 MUL (pre-scale IR partitions by `2.0 / size` at load time). Cortex-A78: `1.04-1.20x` on cache-resident FDLs (`N = 512`), neutral when memory-bound; Zen 1: `1.05-1.12x` (19/32 cases above the A/A band). General `scaling` unchanged vs. `main` in in-process A/B: A78 32/32 inside the A/A band; Zen 1 32/32 under layout-normalized codegen (the default-layout build shows a deterministic `~10 ns`/call code-layout effect at small `N`, see `docs/benchmarks/hosts/ryzen-2300u-zen1-avx2/fdl_cmac_ab_*_issue52.csv`).
+- **AArch64 native RFFT up to `N = 65536` (#37, H-D3b)**: `ArchTuning::native_rfft_max_order` on `aarch64` rises from `14` (`f32`) / `13` (`f64`) to `16`, replacing the `Cfft(N/2)` + unpack path at `N = 16384..65536`. Cortex-A78 (31 interleaved rounds, BCa 95% CI outside the A/A band): forward `1.08-1.28x`, backward `1.10-1.30x`; 169-bit oracle at `N = 16384/65536`: `f64` `>= 311 dB`, `f32` `>= 136 dB`.
 - CMAC and `spec_mul` kernels moved from `rfft_native/unordered.rs` (826 LOC) to `rfft_native/cmac.rs`; every logic module is now `<= 800 LOC`.
 
 ### Fixed
