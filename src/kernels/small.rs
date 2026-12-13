@@ -228,12 +228,25 @@ pub(crate) fn execute_cfft_order_5<const IS_FORWARD: bool, S: Simd, F: FloatSimd
         #[inline(always)]
         || {
             let lanes = F::LANES;
+            let w_r = &w_r[..24];
+            let w_i = &w_i[..24];
+            let input_clamped = match input {
+                ComplexIn::AoS(s) => ComplexIn::AoS(&s[..32]),
+                ComplexIn::Interleaved(s) => ComplexIn::Interleaved(&s[..64]),
+                ComplexIn::SoA(re, im) => ComplexIn::SoA(&re[..32], &im[..32]),
+            };
+            let input = &input_clamped;
+            let mut output_clamped = match output {
+                ComplexOut::AoS(s) => ComplexOut::AoS(&mut s[..32]),
+                ComplexOut::Interleaved(s) => ComplexOut::Interleaved(&mut s[..64]),
+                ComplexOut::SoA(re, im) => ComplexOut::SoA(&mut re[..32], &mut im[..32]),
+            };
+            let output = &mut output_clamped;
             let inv_sqrt2 = F::Vec::splat(simd, F::INV_SQRT2);
             let mut tmp_r = [F::ZERO; 32];
             let mut tmp_i = [F::ZERO; 32];
 
-            let mut index = 0;
-            while index < 4 {
+            let mut pass1_at = |index: usize| {
                 let (a_r, a_i) = F::Vec::load_complex::<IS_FORWARD>(simd, input, index);
                 let (b_r, b_i) = F::Vec::load_complex::<IS_FORWARD>(simd, input, index + 16);
                 let t0_r = a_r + b_r;
@@ -350,23 +363,56 @@ pub(crate) fn execute_cfft_order_5<const IS_FORWARD: bool, S: Simd, F: FloatSimd
                     &mut tmp_i,
                     base + lanes * 4,
                 );
+            };
 
-                index += lanes;
+            if lanes == 4 {
+                pass1_at(0);
+            } else if lanes == 2 {
+                pass1_at(0);
+                pass1_at(2);
+            } else {
+                let mut index = 0usize;
+                while index < 4 {
+                    pass1_at(index);
+                    index += lanes;
+                }
             }
 
-            let mut k = 0;
-            while k < 8 {
-                let r1 = F::Vec::load(simd, &tmp_r, 8 + k);
-                let i1 = F::Vec::load(simd, &tmp_i, 8 + k);
-                let w1_r = F::Vec::load(simd, w_r, k);
-                let w1_i = F::Vec::load(simd, w_i, k);
+            #[inline(always)]
+            #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+            fn pass2_compute<S: Simd, F: FloatSimd<S>>(
+                simd: S,
+                r0_s: &[F],
+                i0_s: &[F],
+                r1_s: &[F],
+                i1_s: &[F],
+                r2_s: &[F],
+                i2_s: &[F],
+                r3_s: &[F],
+                i3_s: &[F],
+                w1_rs: &[F],
+                w1_is: &[F],
+                w2_rs: &[F],
+                w2_is: &[F],
+                w3_rs: &[F],
+                w3_is: &[F],
+            ) -> (
+                (F::Vec, F::Vec),
+                (F::Vec, F::Vec),
+                (F::Vec, F::Vec),
+                (F::Vec, F::Vec),
+            ) {
+                let r1 = F::Vec::load_slice(simd, r1_s);
+                let i1 = F::Vec::load_slice(simd, i1_s);
+                let w1_r = F::Vec::load_slice(simd, w1_rs);
+                let w1_i = F::Vec::load_slice(simd, w1_is);
                 let t1_r = w1_i.nmadd(i1, r1 * w1_r);
                 let t1_i = i1.madd(w1_r, r1 * w1_i);
 
-                let r3 = F::Vec::load(simd, &tmp_r, 24 + k);
-                let i3 = F::Vec::load(simd, &tmp_i, 24 + k);
-                let w3_r = F::Vec::load(simd, w_r, 16 + k);
-                let w3_i = F::Vec::load(simd, w_i, 16 + k);
+                let r3 = F::Vec::load_slice(simd, r3_s);
+                let i3 = F::Vec::load_slice(simd, i3_s);
+                let w3_r = F::Vec::load_slice(simd, w3_rs);
+                let w3_i = F::Vec::load_slice(simd, w3_is);
                 let t3_r = w3_i.nmadd(i3, r3 * w3_r);
                 let t3_i = i3.madd(w3_r, r3 * w3_i);
 
@@ -375,25 +421,153 @@ pub(crate) fn execute_cfft_order_5<const IS_FORWARD: bool, S: Simd, F: FloatSimd
                 let s3_r = t1_r - t3_r;
                 let s3_i = t1_i - t3_i;
 
-                let r2 = F::Vec::load(simd, &tmp_r, 16 + k);
-                let i2 = F::Vec::load(simd, &tmp_i, 16 + k);
-                let w2_r = F::Vec::load(simd, w_r, 8 + k);
-                let w2_i = F::Vec::load(simd, w_i, 8 + k);
+                let r2 = F::Vec::load_slice(simd, r2_s);
+                let i2 = F::Vec::load_slice(simd, i2_s);
+                let w2_r = F::Vec::load_slice(simd, w2_rs);
+                let w2_i = F::Vec::load_slice(simd, w2_is);
                 let t2_r = w2_i.nmadd(i2, r2 * w2_r);
                 let t2_i = i2.madd(w2_r, r2 * w2_i);
 
-                let r0 = F::Vec::load(simd, &tmp_r, k);
-                let i0 = F::Vec::load(simd, &tmp_i, k);
+                let r0 = F::Vec::load_slice(simd, r0_s);
+                let i0 = F::Vec::load_slice(simd, i0_s);
                 let s0_r = r0 + t2_r;
                 let s0_i = i0 + t2_i;
                 let s1_r = r0 - t2_r;
                 let s1_i = i0 - t2_i;
 
-                F::Vec::store_complex::<IS_FORWARD>(simd, output, k, s0_r + s2_r, s0_i + s2_i);
-                F::Vec::store_complex::<IS_FORWARD>(simd, output, k + 8, s1_r + s3_i, s1_i - s3_r);
-                F::Vec::store_complex::<IS_FORWARD>(simd, output, k + 16, s0_r - s2_r, s0_i - s2_i);
-                F::Vec::store_complex::<IS_FORWARD>(simd, output, k + 24, s1_r - s3_i, s1_i + s3_r);
-                k += lanes;
+                (
+                    (s0_r + s2_r, s0_i + s2_i),
+                    (s1_r + s3_i, s1_i - s3_r),
+                    (s0_r - s2_r, s0_i - s2_i),
+                    (s1_r - s3_i, s1_i + s3_r),
+                )
+            }
+
+            let (tr0, rest) = tmp_r.split_at(8);
+            let (tr1, rest) = rest.split_at(8);
+            let (tr2, tr3) = rest.split_at(8);
+            let (ti0, rest) = tmp_i.split_at(8);
+            let (ti1, rest) = rest.split_at(8);
+            let (ti2, ti3) = rest.split_at(8);
+            let (w1r, rest) = w_r.split_at(8);
+            let (w2r, w3r) = rest.split_at(8);
+            let (w1i, rest) = w_i.split_at(8);
+            let (w2i, w3i) = rest.split_at(8);
+
+            let it_t = tr0
+                .chunks_exact(lanes)
+                .zip(ti0.chunks_exact(lanes))
+                .zip(tr1.chunks_exact(lanes))
+                .zip(ti1.chunks_exact(lanes))
+                .zip(tr2.chunks_exact(lanes))
+                .zip(ti2.chunks_exact(lanes))
+                .zip(tr3.chunks_exact(lanes))
+                .zip(ti3.chunks_exact(lanes));
+            let it_w = w1r
+                .chunks_exact(lanes)
+                .zip(w1i.chunks_exact(lanes))
+                .zip(w2r.chunks_exact(lanes))
+                .zip(w2i.chunks_exact(lanes))
+                .zip(w3r.chunks_exact(lanes))
+                .zip(w3i.chunks_exact(lanes));
+
+            match output {
+                ComplexOut::AoS(s) => {
+                    let (o0, rest) = s.split_at_mut(8);
+                    let (o1, rest) = rest.split_at_mut(8);
+                    let (o2, o3) = rest.split_at_mut(8);
+                    for ((
+                        (
+                            (((((((r0, i0), r1), i1), r2), i2), r3), i3),
+                            (((((w1_r, w1_i), w2_r), w2_i), w3_r), w3_i),
+                        ),
+                        (((d0, d1), d2), d3),
+                    ),) in it_t
+                        .zip(it_w)
+                        .zip(
+                            o0.chunks_exact_mut(lanes)
+                                .zip(o1.chunks_exact_mut(lanes))
+                                .zip(o2.chunks_exact_mut(lanes))
+                                .zip(o3.chunks_exact_mut(lanes)),
+                        )
+                        .map(|x| (x,))
+                    {
+                        let (y0, y1, y2, y3) = pass2_compute::<S, F>(
+                            simd, r0, i0, r1, i1, r2, i2, r3, i3, w1_r, w1_i, w2_r, w2_i, w3_r,
+                            w3_i,
+                        );
+                        y0.0.store_aos_slice::<IS_FORWARD>(y0.1, d0);
+                        y1.0.store_aos_slice::<IS_FORWARD>(y1.1, d1);
+                        y2.0.store_aos_slice::<IS_FORWARD>(y2.1, d2);
+                        y3.0.store_aos_slice::<IS_FORWARD>(y3.1, d3);
+                    }
+                }
+                ComplexOut::Interleaved(s) => {
+                    let pair = lanes << 1;
+                    let (o0, rest) = s.split_at_mut(16);
+                    let (o1, rest) = rest.split_at_mut(16);
+                    let (o2, o3) = rest.split_at_mut(16);
+                    for (
+                        (
+                            (((((((r0, i0), r1), i1), r2), i2), r3), i3),
+                            (((((w1_r, w1_i), w2_r), w2_i), w3_r), w3_i),
+                        ),
+                        (((d0, d1), d2), d3),
+                    ) in it_t.zip(it_w).zip(
+                        o0.chunks_exact_mut(pair)
+                            .zip(o1.chunks_exact_mut(pair))
+                            .zip(o2.chunks_exact_mut(pair))
+                            .zip(o3.chunks_exact_mut(pair)),
+                    ) {
+                        let (y0, y1, y2, y3) = pass2_compute::<S, F>(
+                            simd, r0, i0, r1, i1, r2, i2, r3, i3, w1_r, w1_i, w2_r, w2_i, w3_r,
+                            w3_i,
+                        );
+                        y0.0.store_interleaved_slice::<IS_FORWARD>(y0.1, d0);
+                        y1.0.store_interleaved_slice::<IS_FORWARD>(y1.1, d1);
+                        y2.0.store_interleaved_slice::<IS_FORWARD>(y2.1, d2);
+                        y3.0.store_interleaved_slice::<IS_FORWARD>(y3.1, d3);
+                    }
+                }
+                ComplexOut::SoA(re, im) => {
+                    let (or0, rest) = re.split_at_mut(8);
+                    let (or1, rest) = rest.split_at_mut(8);
+                    let (or2, or3) = rest.split_at_mut(8);
+                    let (oi0, rest) = im.split_at_mut(8);
+                    let (oi1, rest) = rest.split_at_mut(8);
+                    let (oi2, oi3) = rest.split_at_mut(8);
+                    let it_o = or0
+                        .chunks_exact_mut(lanes)
+                        .zip(oi0.chunks_exact_mut(lanes))
+                        .zip(or1.chunks_exact_mut(lanes))
+                        .zip(oi1.chunks_exact_mut(lanes))
+                        .zip(or2.chunks_exact_mut(lanes))
+                        .zip(oi2.chunks_exact_mut(lanes))
+                        .zip(or3.chunks_exact_mut(lanes))
+                        .zip(oi3.chunks_exact_mut(lanes));
+                    for (
+                        (
+                            (((((((r0, i0), r1), i1), r2), i2), r3), i3),
+                            (((((w1_r, w1_i), w2_r), w2_i), w3_r), w3_i),
+                        ),
+                        (((((((dr0, di0), dr1), di1), dr2), di2), dr3), di3),
+                    ) in it_t.zip(it_w).zip(it_o)
+                    {
+                        let (y0, y1, y2, y3) = pass2_compute::<S, F>(
+                            simd, r0, i0, r1, i1, r2, i2, r3, i3, w1_r, w1_i, w2_r, w2_i, w3_r,
+                            w3_i,
+                        );
+                        let store_pair = |y: (F::Vec, F::Vec), rs: &mut [F], is: &mut [F]| {
+                            let (a, b) = if IS_FORWARD { y } else { (y.1, y.0) };
+                            a.store_slice_at(rs);
+                            b.store_slice_at(is);
+                        };
+                        store_pair(y0, dr0, di0);
+                        store_pair(y1, dr1, di1);
+                        store_pair(y2, dr2, di2);
+                        store_pair(y3, dr3, di3);
+                    }
+                }
             }
         },
     )

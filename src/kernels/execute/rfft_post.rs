@@ -372,8 +372,8 @@ pub(crate) fn execute_rfft_backward_pre<S: Simd, F: crate::types::Float, V: Simd
                     let ws = V::load_slice(simd, ws_s);
                     let si = i1 + i2;
                     let dr = r1 - r2;
-                    let zr_k = dr.nmadd(ws, si.nmadd(wc, r1));
-                    let zi_k = dr.madd(wc, si.nmadd(ws, i1));
+                    let zr_k = dr.nmadd(ws, wc.nmadd(si, r1));
+                    let zi_k = dr.madd(wc, ws.nmadd(si, i1));
                     let zr_m = dr.madd(ws, si.madd(wc, r2));
                     let zi_m = dr.madd(wc, si.nmadd(ws, i2));
                     ((zr_k, zi_k), (zr_m.reverse(simd), zi_m.reverse(simd)))

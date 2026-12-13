@@ -25,14 +25,21 @@ FUNC_HDR_RE = re.compile(r"^([0-9a-fA-F]+)\s+<(.+)>:\s*$")
 INSN_LINE_RE = re.compile(r"^\s*([0-9a-fA-F]+):\s+(?:[0-9a-fA-F]{2}\s+|[0-9a-fA-F]{8}\s+)+(.+)$")
 BRANCH_TARGET_RE = re.compile(r"\b(?:b(?:\.[a-z]+)?|cbn?z|tbn?z|j[a-z]+)\b.*?\b0x([0-9a-fA-F]+)\b")
 X86_JMP_TARGET_RE = re.compile(r"\b(?:j[a-z]+)\s+(?:0x)?([0-9a-fA-F]+)\b")
+AARCH64_UNCOND_TERM_RE = re.compile(r"^\s*(?:ret\b|b\s|br\s|brk\b|udf\b)")
+X86_UNCOND_TERM_RE = re.compile(r"^\s*(?:retq?\b|jmpq?\s|ud2\b)")
 
 HOT_KERNEL_RE = re.compile(
-    r"(?:timeless_fft::kernels::(?:execute::(?:[a-z0-9_]+::)?execute_stockham_cfft_fixed"
+    r"(?:timeless_fft::(?:kernels::(?:execute::(?:(?:[a-z0-9_]+::)?execute_stockham_cfft_fixed"
+    r"|rfft_post::(?:[a-z0-9_]+::)?execute_rfft_"
+    r"|rfft_conv::(?:[a-z0-9_]+::)?execute_rfft_)"
     r"|radix128::(?:[a-z0-9_]+::)?radix(?:4|8|16)_(?:aosoa|width4_aosoa|first_|last_|dif_aosoa_depth_first)"
     r"|radix256::(?:[a-z0-9_]+::)?(?:execute_stockham_cfft_256|radix(?:4|8|16)_(?:first|stage|last)_256)"
     r"|bailey::(?:[a-z0-9_]+::)?(?:execute_bailey_cfft|vert_(?:r4|r8|r16)_(?:first|stage)|run_vert_fft|twiddle_transpose_scatter)"
-    r"|rfft_native::(?:[a-z0-9_]+::)?(?:execute_rfft_native_|rad[fb](?:4|8)_|execute_zconvolve_accumulate_)"
+    r"|rfft_native::(?:[a-z0-9_]+::)?(?:execute_rfft_native_|rad[fb](?:2|4|8)_|execute_zconvolve_accumulate_|ordered_to_unordered|unordered_to_ordered)"
+    r"|rfft_codelets::(?:[a-z0-9_]+::)?(?:rfft_order_7_|try_rfft_order_7_)"
+    r"|small::(?:[a-z0-9_]+::)?execute_cfft_order_"
     r"|l1_codelets::(?:[a-z0-9_]+::)?(?:execute_cfft_|order[678]_))"
+    r"|api::scale::(?:[a-z0-9_]+::)?scale_)"
     r"|vectorize(?:_[a-z0-9_]+)?::?<(?:<[^>]+as timeless_fft::(?:api::(?:[a-z0-9_]+::)?)?FloatSimdSealed>::dispatch_|timeless_fft::(?:kernels::execute(?:::[a-z0-9_]+)?|lib|api(?:::[a-z0-9_]+)?)::)[^>]+>)"
 )
 
@@ -46,12 +53,15 @@ ALLOC_SYM_RE = re.compile(
 )
 
 AARCH64_FNEG_RE = re.compile(r"\bfneg\b")
-AARCH64_SUB_SP_RE = re.compile(r"\bsub\s+sp,\s*sp,\s*#(?:0x([0-9a-fA-F]+)|(\d+))")
+AARCH64_SUB_SP_RE = re.compile(
+    r"\bsub\s+sp,\s*sp,\s*#(?:0x([0-9a-fA-F]+)|(\d+))(?:\s*,\s*lsl\s*#(?:0x([0-9a-fA-F]+)|(\d+)))?"
+)
 AARCH64_STP_PRE_RE = re.compile(r"\bstp\s+[^,]+,\s*[^,]+,\s*\[sp,\s*#-(?:0x([0-9a-fA-F]+)|(\d+))\]!")
 X86_SUB_RSP_RE = re.compile(r"\bsubq?\s+\$(?:0x([0-9a-fA-F]+)|(\d+)),\s*%rsp")
 X86_SPILL_RE = re.compile(r"\(%rsp\)|\[rsp")
 X86_SCALAR_FP_RE = re.compile(r"\bv?(?:add|sub|mul|div|fmadd\d*|fmsub\d*|fnmadd\d*|fnmsub\d*)s[sd]\b")
 X86_VZEROUPPER_RE = re.compile(r"\bvzeroupper\b")
+X86_VINSERTPS_RE = re.compile(r"\bvinsertps\b")
 
 
 def parse_objdump(text: str) -> list[tuple[str, list[tuple[int, str]]]]:
@@ -91,12 +101,55 @@ def _extract_branch_target(arch: str, insn: str) -> int | None:
     return int(m.group(1), 16) if m else None
 
 
+def _is_unconditional_term(arch: str, insn: str) -> bool:
+    if PANIC_SYM_RE.search(insn):
+        return True
+    if arch == "aarch64":
+        return bool(AARCH64_UNCOND_TERM_RE.match(insn))
+    return bool(X86_UNCOND_TERM_RE.match(insn))
+
+
 def find_backward_loops(arch: str, insns: list[tuple[int, str]]) -> list[tuple[int, int]]:
-    """Return all `(target_addr, branch_addr)` backward-branching loop ranges."""
-    loops: list[tuple[int, int]] = []
-    for addr, insn in insns:
+    """Return all `(target_addr, branch_addr)` genuine cyclic backward-branching loop ranges.
+
+    Verifies CFG reachability from `target_addr` back to `branch_addr` so non-cyclic
+    tail-merge jumps (`b <shared_epilogue>` placed above the loop by LLVM) are not
+    misclassified as loops.
+    """
+    n = len(insns)
+    if n == 0:
+        return []
+    addr_to_idx = {addr: idx for idx, (addr, _) in enumerate(insns)}
+    succ: list[list[int]] = [[] for _ in range(n)]
+    back_candidates: list[tuple[int, int, int, int]] = []
+
+    for idx, (addr, insn) in enumerate(insns):
+        if idx + 1 < n and not _is_unconditional_term(arch, insn):
+            succ[idx].append(idx + 1)
         tgt = _extract_branch_target(arch, insn)
-        if tgt is not None and tgt < addr:
+        if tgt is not None:
+            tgt_idx = addr_to_idx.get(tgt)
+            if tgt_idx is not None:
+                succ[idx].append(tgt_idx)
+                if tgt < addr:
+                    back_candidates.append((tgt, addr, tgt_idx, idx))
+
+    loops: list[tuple[int, int]] = []
+    for tgt, addr, tgt_idx, br_idx in back_candidates:
+        # BFS from tgt_idx to verify br_idx is reachable (genuine cycle).
+        visited = {tgt_idx}
+        stack = [tgt_idx]
+        is_cycle = False
+        while stack:
+            cur = stack.pop()
+            if cur == br_idx:
+                is_cycle = True
+                break
+            for nxt in succ[cur]:
+                if nxt not in visited:
+                    visited.add(nxt)
+                    stack.append(nxt)
+        if is_cycle:
             loops.append((tgt, addr))
     return loops
 
@@ -169,7 +222,9 @@ def measure_stack_bytes(arch: str, insns: list[tuple[int, str]]) -> int:
         if arch == "aarch64":
             m = AARCH64_SUB_SP_RE.search(insn)
             if m:
-                total += int(m.group(1), 16) if m.group(1) else int(m.group(2))
+                val = int(m.group(1), 16) if m.group(1) else int(m.group(2))
+                shift = int(m.group(3), 16) if m.group(3) else (int(m.group(4)) if m.group(4) else 0)
+                total += val << shift
             m2 = AARCH64_STP_PRE_RE.search(insn)
             if m2:
                 total += int(m2.group(1), 16) if m2.group(1) else int(m2.group(2))
@@ -187,6 +242,7 @@ def audit_disassembly(
     check_hot_panics: bool,
     check_no_alloc: bool,
     forbid_neon_fneg: bool,
+    forbid_x86_vinsertps: bool = False,
 ) -> tuple[list[str], int, int, str]:
     errors: list[str] = []
     checked = 0
@@ -215,6 +271,12 @@ def audit_disassembly(
             for addr, insn in insns:
                 if AARCH64_FNEG_RE.search(insn):
                     errors.append(f"hot kernel `{name}` emits NEON fneg at 0x{addr:x}: {insn}")
+                    break
+
+        if forbid_x86_vinsertps and arch == "x86_64":
+            for addr, insn in insns:
+                if X86_VINSERTPS_RE.search(insn):
+                    errors.append(f"hot kernel `{name}` emits AVX2 vinsertps at 0x{addr:x}: {insn}")
                     break
 
         if check_hot_panics:
@@ -292,15 +354,60 @@ def run_self_test() -> int:
         f"unexpected loop metrics: {(loop_spills, total_spills, loop_vzu, total_vzu)}"
     )
 
-    # 5. Match l1_codelets and bailey execute symbols
+    # 5. Match l1_codelets, bailey, rfft_codelets, rfft_post, small, and api::scale symbols
     extra_syms = (
         "0000000000030000 <timeless_fft::kernels::l1_codelets::execute_cfft_order_7_256::<true, Avx2, f32, f32x8>>:\n"
         "   30000: c3           retq\n"
         "0000000000030010 <timeless_fft::kernels::bailey::execute_bailey_cfft::<true, Avx2, f32, f32x8>>:\n"
         "   30010: c3           retq\n"
+        "0000000000030020 <timeless_fft::kernels::rfft_codelets::rfft_order_7_fwd_128_aos::<Neon, f32>>:\n"
+        "   30020: d65f03c0     ret\n"
+        "0000000000030030 <timeless_fft::kernels::execute::rfft_post::execute_rfft_forward_post::<Neon, f32, f32x4>>:\n"
+        "   30030: d65f03c0     ret\n"
+        "0000000000030040 <timeless_fft::api::scale::scale_slice_in_place::<Neon, f32>>:\n"
+        "   30040: d65f03c0     ret\n"
     )
     errs, n, _, _ = audit_disassembly(extra_syms, "x86_64", 1024, True, True, False)
-    assert not errs and n == 2, f"l1_codelets/bailey match failed: errs={errs}, n={n}"
+    assert not errs and n == 5, f"extra hot symbols match failed: errs={errs}, n={n}"
+
+    # 6. AArch64 `sub sp, sp, #0x1, lsl #12` MUST decode as 4096 B (not 1 B)
+    big_stack_arm = (
+        "0000000000040000 <timeless_fft::kernels::radix128::radix4_aosoa::<Neon, f32>>:\n"
+        "   40000: d14007ff     sub sp, sp, #0x1, lsl #12\n"
+        "   40004: d10103ff     sub sp, sp, #0x40\n"
+        "   40008: d65f03c0     ret\n"
+    )
+    errs, _, stk, _ = audit_disassembly(big_stack_arm, "aarch64", 1024, True, True, True)
+    assert stk == 4160 and errs and "stack frame 4160 B" in errs[0], (
+        f"lsl #12 stack frame decode failed: stk={stk}, errs={errs}"
+    )
+
+    # 7. Non-cyclic backward tail-merge jump to shared epilogue MUST NOT trigger false loop panic
+    tail_merge_arm = (
+        "0000000000050000 <timeless_fft::kernels::execute::rfft_post::execute_rfft_forward_post::<Neon, f32, f32x4>>:\n"
+        "   50000: d10103ff     sub sp, sp, #0x40\n"
+        "   50004: 540000c0     b.eq 0x5001c\n"
+        "   50008: eb01001f     cmp x0, x1\n"
+        "   5000c: 54000102     b.hs 0x5002c\n"
+        "   50010: 910103ff     add sp, sp, #0x40\n"
+        "   50014: d65f03c0     ret\n"
+        "   5001c: 4e20cc00     fmla v0.4s, v1.4s, v2.4s\n"
+        "   50020: f1000442     subs x2, x2, #0x1\n"
+        "   50024: 54ffffc1     b.ne 0x5001c\n"
+        "   50028: 17fffff8     b 0x50008\n"
+        "   5002c: 94000010     bl 0x50060 <core::panicking::panic_bounds_check>\n"
+    )
+    errs, n, _, _ = audit_disassembly(tail_merge_arm, "aarch64", 1024, True, True, True)
+    assert not errs and n == 1, f"tail-merge non-loop backward jump false positive: {errs}"
+
+    # 8. x86-64 AVX2 vinsertps MUST fail when --forbid-x86-vinsertps is enabled
+    bad_vinsertps = (
+        "0000000000060000 <timeless_fft::kernels::radix256::radix4_stage_256::<Avx2, f32, f32x8>>:\n"
+        "   60000: c4 e3 79 21  vinsertps $0x10, %xmm1, %xmm0, %xmm0\n"
+        "   60004: c3           retq\n"
+    )
+    errs, _, _, _ = audit_disassembly(bad_vinsertps, "x86_64", 1024, True, True, False, True)
+    assert errs and "vinsertps" in errs[0], f"vinsertps check failed: {errs}"
 
     print("check_asm: self-test PASS")
     return 0
@@ -314,6 +421,11 @@ def main() -> int:
     ap.add_argument("--check-hot-panics", action="store_true", help="Fail on inner-loop panic edges.")
     ap.add_argument("--check-no-alloc", action="store_true", help="Fail on heap allocation calls in hot kernels.")
     ap.add_argument("--forbid-neon-fneg", action="store_true", help="Fail on NEON fneg in hot kernels.")
+    ap.add_argument(
+        "--forbid-x86-vinsertps",
+        action="store_true",
+        help="Fail on x86-64 vinsertps scalar lane inserts in hot kernels.",
+    )
     ap.add_argument("input", nargs="?", help="Disassembly file path or '-' for stdin.")
     args = ap.parse_args()
 
@@ -331,6 +443,7 @@ def main() -> int:
         args.check_hot_panics,
         args.check_no_alloc,
         args.forbid_neon_fneg,
+        args.forbid_x86_vinsertps,
     )
     if errs:
         for e in errs:
