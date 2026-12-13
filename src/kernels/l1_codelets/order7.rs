@@ -92,7 +92,7 @@ fn store_soa_r8_o7<
 }
 
 #[inline(always)]
-fn store_aos_r8_o7<
+pub(super) fn store_aos_r8_o7<
     const IS_FORWARD: bool,
     const OFFSET: usize,
     S: Simd,
@@ -250,7 +250,7 @@ fn order7_lane8_pass1_r4x4<S: Simd, F: Float, V: SimdVec<S, F>, L: Fn(usize) -> 
 /// `V::LANES == 4`, `f64x4`), holding at most 8-10 YMM registers live instead of 32 YMM.
 #[cfg_attr(target_arch = "x86_64", inline(never))]
 #[cfg_attr(not(target_arch = "x86_64"), inline(always))]
-fn order7_lane4_pass1_r4x4<
+pub(super) fn order7_lane4_pass1_r4x4<
     const J: usize,
     S: Simd,
     F: Float,
@@ -372,7 +372,7 @@ fn order7_lane8_pass2_compute<
 }
 
 #[inline(always)]
-fn order7_lane4_pass2_compute<
+pub(super) fn order7_lane4_pass2_compute<
     const P: usize,
     const W_OFF: usize,
     S: Simd,
@@ -676,7 +676,7 @@ fn execute_cfft_order_7_256_lane4_generic<
     )
 }
 
-type O7Scratch<'a, F> = (
+pub(super) type O7Scratch<'a, F> = (
     &'a [F; 224],
     &'a mut [F; 128],
     &'a mut [F; 128],
@@ -686,7 +686,7 @@ type O7Scratch<'a, F> = (
 
 /// Twiddles (`R16First + R8Last` table) and the four 128-float workspace planes.
 #[inline(always)]
-fn o7_scratch<F: Float>(state: &mut CfftState<F>) -> O7Scratch<'_, F> {
+pub(super) fn o7_scratch<F: Float>(state: &mut CfftState<F>) -> O7Scratch<'_, F> {
     let w: &[F; 224] = (&state.micro_w[..224]).try_into().unwrap();
     let (ws0, rest) = state.workspace.split_at_mut(128);
     let (ws1, rest) = rest.split_at_mut(128);
@@ -698,29 +698,6 @@ fn o7_scratch<F: Float>(state: &mut CfftState<F>) -> O7Scratch<'_, F> {
         ws0.try_into().unwrap(),
         ws1.try_into().unwrap(),
     )
-}
-
-/// 128-bit `f32x4` (`V::LANES == 4`) AoS -> AoS entry of the `16x8` codelet for `aarch64` NEON
-/// (#37 H-D2c). Only AoS is routed here: the 4-lane SoA variant exceeds the 1024 B NEON frame
-/// budget, so other layouts keep the 128-bit Stockham path.
-#[inline(always)]
-pub(crate) fn execute_cfft_order_7_128_aos<
-    const IS_FORWARD: bool,
-    S: Simd,
-    F: Float,
-    V: SimdVec<S, F>,
->(
-    simd: S,
-    state: &mut CfftState<F>,
-    inp: &[crate::Complex<F>],
-    out: &mut [crate::Complex<F>],
-) {
-    let (w, mid_r, mid_i, tmp_r, tmp_i) = o7_scratch(state);
-    let inp: &[crate::Complex<F>; 128] = (&inp[..128]).try_into().unwrap();
-    let out: &mut [crate::Complex<F>; 128] = (&mut out[..128]).try_into().unwrap();
-    execute_cfft_order_7_256_lane4_aos::<IS_FORWARD, S, F, V>(
-        simd, w, mid_r, mid_i, tmp_r, tmp_i, inp, out,
-    );
 }
 
 /// 2-pass `N = 128` (`16x8`) L1-resident CFFT codelet for 256-bit `f32x8` (`V::LANES == 8`)
