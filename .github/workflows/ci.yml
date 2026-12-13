@@ -52,7 +52,7 @@ jobs:
             arch: x86_64
             max_stack: 2048
             rustflags: "-C target-cpu=x86-64-v3"
-            extra_flags: ""
+            extra_flags: "--forbid-x86-vinsertps"
           - label: aarch64-neon
             os: ubuntu-24.04-arm
             arch: aarch64

@@ -764,6 +764,7 @@ pub(crate) fn execute_rfft_native_spec_mul<S, F, V>(
     V: SimdVec<S, F>,
 {
     let w = V::LANES;
+    let dc_re = re[0];
     let re_body = &mut re[..half];
     let im_body = &mut im[..half];
 
@@ -798,6 +799,7 @@ pub(crate) fn execute_rfft_native_spec_mul<S, F, V>(
                 xi.nmadd(bi, xr * br).store_slice_at(rc);
                 xi.madd(br, xr * bi).store_slice_at(ic);
             }
+            re[0] = dc_re * hr[0];
             im[0] = F::ZERO;
             re[half] = re[half] * hr[half];
             im[half] = F::ZERO;
@@ -814,6 +816,7 @@ pub(crate) fn execute_rfft_native_spec_mul<S, F, V>(
                 xi.nmadd(bi, xr * br).store_slice_at(rc);
                 xi.madd(br, xr * bi).store_slice_at(ic);
             }
+            re[0] = dc_re * h[0].re;
             im[0] = F::ZERO;
             re[half] = re[half] * h[half].re;
             im[half] = F::ZERO;

@@ -67,6 +67,12 @@ def load_rows(csv_path: Path) -> tuple[dict[tuple[str, str, str, int], BenchRow]
             if r.get("mode", "").startswith("in_place_native"):
                 continue
             key = (r["impl"], r["domain"], r["dtype"], int(r["N"]))
+            # In `--mode both` CSVs, the native in-place group emits a second set of
+            # `timeless_fft` / `timeless_fft_aa` / `phastft` rows with the same key;
+            # keep the first (out-of-place interleaved group) row so speedup ratios stay
+            # strictly paired within the same Fisher-Yates group.
+            if key in data:
+                continue
             if is_v2:
                 median_s = float(r["median_s"])
                 iqr_s = float(r["iqr_s"])

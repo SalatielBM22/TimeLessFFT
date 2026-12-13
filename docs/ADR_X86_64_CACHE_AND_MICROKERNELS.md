@@ -27,7 +27,7 @@ Forensic benchmarking and disassembly on `main` (`1d6aa0f`) across Intel Xeon 69
 
 1. **Bailey, D. H. (1990).** *"FFTs in External or Hierarchical Memory."* *The Journal of Supercomputing*, 4(1), 23–35. DOI: `10.1007/BF00162341`.
    - Decomposes $N = R \times C$ into 2 full-array passes with cache-resident vertical/horizontal sub-FFTs, replacing $O(\log_r N)$ out-of-L1d Stockham passes with 2 passes plus fused twiddles and micro-transposes.
-2. **Takahashi, D. (2019).** *Fast Fourier Transform Algorithms for Parallel Computers.* High-Performance Computing Series 2, Springer. DOI: `10.1007/978-981-13-9965-7`.
+2. **Takahashi, D. (2019).** *Fast Fourier Transform Algorithms for Parallel Computers.* High-Performance Computing Series, Springer. DOI: `10.1007/978-981-13-9965-7`.
    - Blocked six-step/four-step FFT with $O(\sqrt{N})$ L1-resident scratch and transposed output eliminating the redundant final global transpose.
 3. **Frigo, M. & Johnson, S. G. (2005).** *"The Design and Implementation of FFTW3."* *Proceedings of the IEEE*, 93(2), 216–231. DOI: `10.1109/JPROC.2004.840301`.
    - Demonstrates why per-architecture planning (matching register count and L1d associativity), host-scoped wisdom, and straight-line baselets outperform one-size-fits-all schedules.

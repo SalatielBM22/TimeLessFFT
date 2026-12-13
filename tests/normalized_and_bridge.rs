@@ -10,12 +10,18 @@ use fearless_simd::Level;
 use timeless_fft::{Cfft, Complex, FftError, Float, FloatSimdSealed, Rfft, detect_level};
 
 fn test_levels() -> Vec<Level> {
-    let mut levels = vec![detect_level(), Level::baseline()];
     #[cfg(target_arch = "x86_64")]
-    if let Some(sse42) = detect_level().as_sse4_2() {
-        levels.push(Level::Sse4_2(sse42));
+    {
+        let mut levels = vec![detect_level(), Level::baseline()];
+        if let Some(sse42) = detect_level().as_sse4_2() {
+            levels.push(Level::Sse4_2(sse42));
+        }
+        levels
     }
-    levels
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        vec![detect_level(), Level::baseline()]
+    }
 }
 
 fn gen_real_signal<F: Float>(n: usize, seed: u64) -> Vec<F> {

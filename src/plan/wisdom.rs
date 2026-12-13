@@ -458,10 +458,42 @@ impl Wisdom {
                         reason: "unknown CFFT schedule name",
                     })?;
                     match sched {
+                        CfftSchedule::Bailey256 { .. } if width_bits < 256 => {
+                            return Err(FftError::InvalidWisdom {
+                                line: line_no,
+                                reason: "bailey256 schedule requires SIMD width >= 256",
+                            });
+                        }
                         CfftSchedule::Bailey256 { .. } if order < 8 => {
                             return Err(FftError::InvalidWisdom {
                                 line: line_no,
                                 reason: "bailey256 schedule requires order >= 8",
+                            });
+                        }
+                        CfftSchedule::Stockham256 { .. } if width_bits < 256 => {
+                            return Err(FftError::InvalidWisdom {
+                                line: line_no,
+                                reason: "stockham256 schedule requires SIMD width >= 256",
+                            });
+                        }
+                        CfftSchedule::Stockham256 { .. } if order < 6 => {
+                            return Err(FftError::InvalidWisdom {
+                                line: line_no,
+                                reason: "stockham256 schedule requires order >= 6",
+                            });
+                        }
+                        CfftSchedule::Order6Interleaved if scalar != ScalarKind::F32 => {
+                            return Err(FftError::InvalidWisdom {
+                                line: line_no,
+                                reason: "order6-interleaved schedule requires f32",
+                            });
+                        }
+                        CfftSchedule::Order6Interleaved | CfftSchedule::Order6AoSoA
+                            if width_bits < 256 =>
+                        {
+                            return Err(FftError::InvalidWisdom {
+                                line: line_no,
+                                reason: "order6 schedule requires SIMD width >= 256",
                             });
                         }
                         CfftSchedule::Order6Interleaved | CfftSchedule::Order6AoSoA
@@ -481,6 +513,14 @@ impl Wisdom {
                         line: line_no,
                         reason: "unknown RFFT schedule name",
                     })?;
+                    if matches!(sched, RfftSchedule::NativeRfft)
+                        && order < crate::kernels::rfft_native::NATIVE_RFFT_MIN_ORDER
+                    {
+                        return Err(FftError::InvalidWisdom {
+                            line: line_no,
+                            reason: "native-rfft schedule requires order >= 6",
+                        });
+                    }
                     ScheduleChoice::Rfft(sched)
                 }
             };

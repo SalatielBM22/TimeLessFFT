@@ -164,9 +164,9 @@ assert_eq!(fft.selected_schedule_name(), fft_cached.selected_schedule_name());
 | `CFFT f32` | 256 | `501.0` / `512.0` (`1.02×`) | `2,461.0` / `2,462.0` (`1.00×`) |
 | `CFFT f32` | 1024 | `2,466.0` / `2,657.2` (`1.08×`) | `11,385.0` / `11,693.0` (`1.03×`) |
 | `CFFT f32` | 4096 | `11,432.0` / `31,824.7` (`2.78×`) | `83,000.0` / `100,539.5` (`1.21×`) |
-| `RFFT f32` | 64 | `90.0` / `91.0` (`1.01×`) | `385.0` / `462.0` (`1.20×`) |
-| `RFFT f32` | 1024 | `1,016.0` / `1,027.0` (`1.01×`) | `6,307.0` / `6,462.0` (`1.02×`) |
-| `RFFT f64` | 1024 | `1,648.0` / `2,033.0` (`1.23×`) | `13,846.0` / `14,385.0` (`1.04×`) |
+| `RFFT f32` | 64 | `90.0` / `91.0` (`1.01×`) | `308.0` / `308.0` (`1.00×`) |
+| `RFFT f32` | 1024 | `1,016.0` / `1,027.0` (`1.01×`) | `5,461.0` / `5,539.0` (`1.01×`) |
+| `RFFT f64` | 1024 | `1,648.0` / `2,033.0` (`1.23×`) | `11,308.0` / `11,615.0` (`1.03×`) |
 
 Full `N = 64..4096` tables & API-vs-native separation: [Ryzen 2300U Zen 1 (`latency_and_native_mode.md`)](https://github.com/SalatielBM22/TimeLessFFT/blob/main/docs/benchmarks/hosts/ryzen-2300u-zen1-avx2/latency_and_native_mode.md) and [Cortex-A78 NEON (`latency_and_native_mode.md`)](https://github.com/SalatielBM22/TimeLessFFT/blob/main/docs/benchmarks/hosts/cortex-a78-neon-128bit/latency_and_native_mode.md).
 
@@ -174,7 +174,7 @@ Full `N = 64..4096` tables & API-vs-native separation: [Ryzen 2300U Zen 1 (`late
 
 Every PR runs:
 - **Ergün (1995) Algebraic `O(N log N)` Verifier (`tests/ergun_verify.rs`)**: Linearity, circular-shift modulation, impulse response, unordered convolution, and bit-exact dyadic stimuli (`k ∈ {0, N/4, N/2, 3N/4}`) across `order = 1..=20` (`N = 2..1,048,576`), `f32`/`f64`, and 5 BMOA stress families.
-- **Full-ISA 169-Bit `mpmath` / `gmpy2` Golden Oracle (`scripts/verify_oracle_mpmath.py`)**: **32/32** cases (`CFFT`, `RFFT`, Bailey `N = 65536` + 2 exact dyadic `b-dyad` checks, and 8 `rfft_uconv` circular convolution cases across `N = 64..2048`) verified in CI across AVX2+FMA (`--level auto`), forced 128-bit `Level::Sse4_2` (`--level sse42`), and AArch64 NEON (`ubuntu-24.04-arm`): `CFFT f64` `312.46–316.64 dB` (Parseval `<= 2.25e-16`), `CFFT f32` `138.20–141.11 dB`, `rfft_uconv f32` `133.19–136.74 dB`, `rfft_uconv f64` `307.13–313.03 dB`.
+- **Full-ISA 169-Bit `mpmath` / `gmpy2` Golden Oracle (`scripts/verify_oracle_mpmath.py`)**: **64/64** cases (`CFFT` `N = 1..4096`, `RFFT` `N = 2..2048` including `cfft-backed` `N = 128`, Bailey `N = 65536` + 2 exact dyadic `b-dyad` checks, and 12 `rfft_uconv` circular convolution cases across `N = 16..2048`) verified in CI across AVX2+FMA (`--level auto`), forced 128-bit `Level::Sse4_2` (`--level sse42`), and AArch64 NEON (`ubuntu-24.04-arm`): `CFFT f64` `312.46–316.64 dB` (Parseval `<= 2.25e-16`), `CFFT f32` `138.20–141.11 dB`, `rfft_uconv f32` `133.19–139.34 dB`, `rfft_uconv f64` `307.13–315.53 dB`.
 - **Planner, Normalized & Bridge Suites (`tests/planner_wisdom.rs`, `tests/normalized_and_bridge.rs`)**: Round-trip `Wisdom` serialization, cross-CPU isolation, schedule equivalence across all candidates, dyadic `*_normalized` round-trips, and bidirectional `UnorderedSpectrum<F>` bridge parity across `order = 1..=16` and multiple SIMD levels.
 - **Multi-ISA Assembly Audit (`scripts/check_asm.py`)**: Zero inner-loop panics/allocs, zero NEON `fneg` (`aarch64`), zero AVX2 `vinsertps` (`x86_64`), and bounded stack frames (`peak_stack = 960 B <= 1024 B` on AArch64; `<= 2048 B` on x86-64 across both `+sse4.2` and `x86-64-v3`).
 
