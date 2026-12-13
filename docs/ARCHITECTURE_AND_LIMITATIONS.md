@@ -4,7 +4,7 @@ This document records the modular `src/` architecture, execution tiers, microarc
 
 ## 1. Module Organization (`src/`)
 
-The crate is organized into focused, cohesive modules (`<= 800 LOC` for logic modules, excluding pure LUT constants in `constants.rs` and trait boilerplate in `simd/mod.rs`) under `#![no_std]` (`alloc`) and `#![forbid(unsafe_code)]`:
+The crate is organized into focused, cohesive modules (`<= 800 LOC` for core logic modules, excluding pure LUT constants in `constants.rs`, trait boilerplate in `simd/mod.rs`, and `rfft_native/unordered.rs` at `823 LOC`) under `#![no_std]` (`alloc`) and `#![forbid(unsafe_code)]`:
 
 ```text
 src/
@@ -39,7 +39,7 @@ src/
     │   ├── order6.rs               # 8x8 L1 codelet (NEON/SSE/AVX2 AoSoA) + interleaved dispatch
     │   ├── order6_interleaved.rs   # Safe x86-64 AVX2 interleaved f32x8 (4 complex/YMM) 4x4x4 DIF codelet
     │   ├── order7.rs               # 2-pass 16x8 L1 codelet (N=128)
-    │   └── order8.rs               # Zero-spill 16x16 L1 codelet (N=256)
+    │   └── order8.rs               # 2-pass 16x16 L1 codelet (N=256; spill reduction tracked in Issue #36)
     ├── radix128/
     │   ├── mod.rs, dif.rs, radix4.rs, radix8.rs, radix8_last.rs, radix16.rs
     ├── radix256/
@@ -102,7 +102,7 @@ Matching `ZL-Audio/zldsp_fft`, raw `backward_*` methods remain unnormalized (`N`
 
 ### 2.5 Small-`N` L1 Codelets, AArch64 `KB = 2`, 4K Coloring & Bailey 4-Step
 
-- **x86-64 Interleaved `f32x8` `N = 64` Codelet (`l1_codelets/order6_interleaved.rs`)**: Operates directly on 4 interleaved complex values per YMM register (`4×4×4` DIF radix-4, canonicalized exact `0.0` twiddles, zero `AoS ↔ AoSoA` repack), raising vector efficiency `eta_vec` from `0.530` to `0.619` and delivering `+35–38%` on AMD Zen 1 and `1.922×` vs. `PFFFT` on EPYC 7763 (`+sse4.2` runtime AVX2).
+- **x86-64 Interleaved `f32x8` `N = 64` Codelet (`l1_codelets/order6_interleaved.rs`)**: Operates directly on 4 interleaved complex values per YMM register (`4×4×4` DIF radix-4, canonicalized exact `0.0` twiddles, zero `AoS ↔ AoSoA` repack), raising vector efficiency `eta_vec` from `0.530` to `0.619` and delivering `+35–38%` on AMD Zen 1 and `1.922×` vs. `PFFFT` on EPYC 7763 (`+sse4.2` runtime AVX2, PR #30 CI run; archived CI CSVs reflect PR #29 run `48926885043`).
 - **AArch64 `KB = 2` & L1D-Safe Stockham**: Untwiddled `Radix16FirstPass` removes one memory pass within AArch64's 32 NEON registers (`peak_stack = 960 B <= 1024 B`), while `KB = 2` unrolling in `radix4_aosoa` hides 4-cycle `fmla`/`fmls` latency with zero spills (`x86_64` stays at `KB = 1` for its 16 YMM registers).
 - **256-Bit AVX2 Stockham & Bailey 4-Step**: Hardened `±256 B` 16-slot workspace coloring with quadrant guards (`radix256/stockham.rs`) plus `+64 B` quadrant read-stride padding (`use_stockham_quad_pad`) mitigate 4K-aliasing on AMD Zen (`+3.7%..+7.9%` vs. `PFFFT`/`zldsp_fft` at `CFFT f64 4k..32k`), while L1d-bounded 256-bit Bailey (`B = 1`/`2`, zero-spill `Radix4` vertical schedule) handles large sizes cleanly.
 
