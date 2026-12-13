@@ -322,7 +322,7 @@ def audit_bailey_65536(bin_path: Path, dtype: str, stimulus: str = "multitone", 
             x_mp.append(mp.mpc(mp.mpf(re_q), mp.mpf(im_q)))
 
     raw_in = b"".join(struct.pack(fmt, re) + struct.pack(fmt, im) for re, im in inp_q)
-    raw_out = run_rust_oracle_dump(bin_path, "cfft", dtype, order, raw_in)
+    raw_out = run_rust_oracle_dump(bin_path, "cfft", dtype, order, raw_in, level=level)
     fwd_bytes = n * 2 * elem_bytes
     fwd_raw = raw_out[:fwd_bytes]
     rt_raw = raw_out[fwd_bytes : 2 * fwd_bytes]
@@ -410,31 +410,59 @@ def main() -> int:
         bin_path = repo_root / "target" / "release" / "examples" / "oracle_dump"
 
     cases = [
+        ("cfft", "f32", 0),
+        ("cfft", "f32", 1),
+        ("cfft", "f32", 2),
+        ("cfft", "f32", 3),
+        ("cfft", "f32", 4),
+        ("cfft", "f32", 5),
         ("cfft", "f32", 6),
         ("cfft", "f32", 7),
         ("cfft", "f32", 8),
         ("cfft", "f32", 9),
         ("cfft", "f32", 10),
         ("cfft", "f32", 12),
+        ("cfft", "f64", 0),
+        ("cfft", "f64", 1),
+        ("cfft", "f64", 2),
+        ("cfft", "f64", 3),
+        ("cfft", "f64", 4),
+        ("cfft", "f64", 5),
         ("cfft", "f64", 6),
         ("cfft", "f64", 7),
         ("cfft", "f64", 8),
         ("cfft", "f64", 9),
         ("cfft", "f64", 10),
         ("cfft", "f64", 12),
+        ("rfft", "f32", 1),
+        ("rfft", "f32", 2),
+        ("rfft", "f32", 3),
+        ("rfft", "f32", 4),
+        ("rfft", "f32", 5),
         ("rfft", "f32", 6),
         ("rfft", "f32", 7),
+        ("rfft_cb", "f32", 7),
+        ("rfft", "f32", 8),
+        ("rfft", "f32", 9),
         ("rfft", "f32", 10),
         ("rfft", "f32", 11),
+        ("rfft", "f64", 1),
+        ("rfft", "f64", 2),
+        ("rfft", "f64", 3),
+        ("rfft", "f64", 4),
+        ("rfft", "f64", 5),
         ("rfft", "f64", 6),
         ("rfft", "f64", 7),
+        ("rfft_cb", "f64", 7),
+        ("rfft", "f64", 8),
+        ("rfft", "f64", 9),
         ("rfft", "f64", 10),
         ("rfft", "f64", 11),
     ]
 
     print(f"# verify_oracle_mpmath: level={args.level}")
-    print(f"{'Kind':<6} {'Type':<4} {'N':>6} | {'SNR_fwd (dB)':>13} | {'SNR_rt (dB)':>12} | {'Parseval err':>13} | Status")
-    print("-" * 78)
+    print(f"{'Kind':<8} {'Type':<4} {'N':>6} | {'SNR_fwd (dB)':>13} | {'SNR_rt (dB)':>12} | {'Parseval err':>13} | Status")
+    print("-" * 80)
     failed = False
     for kind, dtype, order in cases:
         snr_fwd, snr_rt, pars = audit_case(bin_path, kind, dtype, order, level=args.level)
@@ -445,7 +473,7 @@ def main() -> int:
         status = "PASS" if ok else "FAIL"
         if not ok:
             failed = True
-        print(f"{kind:<6} {dtype:<4} {1 << order:>6} | {snr_fwd:>13.2f} | {snr_rt:>12.2f} | {pars:>13.3e} | {status}")
+        print(f"{kind:<8} {dtype:<4} {1 << order:>6} | {snr_fwd:>13.2f} | {snr_rt:>12.2f} | {pars:>13.3e} | {status}")
 
     # Bailey 4-Step N=65536 (f32 & f64): exact 169-bit DFT over quantized input (multi-tone + bit-exact dyadic)
     backend = "gmpy2" if gmpy2 is not None else "mpmath"
@@ -460,18 +488,18 @@ def main() -> int:
             status = "PASS" if ok else "FAIL"
             if not ok:
                 failed = True
-            print(f"{label:<6} {dtype:<4} {65536:>6} | {snr_fwd:>13.2f} | {snr_rt:>12.2f} | {pars:>13.3e} | {status}")
+            print(f"{label:<8} {dtype:<4} {65536:>6} | {snr_fwd:>13.2f} | {snr_rt:>12.2f} | {pars:>13.3e} | {status}")
 
     # Unordered RFFT + zconvolve_accumulate circular convolution against 169-bit mpmath
     for dtype in ("f32", "f64"):
         min_conv = 120.0 if dtype == "f32" else 290.0
-        for order in (6, 7, 10, 11):
+        for order in (4, 6, 7, 8, 10, 11):
             snr_conv = audit_rfft_uconv(bin_path, dtype, order, level=args.level)
             ok = snr_conv >= min_conv
             status = "PASS" if ok else "FAIL"
             if not ok:
                 failed = True
-            print(f"{'uconv':<6} {dtype:<4} {1 << order:>6} | {snr_conv:>13.2f} | {'--':>12} | {'--':>13} | {status}")
+            print(f"{'uconv':<8} {dtype:<4} {1 << order:>6} | {snr_conv:>13.2f} | {'--':>12} | {'--':>13} | {status}")
 
     if failed:
         print("ERROR: 128-bit mpmath metrological oracle FAILED", file=sys.stderr)

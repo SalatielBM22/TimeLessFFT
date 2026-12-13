@@ -6,13 +6,40 @@
 //! Raw IEEE-754 binary I/O harness for the >=128-bit Python `mpmath` oracle
 //! (`scripts/verify_oracle_mpmath.py`).
 //!
-//! Usage: `oracle_dump <cfft|rfft|rfft_uconv> <f32|f64> <order> [auto|sse42|fallback]`
+//! Usage: `oracle_dump <cfft|rfft|rfft_cb|rfft_uconv> <f32|f64> <order> [auto|sse42|fallback]`
 //! Reads exact little-endian input samples from stdin and writes exact little-endian
 //! `[forward_out][roundtrip_out]` bytes to stdout with zero decimal rounding.
 
 use std::env;
 use std::io::{self, Read, Write};
-use timeless_fft::{Cfft, Complex, Level, Rfft, detect_level};
+use timeless_fft::{Cfft, Complex, Level, PlanMode, Rfft, Wisdom, detect_level};
+
+fn active_simd_width_bits(level: Level) -> u16 {
+    if level.is_fallback() {
+        return 64;
+    }
+    #[cfg(target_arch = "x86_64")]
+    {
+        if level.as_avx512().is_some() {
+            return 512;
+        }
+        if level.as_avx2().is_some() {
+            return 256;
+        }
+        return 128;
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        128
+    }
+}
+
+fn make_cfft_backed_rfft_wisdom(dtype: &str, order: usize, level: Level) -> Wisdom {
+    let fp = Wisdom::new().arch_fingerprint().to_string();
+    let width = active_simd_width_bits(level);
+    let text = format!("timeless-fft-wisdom-v1\narch {fp}\nrfft {dtype} {order} {width} cfft-backed\n");
+    Wisdom::from_text(&text).expect("valid cfft-backed wisdom")
+}
 
 fn read_all_stdin() -> Vec<u8> {
     let mut buf = Vec::new();
@@ -84,7 +111,7 @@ fn run_cfft_f64(order: usize, raw: &[u8], level: Level) {
     io::stdout().write_all(&out).expect("stdout write failed");
 }
 
-fn run_rfft_f32(order: usize, raw: &[u8], level: Level) {
+fn run_rfft_f32(order: usize, raw: &[u8], level: Level, force_cfft_backed: bool) {
     let n = 1usize << order;
     assert_eq!(raw.len(), n * 4, "expected {} bytes for RFFT f32", n * 4);
     let inp: Vec<f32> = raw
@@ -93,7 +120,15 @@ fn run_rfft_f32(order: usize, raw: &[u8], level: Level) {
         .iter()
         .map(|&c| f32::from_le_bytes(c))
         .collect();
-    let mut rfft = Rfft::<f32>::with_level(order, level);
+    let mut rfft = if force_cfft_backed {
+        let mut w = make_cfft_backed_rfft_wisdom("f32", order, level);
+        let plan = Rfft::<f32>::try_with_plan(order, level, PlanMode::Deterministic, Some(&mut w))
+            .expect("valid cfft-backed Rfft<f32>");
+        assert_eq!(plan.selected_schedule_name(), "cfft-backed");
+        plan
+    } else {
+        Rfft::<f32>::with_level(order, level)
+    };
     let spec_len = rfft.spectrum_size();
     let mut fwd = vec![Complex::default(); spec_len];
     let mut rt = vec![0.0f32; n];
@@ -111,7 +146,7 @@ fn run_rfft_f32(order: usize, raw: &[u8], level: Level) {
     io::stdout().write_all(&out).expect("stdout write failed");
 }
 
-fn run_rfft_f64(order: usize, raw: &[u8], level: Level) {
+fn run_rfft_f64(order: usize, raw: &[u8], level: Level, force_cfft_backed: bool) {
     let n = 1usize << order;
     assert_eq!(raw.len(), n * 8, "expected {} bytes for RFFT f64", n * 8);
     let inp: Vec<f64> = raw
@@ -120,7 +155,15 @@ fn run_rfft_f64(order: usize, raw: &[u8], level: Level) {
         .iter()
         .map(|&c| f64::from_le_bytes(c))
         .collect();
-    let mut rfft = Rfft::<f64>::with_level(order, level);
+    let mut rfft = if force_cfft_backed {
+        let mut w = make_cfft_backed_rfft_wisdom("f64", order, level);
+        let plan = Rfft::<f64>::try_with_plan(order, level, PlanMode::Deterministic, Some(&mut w))
+            .expect("valid cfft-backed Rfft<f64>");
+        assert_eq!(plan.selected_schedule_name(), "cfft-backed");
+        plan
+    } else {
+        Rfft::<f64>::with_level(order, level)
+    };
     let spec_len = rfft.spectrum_size();
     let mut fwd = vec![Complex::default(); spec_len];
     let mut rt = vec![0.0f64; n];
@@ -245,7 +288,7 @@ fn main() {
     let args: Vec<String> = env::args().collect();
     assert!(
         args.len() == 4 || args.len() == 5,
-        "Usage: oracle_dump <cfft|rfft|rfft_uconv> <f32|f64> <order> [auto|sse42|fallback]"
+        "Usage: oracle_dump <cfft|rfft|rfft_cb|rfft_uconv> <f32|f64> <order> [auto|sse42|fallback]"
     );
     let kind = args[1].as_str();
     let dtype = args[2].as_str();
@@ -256,8 +299,10 @@ fn main() {
     match (kind, dtype) {
         ("cfft", "f32") => run_cfft_f32(order, &raw, level),
         ("cfft", "f64") => run_cfft_f64(order, &raw, level),
-        ("rfft", "f32") => run_rfft_f32(order, &raw, level),
-        ("rfft", "f64") => run_rfft_f64(order, &raw, level),
+        ("rfft", "f32") => run_rfft_f32(order, &raw, level, false),
+        ("rfft", "f64") => run_rfft_f64(order, &raw, level, false),
+        ("rfft_cb", "f32") => run_rfft_f32(order, &raw, level, true),
+        ("rfft_cb", "f64") => run_rfft_f64(order, &raw, level, true),
         ("rfft_uconv", "f32") => run_rfft_uconv_f32(order, &raw, level),
         ("rfft_uconv", "f64") => run_rfft_uconv_f64(order, &raw, level),
         _ => panic!("unsupported combination: {} {}", kind, dtype),
