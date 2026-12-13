@@ -37,7 +37,8 @@ fn active_simd_width_bits(level: Level) -> u16 {
 fn make_cfft_backed_rfft_wisdom(dtype: &str, order: usize, level: Level) -> Wisdom {
     let fp = Wisdom::new().arch_fingerprint().to_string();
     let width = active_simd_width_bits(level);
-    let text = format!("timeless-fft-wisdom-v1\narch {fp}\nrfft {dtype} {order} {width} cfft-backed\n");
+    let text =
+        format!("timeless-fft-wisdom-v1\narch {fp}\nrfft {dtype} {order} {width} cfft-backed\n");
     Wisdom::from_text(&text).expect("valid cfft-backed wisdom")
 }
 

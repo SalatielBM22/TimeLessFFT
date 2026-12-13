@@ -284,7 +284,10 @@ mod tests {
             assert!(plan_vert_stages(1, policy).is_empty());
             for order in 2..=13 {
                 let stages = plan_vert_stages(order, policy);
-                assert!(!stages.is_empty(), "empty stages for order={order} {policy:?}");
+                assert!(
+                    !stages.is_empty(),
+                    "empty stages for order={order} {policy:?}"
+                );
                 let mut prod = 1usize;
                 for (idx, &st) in stages.iter().enumerate() {
                     if cfg!(target_arch = "x86_64") {
