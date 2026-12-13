@@ -1014,3 +1014,89 @@ fn test_adversarial_subnormal_and_algebraic_invariants() {
         );
     }
 }
+
+#[test]
+fn test_rfft_convolve_ignores_unused_dc_and_nyquist_imag_nan_inf() {
+    for &order in &[4usize, 6, 8, 16] {
+        let n = 1usize << order;
+        let bins = n / 2 + 1;
+
+        // f32: AoS and SoA
+        let x32: Vec<f32> = (0..n).map(|i| ((i as f32) * 0.13).sin()).collect();
+        let mut r32 = Rfft::<f32>::new(order);
+        let h_clean = vec![Complex::new(1.0f32, 0.0f32); bins];
+        let mut out_clean = vec![0.0f32; n];
+        r32.convolve_aos(&x32, &h_clean, &mut out_clean);
+
+        for &bad_im in &[f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let mut h_aos = h_clean.clone();
+            h_aos[0].im = bad_im;
+            h_aos[bins - 1].im = bad_im;
+            let mut out_aos = vec![0.0f32; n];
+            r32.convolve_aos(&x32, &h_aos, &mut out_aos);
+            assert!(
+                out_aos.iter().all(|v| v.is_finite()),
+                "Rfft<f32> convolve_aos order={order} poisoned by DC/Nyq Im={bad_im}"
+            );
+            let max_d = out_clean
+                .iter()
+                .zip(&out_aos)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0f32, f32::max);
+            assert!(
+                max_d == 0.0,
+                "Rfft<f32> convolve_aos order={order} diverged for DC/Nyq Im={bad_im}: max_d={max_d}"
+            );
+
+            let h_re = vec![1.0f32; bins];
+            let mut h_im = vec![0.0f32; bins];
+            h_im[0] = bad_im;
+            h_im[bins - 1] = bad_im;
+            let mut out_soa = vec![0.0f32; n];
+            r32.convolve_soa(&x32, &h_re, &h_im, &mut out_soa);
+            assert!(
+                out_soa.iter().all(|v| v.is_finite()),
+                "Rfft<f32> convolve_soa order={order} poisoned by DC/Nyq Im={bad_im}"
+            );
+            let max_ds = out_clean
+                .iter()
+                .zip(&out_soa)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0f32, f32::max);
+            assert!(
+                max_ds == 0.0,
+                "Rfft<f32> convolve_soa order={order} diverged for DC/Nyq Im={bad_im}: max_ds={max_ds}"
+            );
+        }
+
+        // f64: AoS and SoA
+        let x64: Vec<f64> = (0..n).map(|i| ((i as f64) * 0.13).sin()).collect();
+        let mut r64 = Rfft::<f64>::new(order);
+        let h64_clean = vec![Complex::new(1.0f64, 0.0f64); bins];
+        let mut out64_clean = vec![0.0f64; n];
+        r64.convolve_aos(&x64, &h64_clean, &mut out64_clean);
+
+        for &bad_im in &[f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut h_aos = h64_clean.clone();
+            h_aos[0].im = bad_im;
+            h_aos[bins - 1].im = bad_im;
+            let mut out_aos = vec![0.0f64; n];
+            r64.convolve_aos(&x64, &h_aos, &mut out_aos);
+            assert!(
+                out_aos.iter().all(|v| v.is_finite()),
+                "Rfft<f64> convolve_aos order={order} poisoned by DC/Nyq Im={bad_im}"
+            );
+
+            let h_re = vec![1.0f64; bins];
+            let mut h_im = vec![0.0f64; bins];
+            h_im[0] = bad_im;
+            h_im[bins - 1] = bad_im;
+            let mut out_soa = vec![0.0f64; n];
+            r64.convolve_soa(&x64, &h_re, &h_im, &mut out_soa);
+            assert!(
+                out_soa.iter().all(|v| v.is_finite()),
+                "Rfft<f64> convolve_soa order={order} poisoned by DC/Nyq Im={bad_im}"
+            );
+        }
+    }
+}
