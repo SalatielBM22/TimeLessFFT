@@ -15,12 +15,15 @@
 //! Reuses the build-time `FFTL.jl` pending-phase symbolic `R8` and `R16` butterflies
 //! (`crate::codelets`) with zero `unsafe` and zero inner-loop bounds checks.
 
+mod first_pass;
+mod last_pass;
 mod rfft_fused;
 mod stockham;
 
+pub(crate) use first_pass::{radix4_first_256_inner, radix8_first_256_inner};
+pub(crate) use last_pass::radix4_last_256_inner;
 pub(crate) use rfft_fused::execute_stockham_cfft_256_rfft_fused;
 pub(crate) use stockham::{
-    complex_in_addr, complex_out_addr, execute_stockham_cfft_256, radix4_first_256_inner,
-    radix4_last_256_inner, radix4_stage_256_inner, radix8_first_256_inner, radix8_stage_256,
-    split_colored_cfft_workspace,
+    complex_in_addr, complex_out_addr, execute_stockham_cfft_256, radix4_stage_256_inner,
+    radix8_stage_256, split_colored_cfft_workspace,
 };

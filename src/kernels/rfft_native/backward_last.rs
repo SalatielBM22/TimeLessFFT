@@ -500,22 +500,17 @@ pub(super) fn radb8_last<S: Simd, F: Float, V: SimdVec<S, F>>(
         .zip(p5_s.chunks_exact(w))
         .zip(p6_s.chunks_exact(w))
         .zip(p7_s.chunks_exact(w));
-    let out_a = x0_s
-        .chunks_exact_mut(w)
-        .zip(x1_s.chunks_exact_mut(w))
-        .zip(x2_s.chunks_exact_mut(w))
-        .zip(x3_s.chunks_exact_mut(w));
-    let out_b = x4_s
-        .chunks_exact_mut(w)
-        .zip(x5_s.chunks_exact_mut(w))
-        .zip(x6_s.chunks_exact_mut(w))
-        .zip(x7_s.chunks_exact_mut(w));
 
-    for ((in_a, in_b), (out_a, out_b)) in in_a.zip(in_b).zip(out_a.zip(out_b)) {
+    // Exact `l1_in`-long outputs + one `end <= l1_in` guard prove every store (#63; a 16-way zip
+    // lost the chunk lengths once inlined into the large dispatch closures).
+    let mut off = 0usize;
+    for (in_a, in_b) in in_a.zip(in_b) {
+        let end = off + w;
+        if end > l1_in {
+            break;
+        }
         let (((p0c, p1c), p2c), p3c) = in_a;
         let (((p4c, p5c), p6c), p7c) = in_b;
-        let (((x0c, x1c), x2c), x3c) = out_a;
-        let (((x4c, x5c), x6c), x7c) = out_b;
 
         let p0 = V::load_slice(simd, p0c);
         let p4 = V::load_slice(simd, p4c);
@@ -543,13 +538,14 @@ pub(super) fn radb8_last<S: Simd, F: Float, V: SimdVec<S, F>>(
         let d1 = u - v;
         let d3 = u + v;
 
-        (s0 + d0).store_slice_at(x0c);
-        (s0 - d0).store_slice_at(x4c);
-        (s2 - d2).store_slice_at(x2c);
-        (s2 + d2).store_slice_at(x6c);
-        (s1 + d1).store_slice_at(x1c);
-        (s1 - d1).store_slice_at(x5c);
-        (s3 - d3).store_slice_at(x3c);
-        (s3 + d3).store_slice_at(x7c);
+        (s0 + d0).store(x0_s, off);
+        (s0 - d0).store(x4_s, off);
+        (s2 - d2).store(x2_s, off);
+        (s2 + d2).store(x6_s, off);
+        (s1 + d1).store(x1_s, off);
+        (s1 - d1).store(x5_s, off);
+        (s3 - d3).store(x3_s, off);
+        (s3 + d3).store(x7_s, off);
+        off = end;
     }
 }

@@ -95,22 +95,17 @@ pub(super) fn radf8_first<S: Simd, F: Float, V: SimdVec<S, F>>(
         .zip(x5_s.chunks_exact(w))
         .zip(x6_s.chunks_exact(w))
         .zip(x7_s.chunks_exact(w));
-    let out_a = d0_s
-        .chunks_exact_mut(w)
-        .zip(d1_s.chunks_exact_mut(w))
-        .zip(d2_s.chunks_exact_mut(w))
-        .zip(d3_s.chunks_exact_mut(w));
-    let out_b = d4_s
-        .chunks_exact_mut(w)
-        .zip(d5_s.chunks_exact_mut(w))
-        .zip(d6_s.chunks_exact_mut(w))
-        .zip(d7_s.chunks_exact_mut(w));
 
-    for ((in_a, in_b), (out_a, out_b)) in in_a.zip(in_b).zip(out_a.zip(out_b)) {
+    // Exact `l1_out`-long outputs + one `end <= l1_out` guard prove every store (#63; a 16-way zip
+    // lost the chunk lengths once inlined into the large dispatch closures).
+    let mut off = 0usize;
+    for (in_a, in_b) in in_a.zip(in_b) {
+        let end = off + w;
+        if end > l1_out {
+            break;
+        }
         let (((x0c, x1c), x2c), x3c) = in_a;
         let (((x4c, x5c), x6c), x7c) = in_b;
-        let (((d0c, d1c), d2c), d3c) = out_a;
-        let (((d4c, d5c), d6c), d7c) = out_b;
 
         let x0 = V::load_slice(simd, x0c);
         let x4 = V::load_slice(simd, x4c);
@@ -138,18 +133,19 @@ pub(super) fn radf8_first<S: Simd, F: Float, V: SimdVec<S, F>>(
         let o0 = s1 + s3;
         let o2_neg = s3 - s1;
 
-        (e0 + o0).store_slice_at(d0c);
-        (e0 - o0).store_slice_at(d4c);
-        e2.store_slice_at(d2c);
-        o2_neg.store_slice_at(d6c);
+        (e0 + o0).store(d0_s, off);
+        (e0 - o0).store(d4_s, off);
+        e2.store(d2_s, off);
+        o2_neg.store(d6_s, off);
 
         let u = (d1 + d3) * h;
         let v = (d3 - d1) * h;
 
-        (d0 + u).store_slice_at(d1c);
-        (d2 + v).store_slice_at(d5c);
-        (d0 - u).store_slice_at(d3c);
-        (v - d2).store_slice_at(d7c);
+        (d0 + u).store(d1_s, off);
+        (d2 + v).store(d5_s, off);
+        (d0 - u).store(d3_s, off);
+        (v - d2).store(d7_s, off);
+        off = end;
     }
 }
 

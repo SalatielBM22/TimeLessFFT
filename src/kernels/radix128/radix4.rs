@@ -3,6 +3,7 @@
 
 use fearless_simd::Simd;
 
+use crate::kernels::split::{parts, parts_mut};
 use crate::simd::{FloatSimd, SimdVec};
 use crate::types::{ComplexIn, ComplexOut};
 
@@ -27,22 +28,26 @@ pub(crate) fn radix4_aosoa<S: Simd, F: FloatSimd<S>>(
     let pair = lanes << 1;
     let w_step = lanes * 6;
 
-    let (q0, rest) = in_aosoa[..n << 1].split_at(half_n);
-    let (q1, rest) = rest.split_at(half_n);
-    let (q2, q3) = rest.split_at(half_n);
-    let out_slice = &mut out_aosoa[..n << 1];
-    let w_slice = &w[..(width / lanes) * w_step];
+    // Total splits (#63): inlined into dynamic stage loops, so these run on a loop cycle.
+    let (Some([q0, q1, q2, q3]), Some(out_slice), Some(w_slice)) = (
+        parts::<4, _>(in_aosoa, half_n),
+        out_aosoa.get_mut(..n << 1),
+        w.get(..(width / lanes) * w_step),
+    ) else {
+        return;
+    };
+    let dw = double_width.max(1);
 
     for ((((b0, b1), b2), b3), out_blk) in q0
-        .chunks_exact(double_width)
-        .zip(q1.chunks_exact(double_width))
-        .zip(q2.chunks_exact(double_width))
-        .zip(q3.chunks_exact(double_width))
-        .zip(out_slice.chunks_exact_mut(oct_width))
+        .chunks_exact(dw)
+        .zip(q1.chunks_exact(dw))
+        .zip(q2.chunks_exact(dw))
+        .zip(q3.chunks_exact(dw))
+        .zip(out_slice.chunks_exact_mut(oct_width.max(1)))
     {
-        let (o0, rest) = out_blk.split_at_mut(double_width);
-        let (o1, rest) = rest.split_at_mut(double_width);
-        let (o2, o3) = rest.split_at_mut(double_width);
+        let Some([o0, o1, o2, o3]) = parts_mut::<4, _>(out_blk, double_width) else {
+            return;
+        };
 
         #[allow(clippy::too_many_arguments)]
         #[inline(always)]
@@ -391,10 +396,14 @@ pub(crate) fn radix4_width4_aosoa<S: Simd, F: FloatSimd<S>>(
 ) {
     let lanes = F::LANES;
     let half_n = n >> 1;
-    let (q0, rest) = in_aosoa[..n << 1].split_at(half_n);
-    let (q1, rest) = rest.split_at(half_n);
-    let (q2, q3) = rest.split_at(half_n);
-    let out_slice = &mut out_aosoa[..n << 1];
+    // Total splits (#63): inlined into dynamic stage loops, so these run on a loop cycle.
+    let (Some([q0, q1, q2, q3]), Some(out_slice), Some(w)) = (
+        parts::<4, _>(in_aosoa, half_n),
+        out_aosoa.get_mut(..n << 1),
+        w.get(..24),
+    ) else {
+        return;
+    };
 
     if lanes == 4 {
         let w1_r = F::Vec::load(simd, w, 0);

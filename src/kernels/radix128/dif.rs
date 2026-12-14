@@ -3,6 +3,7 @@
 
 use fearless_simd::Simd;
 
+use crate::kernels::split::parts_mut;
 use crate::plan::MacroTwiddleStage;
 use crate::simd::{FloatSimd, SimdVec};
 use crate::types::ComplexIn;
@@ -218,10 +219,13 @@ fn radix4_dif_aosoa_block<S: Simd, F: FloatSimd<S>>(
     let pair = lanes << 1;
     let w_step = lanes * 6;
 
-    let (q0, rest) = workspace[..width << 3].split_at_mut(quad);
-    let (q1, rest) = rest.split_at_mut(quad);
-    let (q2, q3) = rest.split_at_mut(quad);
-    let w_slice = &w[..(width / lanes) * w_step];
+    // Total splits (#63): this block runs once per depth-first block, i.e. on a loop cycle.
+    let (Some([q0, q1, q2, q3]), Some(w_slice)) = (
+        parts_mut::<4, _>(workspace, quad),
+        w.get(..(width / lanes) * w_step),
+    ) else {
+        return;
+    };
 
     for ((((c0, c1), c2), c3), wb) in q0
         .chunks_exact_mut(pair)
@@ -315,22 +319,27 @@ fn radix4_dif_aosoa_depth_first_body<S: Simd, F: FloatSimd<S>>(
     stages: &[MacroTwiddleStage],
 ) {
     let sub_n = width << 2;
-    if stages.len() == 1 {
-        let mut block = 0usize;
-        while block < n {
-            radix4_dif_aosoa_block(simd, &mut workspace[(block << 1)..], width, w);
-            block += sub_n;
+    // `n / sub_n` blocks of `sub_n` complex bins (`2 * sub_n` AoSoA scalars) each.
+    let Some(ws) = workspace.get_mut(..n << 1) else {
+        return;
+    };
+    let blocks = ws.chunks_exact_mut((sub_n << 1).max(1));
+    let Some((stage, rest_stages)) = stages.split_first() else {
+        return;
+    };
+    if rest_stages.is_empty() {
+        for block_ws in blocks {
+            radix4_dif_aosoa_block(simd, block_ws, width, w);
         }
         return;
     }
 
     let next_width = width >> 2;
-    let next_w = &w[stages[0].w_stride..];
-    let mut block = 0usize;
-    while block < n {
-        let block_ws = &mut workspace[(block << 1)..((block + sub_n) << 1)];
+    let Some(next_w) = w.get(stage.w_stride..) else {
+        return;
+    };
+    for block_ws in blocks {
         radix4_dif_aosoa_block(simd, block_ws, width, w);
-        radix4_dif_aosoa_depth_first(simd, block_ws, sub_n, next_width, next_w, &stages[1..]);
-        block += sub_n;
+        radix4_dif_aosoa_depth_first(simd, block_ws, sub_n, next_width, next_w, rest_stages);
     }
 }

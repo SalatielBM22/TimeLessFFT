@@ -171,6 +171,13 @@ pub(crate) fn execute_cfft_order_4<const IS_FORWARD: bool, S: Simd, F: FloatSimd
                 i += lanes;
             }
 
+            // Exact-length views (#63): the `i` loop is 1-2 trips, so offsets are provable.
+            let (Some(w_r), Some(w_i), Some(mut output)) =
+                (w_r.get(..12), w_i.get(..12), output.sub_mut(0, 16))
+            else {
+                return;
+            };
+            let output = &mut output;
             let mut i = 0;
             while i < 4 {
                 let r1 = F::Vec::load(simd, &tmp_r, 4 + i);

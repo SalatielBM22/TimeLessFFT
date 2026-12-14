@@ -3,6 +3,7 @@
 
 use fearless_simd::Simd;
 
+use crate::kernels::split::tail;
 use crate::simd::{FloatSimd, SimdVec};
 use crate::types::{Complex, Float};
 
@@ -113,12 +114,14 @@ fn radf4_last_unordered<S: Simd, F: Float, V: NativeRfftVec<S, F>>(
         tail_out[2] = p[0] - u;
         tail_out[3] = p[2] + v_neg;
     }
-    for (t_idx, (k, dst8)) in (1 + n_vec * w..half_m)
+    let tail_ws = tail(last_w, tail_w_off).as_chunks::<6>().0.iter();
+    for ((k, dst8), tw) in (1 + n_vec * w..half_m)
         .zip(tail_out[4..].as_chunks_mut::<8>().0.iter_mut())
-        .enumerate()
+        .zip(tail_ws)
     {
-        let tw = &last_w[tail_w_off + t_idx * 6..tail_w_off + t_idx * 6 + 6];
-        let (y0, y1, y2, y3) = radf4_last_scalar_bin(src, m, k, tw);
+        let Some([y0, y1, y2, y3]) = radf4_last_scalar_bin(src, m, k, tw) else {
+            break;
+        };
         dst8[0] = y0.re;
         dst8[1] = y0.im;
         dst8[2] = y1.re;

@@ -226,6 +226,76 @@ impl<'a, F: Copy> ComplexOut<'a, F> {
     }
 }
 
+impl<'a, F> ComplexOut<'a, F> {
+    /// `len` bins from bin `start` as a sub-view, or `None` if out of range (never panics).
+    #[inline(always)]
+    pub(crate) fn sub_mut(&mut self, start: usize, len: usize) -> Option<ComplexOut<'_, F>> {
+        let end = start.checked_add(len)?;
+        Some(match self {
+            Self::AoS(s) => ComplexOut::AoS(s.get_mut(start..end)?),
+            Self::SoA(re, im) => ComplexOut::SoA(re.get_mut(start..end)?, im.get_mut(start..end)?),
+            Self::Interleaved(s) => {
+                ComplexOut::Interleaved(s.get_mut(start.checked_mul(2)?..end.checked_mul(2)?)?)
+            }
+        })
+    }
+
+    /// Reborrows the view for a shorter lifetime.
+    #[inline(always)]
+    pub(crate) fn reborrow(&mut self) -> ComplexOut<'_, F> {
+        match self {
+            Self::AoS(s) => ComplexOut::AoS(s),
+            Self::SoA(re, im) => ComplexOut::SoA(re, im),
+            Self::Interleaved(s) => ComplexOut::Interleaved(s),
+        }
+    }
+
+    /// Disjoint sub-views of exactly `bins` bins each (remainder dropped), like `chunks_exact_mut`.
+    /// `bins` is clamped to at least 1, so this never panics.
+    #[inline(always)]
+    pub(crate) fn into_chunks_exact(self, bins: usize) -> ComplexOutChunks<'a, F> {
+        let bins = bins.max(1);
+        match self {
+            Self::AoS(s) => ComplexOutChunks::AoS(s.chunks_exact_mut(bins)),
+            Self::SoA(re, im) => {
+                ComplexOutChunks::SoA(re.chunks_exact_mut(bins), im.chunks_exact_mut(bins))
+            }
+            Self::Interleaved(s) => {
+                ComplexOutChunks::Interleaved(s.chunks_exact_mut((2 * bins).max(2)))
+            }
+        }
+    }
+
+    /// [`Self::into_chunks_exact`] on a reborrow.
+    #[inline(always)]
+    pub(crate) fn chunks_exact_mut(&mut self, bins: usize) -> ComplexOutChunks<'_, F> {
+        self.reborrow().into_chunks_exact(bins)
+    }
+}
+
+/// Iterator of [`ComplexOut::into_chunks_exact`].
+pub(crate) enum ComplexOutChunks<'a, F> {
+    AoS(core::slice::ChunksExactMut<'a, Complex<F>>),
+    SoA(
+        core::slice::ChunksExactMut<'a, F>,
+        core::slice::ChunksExactMut<'a, F>,
+    ),
+    Interleaved(core::slice::ChunksExactMut<'a, F>),
+}
+
+impl<'a, F> Iterator for ComplexOutChunks<'a, F> {
+    type Item = ComplexOut<'a, F>;
+
+    #[inline(always)]
+    fn next(&mut self) -> Option<ComplexOut<'a, F>> {
+        match self {
+            Self::AoS(it) => it.next().map(ComplexOut::AoS),
+            Self::SoA(re, im) => Some(ComplexOut::SoA(re.next()?, im.next()?)),
+            Self::Interleaved(it) => it.next().map(ComplexOut::Interleaved),
+        }
+    }
+}
+
 pub(crate) mod sealed {
     use super::Complex;
 

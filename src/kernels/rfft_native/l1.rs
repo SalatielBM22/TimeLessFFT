@@ -3,6 +3,7 @@
 
 use fearless_simd::Simd;
 
+use crate::kernels::split::tail;
 use crate::simd::{FloatSimd, SimdVec};
 use crate::types::{ComplexIn, ComplexOut, Float};
 
@@ -643,7 +644,7 @@ where
 
     for &w_off in plan.mid_offsets.iter().rev() {
         m /= 4;
-        let stage_w = &plan.mid_w[w_off..];
+        let stage_w = tail(&plan.mid_w, w_off);
         let (src, dst) = if in_buf0 {
             (&buf0[..], &mut buf1[..])
         } else {

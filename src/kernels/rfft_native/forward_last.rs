@@ -3,6 +3,7 @@
 
 use fearless_simd::Simd;
 
+use crate::kernels::split::{seg, tail};
 use crate::simd::{ComplexSlot, SlotVec};
 use crate::types::{Complex, ComplexOut, Float};
 
@@ -43,18 +44,19 @@ pub(super) fn radf4_last_scalar_planes<F: Float>(
     )
 }
 
-/// Scalar helper for `radf4_last` tail bins (`k in 1 + n_vec * W .. m / 2`).
+/// Scalar helper for `radf4_last` tail bins (`k in 1 + n_vec * W .. m / 2`); `None` if out of range.
 #[inline(always)]
 pub(super) fn radf4_last_scalar_bin<F: Float>(
     src: &[F],
     m: usize,
     k: usize,
     tw: &[F],
-) -> (Complex<F>, Complex<F>, Complex<F>, Complex<F>) {
+) -> Option<[Complex<F>; 4]> {
+    // Total (#63): called from the scalar tail loops.
     let half_m = m / 2;
-    let re = &src[4 * k..4 * k + 4];
-    let im = &src[4 * (half_m + k)..4 * (half_m + k) + 4];
-    radf4_last_scalar_planes(re, im, tw)
+    let re = seg(src, 4 * k, 4).first_chunk::<4>()?;
+    let im = seg(src, 4 * (half_m + k), 4).first_chunk::<4>()?;
+    Some(radf4_last_scalar_planes(re, im, tw).into())
 }
 
 /// Final `radf4_last` stage (`l1 = 4 -> 1`, `m = n / 4`) writing directly to `ComplexOut::{AoS, Interleaved, SoA}`.
@@ -107,9 +109,8 @@ pub(super) fn radf4_last<S: Simd, F: Float, V: NativeRfftVec<S, F>>(
             let out = &mut out[..=2 * m];
             let src = &src[..4 * m];
 
-            for b in 0..n_vec {
+            for (b, tw) in (0..n_vec).zip(last_w.chunks_exact(6 * w)) {
                 let k = 1 + b * w;
-                let tw = &last_w[b * 6 * w..(b + 1) * 6 * w];
                 let (c0r, c1r, c2r, c3r) = V::load_4x_transposed(simd, &src[4 * k..4 * (k + w)]);
                 let (c0i, c1i, c2i, c3i) =
                     V::load_4x_transposed(simd, &src[4 * (half_m + k)..4 * (half_m + k + w)]);
@@ -152,9 +153,15 @@ pub(super) fn radf4_last<S: Simd, F: Float, V: NativeRfftVec<S, F>>(
                 (br + di).store_slots(bi - dr, &mut out[m + k..m + k + w]);
             }
 
-            for (t_idx, k) in (1 + n_vec * w..half_m).enumerate() {
-                let tw = &last_w[tail_w_off + t_idx * 6..tail_w_off + t_idx * 6 + 6];
-                let (y0, y1, y2, y3) = radf4_last_scalar_bin(src, m, k, tw);
+            for (tw, k) in tail(last_w, tail_w_off)
+                .as_chunks::<6>()
+                .0
+                .iter()
+                .zip(1 + n_vec * w..half_m)
+            {
+                let Some([y0, y1, y2, y3]) = radf4_last_scalar_bin(src, m, k, tw) else {
+                    break;
+                };
                 out[k] = ComplexSlot::from_complex(y0);
                 out[m - k] = ComplexSlot::from_complex(y1);
                 out[m + k] = ComplexSlot::from_complex(y2);
@@ -180,9 +187,8 @@ pub(super) fn radf4_last<S: Simd, F: Float, V: NativeRfftVec<S, F>>(
             let out_im = &mut out_im[..=2 * m];
             let src = &src[..4 * m];
 
-            for b in 0..n_vec {
+            for (b, tw) in (0..n_vec).zip(last_w.chunks_exact(6 * w)) {
                 let k = 1 + b * w;
-                let tw = &last_w[b * 6 * w..(b + 1) * 6 * w];
                 let (c0r, c1r, c2r, c3r) = V::load_4x_transposed(simd, &src[4 * k..4 * (k + w)]);
                 let (c0i, c1i, c2i, c3i) =
                     V::load_4x_transposed(simd, &src[4 * (half_m + k)..4 * (half_m + k + w)]);
@@ -226,9 +232,15 @@ pub(super) fn radf4_last<S: Simd, F: Float, V: NativeRfftVec<S, F>>(
                 (bi - dr).store(out_im, m + k);
             }
 
-            for (t_idx, k) in (1 + n_vec * w..half_m).enumerate() {
-                let tw = &last_w[tail_w_off + t_idx * 6..tail_w_off + t_idx * 6 + 6];
-                let (y0, y1, y2, y3) = radf4_last_scalar_bin(src, m, k, tw);
+            for (tw, k) in tail(last_w, tail_w_off)
+                .as_chunks::<6>()
+                .0
+                .iter()
+                .zip(1 + n_vec * w..half_m)
+            {
+                let Some([y0, y1, y2, y3]) = radf4_last_scalar_bin(src, m, k, tw) else {
+                    break;
+                };
                 out_re[k] = y0.re;
                 out_im[k] = y0.im;
                 out_re[m - k] = y1.re;
