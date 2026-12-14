@@ -61,6 +61,8 @@ impl ArchTuning {
             MicroarchProfile::Aarch64Neon => Self {
                 stockham_256_limit_f32: 15,
                 stockham_256_limit_f64: 16,
+                // #35 H-B3: Bailey from N = 32768 won on Cortex-A78 (f64 +31%) but lost on
+                // Neoverse-N2 (CI, f64 -12..-20%; 1 MiB L2 keeps the hybrid resident): keep 16.
                 bailey_128_start: 16,
                 // H-D3b (#37): native RFFT beat cfft-backed at N = 16k..64k on Cortex-A78
                 // (forward 1.08-1.28x, backward 1.10-1.30x, outside the A/A band).
@@ -79,8 +81,10 @@ impl ArchTuning {
                 stockham_256_limit_f32: 15,
                 stockham_256_limit_f64: 16,
                 bailey_128_start: 16,
-                native_rfft_max_order_f32: 15,
-                native_rfft_max_order_f64: 13,
+                // #35 H-B2a: native RFFT over cfft-backed Bailey(N/2) + unpack at N = 16k..64k
+                // (Zen 1 `PlanMode::Measure`: f64 +27-36%); EPYC verified via CI Compare Bench.
+                native_rfft_max_order_f32: 16,
+                native_rfft_max_order_f64: 16,
                 bailey_vert_policy: BaileyVertPolicy::X86ZeroSpillRadix4,
                 bailey_256_batch: 2,
                 bailey_256_batch_force: false,
@@ -92,8 +96,8 @@ impl ArchTuning {
                 stockham_256_limit_f32: 15,
                 stockham_256_limit_f64: 16,
                 bailey_128_start: 16,
-                native_rfft_max_order_f32: 15,
-                native_rfft_max_order_f64: 13,
+                native_rfft_max_order_f32: 16,
+                native_rfft_max_order_f64: 16,
                 bailey_vert_policy: BaileyVertPolicy::X86ZeroSpillRadix4,
                 bailey_256_batch: 2,
                 bailey_256_batch_force: false,

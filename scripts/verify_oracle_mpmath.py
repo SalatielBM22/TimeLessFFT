@@ -458,11 +458,14 @@ def main() -> int:
         ("rfft", "f64", 9),
         ("rfft", "f64", 10),
         ("rfft", "f64", 11),
-        # Large native RFFT (aarch64 `native_rfft_max_order = 16`, #37); cfft-backed elsewhere
+        # Large native RFFT (`native_rfft_max_order = 16`, aarch64 #37, x86 #35); cfft-backed elsewhere
         ("rfft", "f32", 14),
         ("rfft", "f64", 14),
         ("rfft", "f32", 16),
         ("rfft", "f64", 16),
+        # N = 32768: 256-bit Bailey (x86 f32) / 128-bit hybrid DIF (#35 H-B1/H-B3)
+        ("cfft", "f32", 15),
+        ("cfft", "f64", 15),
     ]
 
     print(f"# verify_oracle_mpmath: level={args.level}")
