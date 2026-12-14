@@ -76,12 +76,14 @@ jobs:
           cargo build --release --example bench
           host="$(rustc -vV | sed -n 's/^host: //p')"
           llvm_objdump="$(rustc --print sysroot)/lib/rustlib/$host/bin/llvm-objdump"
-          "$llvm_objdump" -d --demangle target/release/examples/bench > target/bench.asm
+          # -R: dynamic relocations name x86-64 GOT call targets for --check-hot-calls.
+          "$llvm_objdump" -d -R --demangle target/release/examples/bench > target/bench.asm
           python3 scripts/check_asm.py \
             --arch "${{ matrix.arch }}" \
             --max-stack "${{ matrix.max_stack }}" \
             --check-hot-panics \
             --check-no-alloc \
+            --check-hot-calls \
             ${{ matrix.extra_flags }} \
             target/bench.asm
 

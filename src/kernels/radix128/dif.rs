@@ -293,6 +293,27 @@ pub(crate) fn radix4_dif_aosoa_depth_first<S: Simd, F: FloatSimd<S>>(
     w: &[F],
     stages: &[MacroTwiddleStage],
 ) {
+    // x86-64: the recursion cannot inline into the caller's `vectorize`, so re-enter it or every
+    // fearless_simd op of the body becomes an outlined call (#56). Neon needs no re-entry.
+    if cfg!(target_arch = "x86_64") {
+        simd.vectorize(
+            #[inline(always)]
+            || radix4_dif_aosoa_depth_first_body(simd, workspace, n, width, w, stages),
+        )
+    } else {
+        radix4_dif_aosoa_depth_first_body(simd, workspace, n, width, w, stages)
+    }
+}
+
+#[inline(always)]
+fn radix4_dif_aosoa_depth_first_body<S: Simd, F: FloatSimd<S>>(
+    simd: S,
+    workspace: &mut [F],
+    n: usize,
+    width: usize,
+    w: &[F],
+    stages: &[MacroTwiddleStage],
+) {
     let sub_n = width << 2;
     if stages.len() == 1 {
         let mut block = 0usize;
