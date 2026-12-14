@@ -79,8 +79,10 @@ impl ArchTuning {
                 stockham_256_limit_f32: 15,
                 stockham_256_limit_f64: 16,
                 bailey_128_start: 16,
-                native_rfft_max_order_f32: 15,
-                native_rfft_max_order_f64: 13,
+                // #35 H-B2a: native RFFT over cfft-backed Bailey(N/2) + unpack at N = 16k..64k
+                // (Zen 1 `PlanMode::Measure`: f64 +27-36%); EPYC verified via CI Compare Bench.
+                native_rfft_max_order_f32: 16,
+                native_rfft_max_order_f64: 16,
                 bailey_vert_policy: BaileyVertPolicy::X86ZeroSpillRadix4,
                 bailey_256_batch: 2,
                 bailey_256_batch_force: false,
@@ -92,8 +94,8 @@ impl ArchTuning {
                 stockham_256_limit_f32: 15,
                 stockham_256_limit_f64: 16,
                 bailey_128_start: 16,
-                native_rfft_max_order_f32: 15,
-                native_rfft_max_order_f64: 13,
+                native_rfft_max_order_f32: 16,
+                native_rfft_max_order_f64: 16,
                 bailey_vert_policy: BaileyVertPolicy::X86ZeroSpillRadix4,
                 bailey_256_batch: 2,
                 bailey_256_batch_force: false,
