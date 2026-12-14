@@ -112,9 +112,9 @@ Building directly on PR #29, PR #30 and PR #31 completed modular decomposition, 
 ### 5.4 Post-`v0.1.1` Follow-Ups
 
 - **#37 (open):** CFFT f32 vs. `zldsp_fft` on NEON. Candidates: a safe `ld2` primitive upstream in `fearless_simd`, and a 4-lane `order8` (`N = 256`) codelet.
-- **128-bit schedule candidates in `PlanMode::Measure` / `Wisdom`:** would let hosts like the Cortex-A78 opt into Bailey from `N = 32768` (H-B3 split by microarchitecture).
-- **Fused Bailey RFFT unpack for `N >= 131072`** (H-B2 remainder).
+- **128-bit schedule candidates in `PlanMode::Measure` / `Wisdom` (Issue #59):** would let hosts like the Cortex-A78 opt into Bailey from `N = 32768` (H-B3 split by microarchitecture).
+- **Fused Bailey RFFT unpack for `N >= 131072` (Issue #60):** H-B2 remainder.
 - **`twiddle_transpose_scatter` f32x8:** 73 in-loop spills from 16 live YMM (8×8 re/im tile). Needs x86 hardware to evaluate a re/im split.
-- **RFFT allocation sensitivity:** CI A/A for `RFFT N = 8k..64k` spans `0.70–1.43×` between independently allocated plans (CFFT stays within about `±3%`), pointing to 4K-aliasing in the native RFFT stages.
+- **RFFT allocation sensitivity (Issue #58):** CI A/A for `RFFT N = 8k..64k` spans `0.70–1.43×` between independently allocated plans (CFFT stays within about `±3%`), pointing to 4K-aliasing in the native RFFT stages.
 - **`check_asm` gap (Issue #56):** non-panicking calls inside hot loops are not flagged; the outlined `+sse4.2` scatter closure in H-B1 passed CI.
 - **Headroom:** `order8` f32x8 on `x86-64-v3` sits at `2024 B` of the `2048 B` frame budget. `IntelModern` uses native RFFT up to `16` without Intel-runner evidence in the `v0.1.1` runs.
