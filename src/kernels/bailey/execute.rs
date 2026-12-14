@@ -250,15 +250,11 @@ fn scatter<const IS_FORWARD: bool, const B: usize, S: Simd, F: Float, V: SimdVec
     let (lanes, pair) = (V::LANES, V::LANES << 1);
     let col0 = blk0 * lanes;
     let buf = |bi: usize| cols.get(bi * buf_len..bi * buf_len + c * pair);
-    let mut put = |idx: usize, src: &[F]| {
-        let (vr, vi) = load_pair::<S, F, V>(simd, src);
-        store_complex_checked::<IS_FORWARD, S, F, V>(output, idx, vr, vi)
-    };
     match B {
         1 => {
             let Some(b0) = buf(0) else { return };
             for (k2, s0) in b0.chunks_exact(pair).enumerate() {
-                if !put(k2 * r + col0, s0) {
+                if !put_pair::<IS_FORWARD, S, F, V>(simd, output, k2 * r + col0, s0) {
                     return;
                 }
             }
@@ -269,7 +265,9 @@ fn scatter<const IS_FORWARD: bool, const B: usize, S: Simd, F: Float, V: SimdVec
             };
             for (k2, (s0, s1)) in b0.chunks_exact(pair).zip(b1.chunks_exact(pair)).enumerate() {
                 let base = k2 * r + col0;
-                if !put(base, s0) || !put(base + lanes, s1) {
+                if !put_pair::<IS_FORWARD, S, F, V>(simd, output, base, s0)
+                    || !put_pair::<IS_FORWARD, S, F, V>(simd, output, base + lanes, s1)
+                {
                     return;
                 }
             }
@@ -286,14 +284,27 @@ fn scatter<const IS_FORWARD: bool, const B: usize, S: Simd, F: Float, V: SimdVec
                 .enumerate()
             {
                 let base = k2 * r + col0;
-                if !put(base, s0)
-                    || !put(base + lanes, s1)
-                    || !put(base + 2 * lanes, s2)
-                    || !put(base + 3 * lanes, s3)
+                if !put_pair::<IS_FORWARD, S, F, V>(simd, output, base, s0)
+                    || !put_pair::<IS_FORWARD, S, F, V>(simd, output, base + lanes, s1)
+                    || !put_pair::<IS_FORWARD, S, F, V>(simd, output, base + 2 * lanes, s2)
+                    || !put_pair::<IS_FORWARD, S, F, V>(simd, output, base + 3 * lanes, s3)
                 {
                     return;
                 }
             }
         }
     }
+}
+
+/// One output row segment; a free `#[inline(always)]` fn because the `+sse4.2` build outlined
+/// the equivalent closure (2 calls per scatter row).
+#[inline(always)]
+fn put_pair<const IS_FORWARD: bool, S: Simd, F: Float, V: SimdVec<S, F>>(
+    simd: S,
+    output: &mut ComplexOut<'_, F>,
+    idx: usize,
+    src: &[F],
+) -> bool {
+    let (vr, vi) = load_pair::<S, F, V>(simd, src);
+    store_complex_checked::<IS_FORWARD, S, F, V>(output, idx, vr, vi)
 }
