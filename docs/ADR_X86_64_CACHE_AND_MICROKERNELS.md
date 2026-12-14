@@ -1,6 +1,6 @@
 # ADR-001: x86-64 Cache Blocking, 16-YMM Microkernels, and Library-Level Anti-4K-Aliasing
 
-- **Status:** Accepted & Implemented (PR #29, evolved through PRs #30–#31 for `v0.1.0`)
+- **Status:** Accepted & Implemented (PR #29, evolved through PRs #30–#31 for `v0.1.0` and PRs #53–#55 for `v0.1.1`)
 - **Date:** 2026-12-11 (updated 2026-12-12)
 - **Initial Branch:** `perf/x86-64-cache-and-microkernels` (base `main` @ `1d6aa0f`)
 - **Scope:** `x86_64` (SSE4.2 128-bit and AVX2+FMA 256-bit). **Golden Invariant:** zero behavioral or performance regression on `aarch64` NEON.
@@ -76,3 +76,45 @@ Building directly on PR #29, PR #30 and PR #31 completed modular decomposition, 
 - **Zero-spill Bailey 4-Step rewrite & fused Pass-2 `RFFT` unpack for `N = 32k..64k` (Issue #35):** Eliminating remaining GPR spills / internal `vzeroupper` in `bailey/execute.rs` and fusing Hermitian unpack into Bailey Pass 2 across both `x86_64` and `aarch64`.
 - **Zero-spill small-`N` `CFFT f32` (`N = 128..1024`) on `x86_64` (Issue #36):** Eliminating `order8.rs` (`2024 B` stack / `160–259` YMM spills) and replacing the `eta = 0.37` `Radix8` stage in `order = 9` (`N = 512`).
 - **AArch64 NEON tuning & `v0.2.0` targets (Issues #37 & #38):** NEON 32-register L1 codelets (`N = 128/256`) and `KB = 2` native `RFFT` tuning (#37), plus native 512-bit AVX-512 (`32-ZMM`), `wasm32` (`+simd128`) / `RVV 1.0` CI audits, and isolated FFTW3/PocketFFT/FFTL.jl comparative baselines (#38).
+
+## 5. `v0.1.1` Empirical Ablation Ledger (PRs #53–#55; Issues #52, #37, #35)
+
+**Toolchain provenance.** The Termux `rustc 1.100.1` used for on-device iteration links LLVM 21.1.8, while the official `rustc 1.100.1` (CI, rustup) links LLVM 23.1.5. The two generate materially different code: the NEON order-7 codelet had a 672 B frame under LLVM 21 and 1184 B under LLVM 23. Every `v0.1.1` asm metric and Cortex-A78 A/B below therefore comes from the official toolchain run on-device (glibc loader). Its `check_asm` output matches CI exactly for `aarch64`, `x86_64-sse42` and `x86_64-v3`. Unless noted otherwise, A/B = in-process, 31 Fisher-Yates rounds, median BCa 95% CI, A/A band from independent allocations. Large-`N` A78 cases repeat this in 6 separate processes and use a sign test.
+
+### 5.1 Issue #52: CMAC / FDL (PR #53)
+
+| Hypothesis | Change | Evidence | Verdict |
+| :--- | :--- | :--- | :--- |
+| **CMAC-1** | 4-FMA unit-scale fast path (`scaling == 1.0`, IR pre-scaled by `2 / N` at load time) | A78 `1.04–1.20×` on cache-resident FDLs (`N = 512`), neutral when memory-bound; Zen 1 `1.05–1.12×` (19/32 above the A/A band). General `scaling` unchanged (A78 32/32 SAME; Zen 1 32/32 SAME under layout-normalized codegen) | **Accepted** |
+| **CMAC-2** | Ordered Hermitian SoA FDL accumulate (`zconvolve_accumulate_soa`) | Zero-allocation, DC/Nyquist purely real; `check_asm` now audits the `dispatch_zconvolve_*` bodies (this exposed and fixed one inner-loop bounds check) | **Accepted** |
+| **Layout** | Zen 1 "regression" at small `N` | Deterministic `~10 ns`/call code-layout effect; disappears under `-align-all-functions=6 -align-all-nofallthru-blocks=5` | Documented |
+
+### 5.2 Issue #37: AArch64 NEON (PR #54; issue kept open)
+
+| Hypothesis | Change | Evidence (Cortex-A78) | Verdict |
+| :--- | :--- | :--- | :--- |
+| **H-D3b** | `native_rfft_max_order` on `aarch64`: `14`/`13` → `16` | RFFT forward `1.08–1.28×`, backward `1.10–1.30×` (`N = 16k..64k`); 169-bit oracle f64 `>= 311 dB`, f32 `>= 136 dB` | **Accepted** |
+| **H-D2a** | `f32x4` `load_aos_slice`/`store_aos_slice` in memory order + `unzip`/`zip` (they were per-lane `ld1 {v.s}[k]` gathers) | CFFT f32 `N = 64` `1.135×`, `N = 128..2048` `+0.7..1.6%`; bit-identical | **Accepted** |
+| **H-D2b** | `allow_128_radix16_first = false` on `aarch64` | Mixed: `N = 128` `+1.7%`, `N = 1024` `−1.1%`, `N = 4096` `+2.4%` | Rejected & reverted |
+| **H-D2c** | CFFT f32 `N = 128` AoS → 4-lane path of the `16×8` codelet (`l1_codelets/order7_neon.rs`) with `aarch64`-only `compiler_fence` sub-pass boundaries; without them LLVM 23 forwards the `mid` round trip through registers | `1.119×` [1.119, 1.120] (A/A 0.2%); frame `1184 → 256 B`. SoA excluded (4-lane SoA frame `1328 B` > `1024 B`) | **Accepted** |
+| **H-D3 (KB = 2)** | Runtime unroll ×2 of `radf4`/`radb4` loops (whole-binary probe) | `0.982–1.031×` with mixed signs | Rejected (neutral) |
+| **Target** | CFFT f32 `>= 1.02×` `zldsp_fft` | Not met: `0.85–0.95×` (A78, `N = 64..4096`); CI Neoverse-V3 peak `0.937×`. Remaining cost: AoS deinterleave (no safe `ld2` for `f32x4` in `fearless_simd`) | **Open** (#37) |
+
+### 5.3 Issue #35: Bailey & large RFFT (PR #55)
+
+| Hypothesis | Change | Evidence | Verdict |
+| :--- | :--- | :--- | :--- |
+| **H-B1** | Scalar Bailey orchestrator + `pass1_group`/`pass2_group<const B>` (layout `match` hoisted out of the gather; `chunks_exact` scatter zips `<= 4`; row store `#[inline(always)]`, because the closure form was outlined on `+sse4.2`) | `x86-64-v3` orchestrator: in-loop stack accesses `514–526 → 0`, in-loop `vzeroupper` `10 → 0`, insns `2622 → 192`. **H3 guard** (f32 `b2`): `0` YMM spills, 855 insns (H3: 2995 / 221). A78 f64 `N = 64k/128k` `1.073×`/`1.049×` (11/12 processes, sign test p ≈ 0.003), f32 neutral. CI `x86-64-v3` (EPYC 9V74 vs. 9V45 baseline, normalized by PFFFT/zldsp): CFFT f64 `N = 65536` `1.24–1.35×`, f32 `1.05–1.11×`. Neoverse-N2 `0.99–1.03×`. Bit-identical | **Accepted** |
+| **H-B2a** | `native_rfft_max_order` on x86 profiles: `15`/`13` → `16` | CI `x86-64-v3`: RFFT f32 `N = 65536` `1.29–1.33×`; f64 `N = 32768` `1.05–1.28×`, `16384`/`65536` `0.88–1.02×`. Unchanged-size controls sit at `0.72–0.82×` (runner change), so every changed cell is a gain or tie | **Accepted** |
+| **H-B2** | Hermitian unpack fused into Bailey pass 2 (`N = 32k..64k`) | Superseded: no default profile routes `RFFT N <= 65536` through cfft-backed Bailey any more | Superseded (follow-up for `N >= 131072`) |
+| **H-B3** | `bailey_128_start` on `aarch64`: `16` → `15`/`14`/`17` | A78: start 15 wins at `N = 32768` (f32 `1.029×`, f64 `1.306×`, 6/6); start 14 loses at f64 `16k` (`0.913×`); start 17 loses at `64k` (`0.70×`/`0.86×`). **Neoverse-N2 (CI): start 15 regresses f64 `N = 32768` to `0.80–0.88×`** (A/A `1.01`). The planner cannot tell the two cores apart | **Rejected** (keep `16`) |
+
+### 5.4 Post-`v0.1.1` Follow-Ups
+
+- **#37 (open):** CFFT f32 vs. `zldsp_fft` on NEON. Candidates: a safe `ld2` primitive upstream in `fearless_simd`, and a 4-lane `order8` (`N = 256`) codelet.
+- **128-bit schedule candidates in `PlanMode::Measure` / `Wisdom`:** would let hosts like the Cortex-A78 opt into Bailey from `N = 32768` (H-B3 split by microarchitecture).
+- **Fused Bailey RFFT unpack for `N >= 131072`** (H-B2 remainder).
+- **`twiddle_transpose_scatter` f32x8:** 73 in-loop spills from 16 live YMM (8×8 re/im tile). Needs x86 hardware to evaluate a re/im split.
+- **RFFT allocation sensitivity:** CI A/A for `RFFT N = 8k..64k` spans `0.70–1.43×` between independently allocated plans (CFFT stays within about `±3%`), pointing to 4K-aliasing in the native RFFT stages.
+- **`check_asm` gap (Issue #56):** non-panicking calls inside hot loops are not flagged; the outlined `+sse4.2` scatter closure in H-B1 passed CI.
+- **Headroom:** `order8` f32x8 on `x86-64-v3` sits at `2024 B` of the `2048 B` frame budget. `IntelModern` uses native RFFT up to `16` without Intel-runner evidence in the `v0.1.1` runs.

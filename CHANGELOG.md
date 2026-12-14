@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-14
+
 ### Added
 - **Ordered Hermitian SoA FDL multiply-accumulate (#52)**: `Rfft::try_zconvolve_accumulate_soa` / `zconvolve_accumulate_soa` accumulate `acc[k] += a[k] * b[k] * scaling` over `size / 2 + 1` bins with zero allocations, treating DC and Nyquist as purely real (`NaN`/`Inf` in `im[0]` / `im[size / 2]` never reach the output).
 - The 169-bit oracle (`scripts/verify_oracle_mpmath.py`) grows to 70 cases: `RFFT f32/f64 N = 16384/65536` (native pipeline, #37/#35) and `CFFT f32/f64 N = 32768` (256-bit Bailey for `x86_64` f32, 128-bit hybrid DIF elsewhere, #35).
@@ -22,6 +24,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - `scripts/check_asm.py` now audits the `dispatch_zconvolve_accumulate*` bodies (the CMAC kernels are inlined there on AArch64 and were never covered); this exposed and fixed an inner-loop bounds check in the SoA CMAC scalar remainder, present since `0.1.0`.
 - `small::execute_cfft_order_5` SoA store path no longer depends on LLVM inlining a 22-iterator `Zip::next` (it was outlined under a different codegen-unit split, growing the frame to 1840 B).
+- **Post-`v0.1.0` audit fixes (PR #50, `c469b48`, #43–#49)**, merged after the `v0.1.0` release cut (`25976c5`):
+  - `execute_rfft_native_spec_mul` isolates the DC bin: `re[0]` is captured before the SIMD loop and recomputed as `dc_re * h[0].re`, so `NaN`/`±Inf` in the unused imaginary lane never reaches DC (SoA and AoS spectra; matches Nyquist and `CfftBacked`) (#43).
+  - `plan_vert_stages` is total for `order = 2` and `4` under every `BaileyVertPolicy` (no debug underflow, no release infinite loop/OOM), `x86_64` always uses `X86ZeroSpillRadix4`, and `Wisdom::from_text` rejects semantically incompatible `(domain, scalar, order, width_bits, schedule)` tuples (#44).
+  - The Bailey oracle forwards `--level`; `oracle_dump` gains an `rfft_cb` mode so `rfft_codelets.rs` (`N = 128`) is audited; and the 169-bit oracle now covers the `small.rs` codelets (`Cfft order 0..=5`, `Rfft order 1..=5`), `Rfft order 8..=9` and `uconv order 4, 8` (#45).
+  - `tests/planner_wisdom.rs` checks against the active SIMD width and asserts `selected_schedule_name()` for every forced schedule (including `order = 7`); `tests/normalized_and_bridge.rs` no longer trips `unused_mut` under clippy on `aarch64` (#46).
+  - `scripts/check_asm.py` decodes AArch64 `sub sp, sp, #imm, lsl #12`, counts only genuinely cyclic CFG back-edges (`noreturn` panics as terminators), covers more hot kernels, and adds `--forbid-x86-vinsertps` (enabled on `x86_64-avx2-fma`). The wider audit led to removing a NEON `fneg` in `execute_rfft_backward_pre` and inner-loop bounds checks in `execute_cfft_order_5` (f64) (#47).
+  - `scripts/plot_ci_benchmarks.py` keeps the out-of-place group's rows in `--mode both` CSVs instead of overwriting them with the native-mode duplicates (#48).
+  - Docs: Cortex-A78 latency rows synced with the canonical host report, `rfft_codelets` dispatch note corrected (default `Rfft(7)` is native), Takahashi (2019) series title fixed (#49).
 
 ## [0.1.0] - 2026-12-12
 
