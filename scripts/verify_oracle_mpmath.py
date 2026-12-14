@@ -463,6 +463,9 @@ def main() -> int:
         ("rfft", "f64", 14),
         ("rfft", "f32", 16),
         ("rfft", "f64", 16),
+        # N = 32768: 256-bit Bailey (x86 f32) / 128-bit hybrid DIF (#35 H-B1/H-B3)
+        ("cfft", "f32", 15),
+        ("cfft", "f64", 15),
     ]
 
     print(f"# verify_oracle_mpmath: level={args.level}")
