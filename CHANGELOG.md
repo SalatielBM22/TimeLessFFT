@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Hot-loop call audit (#56)**: `scripts/check_asm.py --check-hot-calls` (enabled in the three `Assembly & Hot-Loop Panic Audit` CI jobs) fails on any `call`/`callq` (x86-64) or `bl`/`blr` (AArch64) on a hot-loop CFG cycle: outlined closures, iterator adapters, `memcpy`/`memset`/`memmove`, outlined `fearless_simd` op kernels and indirect calls always fail, and only outer orchestrators may call the audited `#[inline(never)]` stage kernels in `HOT_CALL_ALLOWLIST`. x86-64 GOT-routed calls are resolved through the dynamic relocations (`llvm-objdump -d -R`). `HOT_KERNEL_RE` now also covers the Bailey `pass1_group` / `pass2_group` kernels and the DIF `radix4_dif_aosoa_block`. The self-tests (moved to `scripts/check_asm_selftest.py`) reproduce the PR #55 `8531c00` scatter-closure outlining and the PR #53 `Zip::next` outlining.
+
+### Fixed
+- **x86-64 depth-first DIF outlined every SIMD op (#56)**: the recursive `radix4_dif_aosoa_depth_first` (hybrid DIF macro stages) could not inline into its caller's `simd.vectorize` region, so on x86-64 it compiled without the target features and called the outlined `fearless_simd` kernel of every `add`/`sub`/`mul`/`mul_add` (`198` in-loop calls per instantiation in the `+sse4.2` build). Its body now re-enters `simd.vectorize` on x86-64 (NEON unchanged).
+- **x86-64 hybrid tile loop called an outlined `ZipImpl::new` (#56)**: inlining every micro-FFT order into the `execute_hybrid_cfft` closure exhausted LLVM's inline budget, so the 13-way SoA zip of `radix4_last_pass_fused_aosoa` was constructed through a call in the tile loop. On x86-64 `execute_stockham_micro` is now an `#[inline(never)]` stage kernel with its own `simd.vectorize` (AArch64 keeps it inlined). Both fixes only reach x86-64 128-bit levels at hybrid sizes; 256-bit levels never plan the hybrid DIF.
+
 ## [0.1.1] - 2026-12-14
 
 ### Added

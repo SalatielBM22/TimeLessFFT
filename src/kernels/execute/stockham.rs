@@ -519,8 +519,58 @@ fn execute_stockham_micro_fixed<const ORDER: usize, S: Simd, F: FloatSimd<S>>(
 }
 
 /// Execute one L1-resident Stockham micro-FFT (forward AoSoA leaf -> SoA transpose tile row).
-#[inline(always)]
+///
+/// x86-64: an `#[inline(never)]` stage kernel. Inlining every micro order into the hybrid
+/// closure exhausted LLVM's inline budget and outlined `ZipImpl::new` into its tile loop (#56).
+#[allow(clippy::too_many_arguments)]
+#[cfg_attr(target_arch = "x86_64", inline(never))]
+#[cfg_attr(not(target_arch = "x86_64"), inline(always))]
 pub(super) fn execute_stockham_micro<S: Simd, F: FloatSimd<S>>(
+    simd: S,
+    micro_order: usize,
+    stages: &[StageType],
+    w: &[F],
+    w_strides: &[usize],
+    macro_leaf: &mut [F],
+    micro_workspace: &mut [F],
+    out_r: &mut [F],
+    out_i: &mut [F],
+) {
+    if cfg!(target_arch = "x86_64") {
+        simd.vectorize(
+            #[inline(always)]
+            || {
+                execute_stockham_micro_body(
+                    simd,
+                    micro_order,
+                    stages,
+                    w,
+                    w_strides,
+                    macro_leaf,
+                    micro_workspace,
+                    out_r,
+                    out_i,
+                )
+            },
+        )
+    } else {
+        execute_stockham_micro_body(
+            simd,
+            micro_order,
+            stages,
+            w,
+            w_strides,
+            macro_leaf,
+            micro_workspace,
+            out_r,
+            out_i,
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(always)]
+fn execute_stockham_micro_body<S: Simd, F: FloatSimd<S>>(
     simd: S,
     micro_order: usize,
     stages: &[StageType],

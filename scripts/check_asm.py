@@ -12,6 +12,17 @@ Audits `llvm-objdump -d --demangle` disassembly of hot FFT kernels on AArch64 an
 4. Bounded stack frames (`--max-stack`, default 1024 B) on prologue allocations.
 5. On x86-64, reports inner-loop spills and inner-loop `vzeroupper` strictly inside
    backward-branching hot loops (`lo <= addr <= hi`), separated from prologue/cold-block totals.
+6. Zero unexpected non-panic calls inside hot loops (`--check-hot-calls`): every `call`/`callq`
+   (x86-64) and `bl`/`blr` (AArch64), direct or indirect, on a genuine CFG cycle (reachable from
+   a back-edge target and reaching its branch) fails unless the function is an outer
+   orchestrator and the callee matches its audited `HOT_CALL_ALLOWLIST` entry (an intentional
+   `#[inline(never)]` stage kernel, itself matched by `HOT_KERNEL_RE`). Outlined closures
+   (`::{closure#`), iterator adapters (`core::iter::`), `memcpy`/`memset`/`memmove`, outlined
+   `fearless_simd` op kernels and indirect calls are never allowed. Calls outside loops are not
+   reported here (allocator calls stay covered by `--check-no-alloc`).
+   x86-64 PIE binaries route cross-crate calls through non-relaxable `R_X86_64_GOTPCREL` GOT
+   slots (`callq *X(%rip)`); disassemble with `llvm-objdump -d -R --demangle` so the dynamic
+   relocations name each slot's real callee (unresolved slots fail as indirect calls).
 """
 
 from __future__ import annotations
@@ -29,12 +40,12 @@ AARCH64_UNCOND_TERM_RE = re.compile(r"^\s*(?:ret\b|b\s|br\s|brk\b|udf\b)")
 X86_UNCOND_TERM_RE = re.compile(r"^\s*(?:retq?\b|jmpq?\s|ud2\b)")
 
 HOT_KERNEL_RE = re.compile(
-    r"(?:timeless_fft::(?:kernels::(?:execute::(?:(?:[a-z0-9_]+::)?execute_stockham_cfft_fixed"
+    r"(?:timeless_fft::(?:kernels::(?:execute::(?:(?:[a-z0-9_]+::)?execute_stockham_(?:cfft_fixed|micro\b)"
     r"|rfft_post::(?:[a-z0-9_]+::)?execute_rfft_"
     r"|rfft_conv::(?:[a-z0-9_]+::)?execute_rfft_)"
-    r"|radix128::(?:[a-z0-9_]+::)?radix(?:4|8|16)_(?:aosoa|width4_aosoa|first_|last_|dif_aosoa_depth_first)"
+    r"|radix128::(?:[a-z0-9_]+::)?radix(?:4|8|16)_(?:aosoa|width4_aosoa|first_|last_|dif_aosoa_depth_first|dif_aosoa_block)"
     r"|radix256::(?:[a-z0-9_]+::)?(?:execute_stockham_cfft_256|radix(?:4|8|16)_(?:first|stage|last)_256)"
-    r"|bailey::(?:[a-z0-9_]+::)?(?:execute_bailey_cfft|vert_(?:r4|r8|r16)_(?:first|stage)|run_vert_fft|twiddle_transpose_scatter)"
+    r"|bailey::(?:[a-z0-9_]+::)?(?:execute_bailey_cfft|pass[12]_group|vert_(?:r4|r8|r16)_(?:first|stage)|run_vert_fft|twiddle_transpose_scatter)"
     r"|rfft_native::(?:[a-z0-9_]+::)?(?:execute_rfft_native_|rad[fb](?:2|4|8)_|execute_zconvolve_accumulate_|ordered_to_unordered|unordered_to_ordered)"
     r"|rfft_codelets::(?:[a-z0-9_]+::)?(?:rfft_order_7_|try_rfft_order_7_)"
     r"|small::(?:[a-z0-9_]+::)?execute_cfft_order_"
@@ -63,6 +74,118 @@ X86_SPILL_RE = re.compile(r"\(%rsp\)|\[rsp")
 X86_SCALAR_FP_RE = re.compile(r"\bv?(?:add|sub|mul|div|fmadd\d*|fmsub\d*|fnmadd\d*|fnmsub\d*)s[sd]\b")
 X86_VZEROUPPER_RE = re.compile(r"\bvzeroupper\b")
 X86_VINSERTPS_RE = re.compile(r"\bvinsertps\b")
+
+# `call`/`callq` (x86-64) and `bl`/`blr` (+ PAuth `blraa`/`blrab[z]`) on AArch64; group 1 = operand.
+X86_CALL_RE = re.compile(r"^\s*callq?\s+(.*)$")
+AARCH64_CALL_RE = re.compile(r"^\s*(?:bl|blr|blra[ab]z?)\s+(.*)$")
+CALL_SYM_RE = re.compile(r"<(.+)>\s*$")
+DYN_RELOC_RE = re.compile(
+    r"^([0-9a-fA-F]+)\s+R_X86_64_(?:RELATIVE\s+\*ABS\*\+0x([0-9a-fA-F]+)|(?:GLOB_DAT|JUMP_SLOT)\s+([^\s+]+))"
+)
+X86_GOT_LOAD_RE = re.compile(r"\bmovq?\s+-?(?:0x)?[0-9a-fA-F]*\(%rip\),\s*(%r\w+)\s*#\s*0x([0-9a-fA-F]+)")
+X86_REG_CALL_RE = re.compile(r"\bcallq?\s+\*(%r\w+)\s*$")
+X86_DEST_REG_RE = re.compile(r",\s*(%r\w+)\s*(?:#.*)?$")
+X86_CALLER_SAVED = ("%rax", "%rcx", "%rdx", "%rsi", "%rdi", "%r8", "%r9", "%r10", "%r11")
+X86_GOT_CALL_RE = re.compile(r"\bcallq?\s+\*-?(?:0x)?[0-9a-fA-F]*\(%rip\)\s*#\s*0x([0-9a-fA-F]+)")
+# Never acceptable inside a hot loop, even from an orchestrator.
+FORBIDDEN_LOOP_CALLEE_RE = re.compile(r"::\{closure#|core::iter::|\bmem(?:cpy|set|move)\b")
+# Outer orchestrator -> audited `#[inline(never)]` stage kernels it may call once per outer
+# iteration. Callees must also match `HOT_KERNEL_RE`, so every allowed callee is audited itself.
+HOT_CALL_ALLOWLIST = (
+    (r"::bailey::execute::execute_bailey_cfft\b", r"::bailey::execute::pass[12]_group\b"),
+    (
+        # Bailey column/row groups: per block one vertical FFT (+ twiddled transpose scatter in Pass 1).
+        r"::bailey::execute::pass1_group\b",
+        r"::bailey::(?:vertical::run_vert_fft|transpose::twiddle_transpose_scatter)\b",
+    ),
+    (r"::bailey::execute::pass2_group\b", r"::bailey::vertical::run_vert_fft_from_slice\b"),
+    (r"::bailey::vertical::run_vert_fft(?:_from_slice)?\b", r"::bailey::vertical::vert_(?:r4|r8|r16)_(?:first|stage)\b"),
+    (
+        # Native RFFT stage loops: one radix-4 stage kernel per stage.
+        r"FloatSimdSealed>::dispatch_rfft_native_(?:forward|backward)\w*\b",
+        r"::rfft_native::(?:forward_stages::radf4_stage_generic|backward_stages::radb4_stage"
+        r"|backward_last::radb4_stage_k_const)\b",
+    ),
+    (
+        # Hybrid / Stockham stage loops: one `#[inline(never)]` radix stage (or tile transpose) per pass.
+        r"::execute::hybrid::execute_hybrid_cfft\b",
+        r"::(?:execute::hybrid::transpose_hybrid_tile|execute::stockham::execute_stockham_micro"
+        r"|radix128::radix16::radix16_first_pass_aosoa"
+        r"|radix128::radix8::radix8_aosoa|radix128::radix8_last::radix8_last_soa)\b",
+    ),
+    (
+        r"::execute::stockham::execute_stockham_(?:cfft_fixed|cfft_dynamic|micro)\b",
+        r"::radix128::radix8::radix8_aosoa\b",
+    ),
+    (
+        r"::radix256::(?:stockham::execute_stockham_cfft_256|rfft_fused::execute_stockham_cfft_256_rfft_fused)\b",
+        r"::radix256::stockham::radix[48]_stage_256\b",
+    ),
+    (
+        # Depth-first macro DIF recursion: one block kernel + one recursive call per macro block.
+        r"::radix128::dif::radix4_dif_aosoa_depth_first\b",
+        r"::radix128::dif::radix4_dif_aosoa_(?:block|depth_first)\b",
+    ),
+)
+# Allowlisted stage callees not yet in `HOT_KERNEL_RE` because of known pre-existing in-loop
+# bounds checks (aarch64: 6-8 edges per instantiation). Debt: audit once those are removed.
+UNAUDITED_STAGE_CALLEE_RE = re.compile(r"::execute::hybrid::transpose_hybrid_tile\b")
+HOT_CALL_ALLOWLIST_RE = tuple((re.compile(o), re.compile(c)) for o, c in HOT_CALL_ALLOWLIST)
+# `simd.vectorize(|| ..)` trampoline of a stage kernel: its own closure is the kernel body.
+VECTORIZE_TRAMPOLINE_RE = re.compile(r"Simd>::vectorize(?:::vectorize_\w+)?::<timeless_fft::")
+VECTORIZE_CLOSURE_TAIL_RE = re.compile(r"::\{closure#\d+\}, [^<>]*>(?: \(\.llvm\.\d+\))?$")
+
+
+def resolve_got_calls(text: str) -> str:
+    """Name the real target of x86-64 PIE GOT calls (`callq *X(%rip)  # 0x<slot> <...>`).
+
+    rustc emits non-relaxable `R_X86_64_GOTPCREL` calls for cross-crate callees (panic stubs,
+    allocator), so objdump's comment names whatever symbol precedes the GOT slot. The slot's
+    dynamic relocation (`llvm-objdump -d -R`) plus the function headers give the true callee.
+    Unresolved slots keep their `<sym+0x..>` comment and are treated as indirect calls.
+    """
+    funcs: dict[int, str] = {}
+    slots: dict[int, int | str] = {}
+    for line in text.splitlines():
+        m_hdr = FUNC_HDR_RE.match(line)
+        if m_hdr:
+            funcs[int(m_hdr.group(1), 16)] = m_hdr.group(2)
+            continue
+        m_rel = DYN_RELOC_RE.match(line)
+        if m_rel:
+            slots[int(m_rel.group(1), 16)] = int(m_rel.group(2), 16) if m_rel.group(2) else m_rel.group(3)
+    if not slots:
+        return text
+
+    def slot_name(slot: str) -> str | None:
+        tgt = slots.get(int(slot, 16))
+        return funcs.get(tgt) if isinstance(tgt, int) else tgt
+
+    # shortcut: register tracking is linear in address order (no dataflow); it only names
+    # `call *%reg` after a hoisted `mov GOT(%rip), %reg`, upgrade to a CFG walk if it misfires.
+    regs: dict[str, str] = {}
+    out = []
+    for line in text.splitlines():
+        if FUNC_HDR_RE.match(line):
+            regs = {}
+        m_call = X86_GOT_CALL_RE.search(line)
+        m_reg = X86_REG_CALL_RE.search(line)
+        if m_call or m_reg:
+            name = slot_name(m_call.group(1)) if m_call else regs.get(m_reg.group(1))
+            if name:
+                line = f"{line[: m_call.end()]} <{name}>" if m_call else f"{line.rstrip()}  # <{name}>"
+            for reg in X86_CALLER_SAVED:
+                regs.pop(reg, None)
+        elif m_ld := X86_GOT_LOAD_RE.search(line):
+            name = slot_name(m_ld.group(2))
+            if name:
+                regs[m_ld.group(1)] = name
+            else:
+                regs.pop(m_ld.group(1), None)
+        elif m_dst := X86_DEST_REG_RE.search(line):
+            regs.pop(m_dst.group(1), None)
+        out.append(line)
+    return "\n".join(out)
 
 
 def parse_objdump(text: str) -> list[tuple[str, list[tuple[int, str]]]]:
@@ -110,6 +233,35 @@ def _is_unconditional_term(arch: str, insn: str) -> bool:
     return bool(X86_UNCOND_TERM_RE.match(insn))
 
 
+def _build_cfg(arch: str, insns: list[tuple[int, str]]) -> tuple[list[list[int]], list[tuple[int, int]]]:
+    """Return `(successors, back_edges)`; back edges are `(target_idx, branch_idx)` with target <= branch."""
+    n = len(insns)
+    addr_to_idx = {addr: idx for idx, (addr, _) in enumerate(insns)}
+    succ: list[list[int]] = [[] for _ in range(n)]
+    back: list[tuple[int, int]] = []
+    for idx, (addr, insn) in enumerate(insns):
+        if idx + 1 < n and not _is_unconditional_term(arch, insn):
+            succ[idx].append(idx + 1)
+        tgt = _extract_branch_target(arch, insn)
+        tgt_idx = addr_to_idx.get(tgt) if tgt is not None else None
+        if tgt_idx is not None:
+            succ[idx].append(tgt_idx)
+            if tgt < addr:
+                back.append((tgt_idx, idx))
+    return succ, back
+
+
+def _reachable(start: int, edges: list[list[int]]) -> set[int]:
+    seen = {start}
+    stack = [start]
+    while stack:
+        for nxt in edges[stack.pop()]:
+            if nxt not in seen:
+                seen.add(nxt)
+                stack.append(nxt)
+    return seen
+
+
 def find_backward_loops(arch: str, insns: list[tuple[int, str]]) -> list[tuple[int, int]]:
     """Return all `(target_addr, branch_addr)` genuine cyclic backward-branching loop ranges.
 
@@ -117,42 +269,30 @@ def find_backward_loops(arch: str, insns: list[tuple[int, str]]) -> list[tuple[i
     tail-merge jumps (`b <shared_epilogue>` placed above the loop by LLVM) are not
     misclassified as loops.
     """
-    n = len(insns)
-    if n == 0:
+    if not insns:
         return []
-    addr_to_idx = {addr: idx for idx, (addr, _) in enumerate(insns)}
-    succ: list[list[int]] = [[] for _ in range(n)]
-    back_candidates: list[tuple[int, int, int, int]] = []
+    succ, back = _build_cfg(arch, insns)
+    return [
+        (insns[tgt][0], insns[br][0]) for tgt, br in back if br in _reachable(tgt, succ)
+    ]
 
-    for idx, (addr, insn) in enumerate(insns):
-        if idx + 1 < n and not _is_unconditional_term(arch, insn):
-            succ[idx].append(idx + 1)
-        tgt = _extract_branch_target(arch, insn)
-        if tgt is not None:
-            tgt_idx = addr_to_idx.get(tgt)
-            if tgt_idx is not None:
-                succ[idx].append(tgt_idx)
-                if tgt < addr:
-                    back_candidates.append((tgt, addr, tgt_idx, idx))
 
-    loops: list[tuple[int, int]] = []
-    for tgt, addr, tgt_idx, br_idx in back_candidates:
-        # BFS from tgt_idx to verify br_idx is reachable (genuine cycle).
-        visited = {tgt_idx}
-        stack = [tgt_idx]
-        is_cycle = False
-        while stack:
-            cur = stack.pop()
-            if cur == br_idx:
-                is_cycle = True
-                break
-            for nxt in succ[cur]:
-                if nxt not in visited:
-                    visited.add(nxt)
-                    stack.append(nxt)
-        if is_cycle:
-            loops.append((tgt, addr))
-    return loops
+def find_loop_body(arch: str, insns: list[tuple[int, str]]) -> set[int]:
+    """Indices of instructions on a genuine CFG cycle: reachable from a back-edge target AND
+    able to reach its back-edge branch (excludes cold blocks laid out inside `[lo, hi]`)."""
+    if not insns:
+        return set()
+    succ, back = _build_cfg(arch, insns)
+    pred: list[list[int]] = [[] for _ in insns]
+    for idx, nxts in enumerate(succ):
+        for nxt in nxts:
+            pred[nxt].append(idx)
+    body: set[int] = set()
+    for tgt, br in back:
+        fwd = _reachable(tgt, succ)
+        if br in fwd:
+            body |= fwd & _reachable(br, pred)
+    return body
 
 
 def find_panic_block_starts(insns: list[tuple[int, str]]) -> set[int]:
@@ -191,6 +331,40 @@ def find_loop_panic_edges(arch: str, insns: list[tuple[int, str]]) -> list[str]:
         tgt = _extract_branch_target(arch, insn)
         if tgt is not None and tgt in panic_addrs:
             violations.append(f"0x{addr:x}: {insn} -> cold panic block 0x{tgt:x}")
+    return violations
+
+
+def _call_operand(arch: str, insn: str) -> str | None:
+    m = (AARCH64_CALL_RE if arch == "aarch64" else X86_CALL_RE).match(insn)
+    return m.group(1).strip() if m else None
+
+
+def _allowed_loop_callee(name: str, callee: str) -> bool:
+    body = VECTORIZE_CLOSURE_TAIL_RE.sub(">", callee) if VECTORIZE_TRAMPOLINE_RE.search(callee) else callee
+    audited = HOT_KERNEL_RE.search(callee) or UNAUDITED_STAGE_CALLEE_RE.search(callee)
+    if FORBIDDEN_LOOP_CALLEE_RE.search(body) or not audited:
+        return False
+    return any(orch.search(name) and ok.search(callee) for orch, ok in HOT_CALL_ALLOWLIST_RE)
+
+
+def find_loop_call_edges(arch: str, name: str, insns: list[tuple[int, str]]) -> list[str]:
+    """Return every unexpected call (direct or indirect) inside a backward-branching loop.
+
+    Panic stubs and allocator calls are skipped (`--check-hot-panics` / `--check-no-alloc`).
+    """
+    body = find_loop_body(arch, insns)
+    violations: list[str] = []
+    for idx in sorted(body):
+        addr, insn = insns[idx]
+        operand = _call_operand(arch, insn)
+        if operand is None:
+            continue
+        if PANIC_SYM_RE.search(operand) or ALLOC_SYM_RE.search(operand):
+            continue
+        sym = CALL_SYM_RE.search(operand)
+        # Indirect (`call *%reg`, `blr xN`) or an unresolved GOT slot (`<sym+0x..>`): no auditable callee.
+        if sym is None or "+0x" in sym.group(1) or not _allowed_loop_callee(name, sym.group(1)):
+            violations.append(f"0x{addr:x}: {insn}")
     return violations
 
 
@@ -244,13 +418,20 @@ def audit_disassembly(
     check_no_alloc: bool,
     forbid_neon_fneg: bool,
     forbid_x86_vinsertps: bool = False,
+    check_hot_calls: bool = False,
 ) -> tuple[list[str], int, int, str]:
     errors: list[str] = []
     checked = 0
     peak_stack = 0
     peak_fn = "<none>"
 
-    for name, insns in parse_objdump(text):
+    funcs = parse_objdump(text)
+    # Only the call audit sees resolved GOT targets: `--check-hot-panics` keeps its historical
+    # x86-64 view (GOT-routed panic stubs are invisible to it; see ARCHITECTURE_AND_LIMITATIONS).
+    call_funcs = (
+        parse_objdump(resolve_got_calls(text)) if check_hot_calls and arch == "x86_64" else funcs
+    )
+    for (name, insns), (_, call_insns) in zip(funcs, call_funcs):
         if not HOT_KERNEL_RE.search(name):
             continue
         checked += 1
@@ -302,152 +483,14 @@ def audit_disassembly(
                     f"hot kernel `{name}` has {len(loop_panics)} inner-loop panic edge(s): {loop_panics[0]}"
                 )
 
+        if check_hot_calls:
+            for edge in find_loop_call_edges(arch, name, call_insns):
+                errors.append(f"hot kernel `{name}` emits unexpected in-loop call at {edge}")
+
     if checked == 0:
         errors.append("no hot timeless_fft kernels matched in disassembly (check symbol filter / build)")
 
     return errors, checked, peak_stack, peak_fn
-
-
-def run_self_test() -> int:
-    # 1. Clean AArch64 hot kernel with entry-only panic check outside the loop
-    clean_arm = (
-        "0000000000010000 <timeless_fft::kernels::execute::execute_stockham_cfft_fixed::<10, true, Neon, f32>>:\n"
-        "   10000: d10103ff     sub sp, sp, #0x40\n"
-        "   10004: eb01001f     cmp x0, x1\n"
-        "   10008: 540000c3     b.lo 0x10020\n"
-        "   1000c: 4e20cc00     fmla v0.4s, v1.4s, v2.4s\n"
-        "   10010: f1000442     subs x2, x2, #0x1\n"
-        "   10014: 54ffffc1     b.ne 0x1000c\n"
-        "   10018: 910103ff     add sp, sp, #0x40\n"
-        "   1001c: d65f03c0     ret\n"
-        "   10020: 94000010     bl 0x10060 <core::slice::index::slice_index_fail>\n"
-    )
-    errs, n, stk, _ = audit_disassembly(clean_arm, "aarch64", 1024, True, True, True)
-    assert not errs and n == 1 and stk == 64, f"clean arm failed: {errs}, n={n}, stk={stk}"
-
-    # 2. Inner-loop panic edge MUST fail
-    bad_loop = (
-        "0000000000010000 <timeless_fft::kernels::radix128::radix4_dif_aosoa_depth_first::<Neon, f32>>:\n"
-        "   10000: d10103ff     sub sp, sp, #0x40\n"
-        "   10004: eb01001f     cmp x0, x1\n"
-        "   10008: 540000a2     b.hs 0x1001c\n"
-        "   1000c: 4e20cc00     fmla v0.4s, v1.4s, v2.4s\n"
-        "   10010: f1000442     subs x2, x2, #0x1\n"
-        "   10014: 54ffff81     b.ne 0x10004\n"
-        "   10018: d65f03c0     ret\n"
-        "   1001c: 94000010     bl 0x10060 <core::panicking::panic_bounds_check>\n"
-    )
-    errs, _, _, _ = audit_disassembly(bad_loop, "aarch64", 1024, True, True, True)
-    assert errs and "inner-loop panic" in errs[0], f"bad loop should fail: {errs}"
-
-    # 3. NEON fneg MUST fail
-    bad_fneg = (
-        "0000000000010000 <timeless_fft::kernels::radix128::radix4_aosoa::<Neon, f32>>:\n"
-        "   10000: 6ea0f800     fneg v0.4s, v0.4s\n"
-        "   10004: d65f03c0     ret\n"
-    )
-    errs, _, _, _ = audit_disassembly(bad_fneg, "aarch64", 1024, True, True, True)
-    assert errs and "fneg" in errs[0], f"fneg should fail: {errs}"
-
-    # 4. Clean x86-64 kernel + loop-only spill & vzeroupper separation + rfft_native/l1_codelets/bailey match
-    clean_x86 = (
-        "0000000000020000 <timeless_fft::kernels::rfft_native::radf4_stage::<Avx2, f32, f32x8>>:\n"
-        "   20000: 48 83 ec 40  subq $0x40, %rsp\n"
-        "   20004: 48 89 44 24  movq %rax, 0x10(%rsp)\n"
-        "   20008: c4 e2 75 b8  vfmadd231ps %ymm1, %ymm2, %ymm0\n"
-        "   2000c: c5 fc 11 44  vmovups %ymm0, 0x20(%rsp)\n"
-        "   20010: 48 ff c8     decq %rax\n"
-        "   20013: 75 f3        jne 20008\n"
-        "   20015: c5 f8 77     vzeroupper\n"
-        "   20018: 48 83 c4 40  addq $0x40, %rsp\n"
-        "   2001c: c3           retq\n"
-    )
-    errs, n, stk, _ = audit_disassembly(clean_x86, "x86_64", 1024, True, True, False)
-    assert not errs and n == 1 and stk == 64, f"clean x86 failed: {errs}, n={n}, stk={stk}"
-    parsed = parse_objdump(clean_x86)
-    loop_spills, total_spills, loop_vzu, total_vzu, _ = measure_x86_loop_metrics(parsed[0][1])
-    assert (loop_spills, total_spills, loop_vzu, total_vzu) == (1, 2, 0, 1), (
-        f"unexpected loop metrics: {(loop_spills, total_spills, loop_vzu, total_vzu)}"
-    )
-
-    # 5. Match l1_codelets, bailey, rfft_codelets, rfft_post, small, and api::scale symbols
-    extra_syms = (
-        "0000000000030000 <timeless_fft::kernels::l1_codelets::execute_cfft_order_7_256::<true, Avx2, f32, f32x8>>:\n"
-        "   30000: c3           retq\n"
-        "0000000000030010 <timeless_fft::kernels::bailey::execute_bailey_cfft::<true, Avx2, f32, f32x8>>:\n"
-        "   30010: c3           retq\n"
-        "0000000000030020 <timeless_fft::kernels::rfft_codelets::rfft_order_7_fwd_128_aos::<Neon, f32>>:\n"
-        "   30020: d65f03c0     ret\n"
-        "0000000000030030 <timeless_fft::kernels::execute::rfft_post::execute_rfft_forward_post::<Neon, f32, f32x4>>:\n"
-        "   30030: d65f03c0     ret\n"
-        "0000000000030040 <timeless_fft::api::scale::scale_slice_in_place::<Neon, f32>>:\n"
-        "   30040: d65f03c0     ret\n"
-    )
-    errs, n, _, _ = audit_disassembly(extra_syms, "x86_64", 1024, True, True, False)
-    assert not errs and n == 5, f"extra hot symbols match failed: errs={errs}, n={n}"
-
-    # 6. AArch64 `sub sp, sp, #0x1, lsl #12` MUST decode as 4096 B (not 1 B)
-    big_stack_arm = (
-        "0000000000040000 <timeless_fft::kernels::radix128::radix4_aosoa::<Neon, f32>>:\n"
-        "   40000: d14007ff     sub sp, sp, #0x1, lsl #12\n"
-        "   40004: d10103ff     sub sp, sp, #0x40\n"
-        "   40008: d65f03c0     ret\n"
-    )
-    errs, _, stk, _ = audit_disassembly(big_stack_arm, "aarch64", 1024, True, True, True)
-    assert stk == 4160 and errs and "stack frame 4160 B" in errs[0], (
-        f"lsl #12 stack frame decode failed: stk={stk}, errs={errs}"
-    )
-
-    # 7. Non-cyclic backward tail-merge jump to shared epilogue MUST NOT trigger false loop panic
-    tail_merge_arm = (
-        "0000000000050000 <timeless_fft::kernels::execute::rfft_post::execute_rfft_forward_post::<Neon, f32, f32x4>>:\n"
-        "   50000: d10103ff     sub sp, sp, #0x40\n"
-        "   50004: 540000c0     b.eq 0x5001c\n"
-        "   50008: eb01001f     cmp x0, x1\n"
-        "   5000c: 54000102     b.hs 0x5002c\n"
-        "   50010: 910103ff     add sp, sp, #0x40\n"
-        "   50014: d65f03c0     ret\n"
-        "   5001c: 4e20cc00     fmla v0.4s, v1.4s, v2.4s\n"
-        "   50020: f1000442     subs x2, x2, #0x1\n"
-        "   50024: 54ffffc1     b.ne 0x5001c\n"
-        "   50028: 17fffff8     b 0x50008\n"
-        "   5002c: 94000010     bl 0x50060 <core::panicking::panic_bounds_check>\n"
-    )
-    errs, n, _, _ = audit_disassembly(tail_merge_arm, "aarch64", 1024, True, True, True)
-    assert not errs and n == 1, f"tail-merge non-loop backward jump false positive: {errs}"
-
-    # 8. x86-64 AVX2 vinsertps inside a 256-bit kernel loop MUST fail when --forbid-x86-vinsertps is enabled
-    bad_vinsertps = (
-        "0000000000060000 <timeless_fft::kernels::radix256::radix4_stage_256::<Avx2, f32, f32x8>>:\n"
-        "   60000: c4 e3 79 21  vinsertps $0x10, %xmm1, %xmm0, %xmm0\n"
-        "   60004: 48 ff c8     decq %rax\n"
-        "   60007: 75 f7        jne 0x60000\n"
-        "   60009: c3           retq\n"
-    )
-    errs, _, _, _ = audit_disassembly(bad_vinsertps, "x86_64", 1024, True, True, False, True)
-    assert errs and "vinsertps" in errs[0], f"vinsertps loop check failed: {errs}"
-
-    # 9. x86-64 AVX2 vinsertps outside loops (prologue/epilogue) or in 128-bit order_4 MUST NOT fail
-    non_loop_vinsertps = (
-        "0000000000070000 <timeless_fft::kernels::rfft_native::radf4_stage::<Avx2, f32, f32x8>>:\n"
-        "   70000: c4 e3 79 21  vinsertps $0x10, %xmm1, %xmm0, %xmm0\n"
-        "   70004: c3           retq\n"
-        "0000000000070010 <timeless_fft::kernels::small::execute_cfft_order_4::<true, Avx2, f32>>:\n"
-        "   70010: c4 e3 79 21  vinsertps $0x10, %xmm1, %xmm0, %xmm0\n"
-        "   70014: 48 ff c8     decq %rax\n"
-        "   70017: 75 f7        jne 0x70010\n"
-        "   70019: c3           retq\n"
-    )
-    errs, _, _, _ = audit_disassembly(non_loop_vinsertps, "x86_64", 1024, True, True, False, True)
-    assert not errs, f"non-loop/128-bit vinsertps false positive: {errs}"
-
-    # CMAC dispatch bodies (kernels inlined there on aarch64) must be audited
-    for sym in ("<f32 as timeless_fft::api::dispatch_sealed::FloatSimdSealed>::dispatch_zconvolve_accumulate",
-                "<f64 as timeless_fft::api::dispatch_sealed::FloatSimdSealed>::dispatch_zconvolve_accumulate_ordered_soa"):
-        assert HOT_KERNEL_RE.search(sym), f"CMAC dispatch not covered: {sym}"
-
-    print("check_asm: self-test PASS")
-    return 0
 
 
 def main() -> int:
@@ -463,10 +506,17 @@ def main() -> int:
         action="store_true",
         help="Fail on x86-64 vinsertps scalar lane inserts in hot kernels.",
     )
+    ap.add_argument(
+        "--check-hot-calls",
+        action="store_true",
+        help="Fail on unexpected non-panic calls (call/bl/blr) inside hot loops.",
+    )
     ap.add_argument("input", nargs="?", help="Disassembly file path or '-' for stdin.")
     args = ap.parse_args()
 
     if args.self_test:
+        from check_asm_selftest import run_self_test
+
         return run_self_test()
 
     if not args.arch or not args.input:
@@ -481,6 +531,7 @@ def main() -> int:
         args.check_no_alloc,
         args.forbid_neon_fneg,
         args.forbid_x86_vinsertps,
+        args.check_hot_calls,
     )
     if errs:
         for e in errs:
