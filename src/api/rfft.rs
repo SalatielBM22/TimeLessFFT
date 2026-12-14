@@ -214,30 +214,7 @@ where
     ) -> Result<(), FftError> {
         check_len("input", input.len(), self.rfft_size)?;
         check_len("output", output.len(), self.spectrum_size())?;
-        let cfft_size = self.state.cfft_size;
-        let mut out = ComplexOut::AoS(output);
-        if let Some(ref plan) = self.native_plan
-            && F::dispatch_rfft_native_forward(
-                self.level,
-                self.state.cfft_order + 1,
-                plan,
-                &mut self.state.workspace,
-                input,
-                &mut out,
-            )
-        {
-            return Ok(());
-        }
-        F::dispatch_rfft_forward(
-            self.level,
-            &mut self.state,
-            input,
-            &mut self.rfft_buf_re[..cfft_size],
-            &mut self.rfft_buf_im[..cfft_size],
-            &mut out,
-            &self.rfft_w,
-            &self.rfft_w_k0,
-        );
+        self.forward_layout(input, ComplexOut::AoS(output));
         Ok(())
     }
 
@@ -257,8 +234,13 @@ where
         check_len("input", input.len(), self.rfft_size)?;
         check_len("out_re", out_re.len(), self.spectrum_size())?;
         check_len("out_im", out_im.len(), self.spectrum_size())?;
+        self.forward_layout(input, ComplexOut::SoA(out_re, out_im));
+        Ok(())
+    }
+
+    /// Forward RFFT into any validated spectrum layout (native pipeline first, then CFFT + post).
+    pub(super) fn forward_layout(&mut self, input: &[F], mut out: ComplexOut<'_, F>) {
         let cfft_size = self.state.cfft_size;
-        let mut out = ComplexOut::SoA(out_re, out_im);
         if let Some(ref plan) = self.native_plan
             && F::dispatch_rfft_native_forward(
                 self.level,
@@ -269,7 +251,7 @@ where
                 &mut out,
             )
         {
-            return Ok(());
+            return;
         }
         F::dispatch_rfft_forward(
             self.level,
@@ -281,7 +263,6 @@ where
             &self.rfft_w,
             &self.rfft_w_k0,
         );
-        Ok(())
     }
 
     /// Forward RFFT: real input (`size`) -> SoA complex spectrum (`size / 2 + 1` each).
@@ -298,29 +279,7 @@ where
     ) -> Result<(), FftError> {
         check_len("input", input.len(), self.spectrum_size())?;
         check_len("output", output.len(), self.rfft_size)?;
-        let inp = ComplexIn::AoS(input);
-        if let Some(ref native) = self.native_plan
-            && F::dispatch_rfft_native_backward(
-                self.level,
-                self.state.cfft_order + 1,
-                native,
-                &mut self.state.workspace,
-                &inp,
-                output,
-            )
-        {
-            return Ok(());
-        }
-        let cfft_size = self.state.cfft_size;
-        F::dispatch_rfft_backward(
-            self.level,
-            &mut self.state,
-            &inp,
-            &mut self.rfft_buf_re[..cfft_size],
-            &mut self.rfft_buf_im[..cfft_size],
-            output,
-            &self.rfft_w,
-        );
+        self.backward_layout(ComplexIn::AoS(input), output);
         Ok(())
     }
 
@@ -340,7 +299,12 @@ where
         check_len("in_re", in_re.len(), self.spectrum_size())?;
         check_len("in_im", in_im.len(), self.spectrum_size())?;
         check_len("output", output.len(), self.rfft_size)?;
-        let inp = ComplexIn::SoA(in_re, in_im);
+        self.backward_layout(ComplexIn::SoA(in_re, in_im), output);
+        Ok(())
+    }
+
+    /// Backward RFFT from any validated spectrum layout (native pipeline first, then pre + CFFT).
+    pub(super) fn backward_layout(&mut self, inp: ComplexIn<'_, F>, output: &mut [F]) {
         if let Some(ref native) = self.native_plan
             && F::dispatch_rfft_native_backward(
                 self.level,
@@ -351,7 +315,7 @@ where
                 output,
             )
         {
-            return Ok(());
+            return;
         }
         let cfft_size = self.state.cfft_size;
         F::dispatch_rfft_backward(
@@ -363,7 +327,6 @@ where
             output,
             &self.rfft_w,
         );
-        Ok(())
     }
 
     /// Backward RFFT: SoA complex spectrum (`size / 2 + 1` each) -> real output (`size`).
@@ -522,11 +485,7 @@ where
         output: &mut [F],
     ) -> Result<(), FftError> {
         self.try_backward_aos(input, output)?;
-        let n = self.rfft_size;
-        if n > 2 {
-            let scale = F::from_f64(2.0 / (n as f64));
-            F::dispatch_scale_slice(self.level, &mut output[..n], scale);
-        }
+        self.scale_backward_output(output);
         Ok(())
     }
 
@@ -547,11 +506,7 @@ where
         output: &mut [F],
     ) -> Result<(), FftError> {
         self.try_backward_soa(in_re, in_im, output)?;
-        let n = self.rfft_size;
-        if n > 2 {
-            let scale = F::from_f64(2.0 / (n as f64));
-            F::dispatch_scale_slice(self.level, &mut output[..n], scale);
-        }
+        self.scale_backward_output(output);
         Ok(())
     }
 
@@ -559,5 +514,14 @@ where
     pub fn backward_soa_normalized(&mut self, in_re: &[F], in_im: &[F], output: &mut [F]) {
         self.try_backward_soa_normalized(in_re, in_im, output)
             .unwrap_or_else(|e| panic_fft_error(e));
+    }
+
+    /// `output[..size] *= 2 / size` (exact dyadic power of two).
+    pub(super) fn scale_backward_output(&self, output: &mut [F]) {
+        let n = self.rfft_size;
+        if n > 2 {
+            let scale = F::from_f64(2.0 / (n as f64));
+            F::dispatch_scale_slice(self.level, &mut output[..n], scale);
+        }
     }
 }

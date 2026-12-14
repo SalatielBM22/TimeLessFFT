@@ -12,7 +12,7 @@ use crate::kernels::rfft_native::{
     native_ordered_aos_to_unordered, native_ordered_soa_to_unordered,
     native_unordered_to_ordered_aos, native_unordered_to_ordered_soa,
 };
-use crate::simd::level_uses_256;
+use crate::simd::{ComplexSlot, level_uses_256};
 use crate::spectrum::UnorderedSpectrum;
 use crate::types::{Complex, ComplexIn, ComplexOut, Float};
 
@@ -291,6 +291,16 @@ where
         spec: &UnorderedSpectrum<F>,
         output: &mut [Complex<F>],
     ) -> Result<(), FftError> {
+        self.unordered_to_ordered_pairs(spec, output)
+    }
+
+    /// [`Rfft::try_unordered_to_ordered_aos`] for any array-of-pairs bin type (`Complex<F>`,
+    /// interleaved `[F; 2]`); `output.len()` counts bins.
+    pub(super) fn unordered_to_ordered_pairs<T: ComplexSlot<F>>(
+        &self,
+        spec: &UnorderedSpectrum<F>,
+        output: &mut [T],
+    ) -> Result<(), FftError> {
         self.check_spectrum(spec)?;
         check_len("spectrum", spec.data.len(), self.rfft_size)?;
         check_len("output", output.len(), self.spectrum_size())?;
@@ -310,6 +320,16 @@ where
     pub fn try_ordered_aos_to_unordered(
         &self,
         input: &[Complex<F>],
+        spec: &mut UnorderedSpectrum<F>,
+    ) -> Result<(), FftError> {
+        self.ordered_pairs_to_unordered(input, spec)
+    }
+
+    /// [`Rfft::try_ordered_aos_to_unordered`] for any array-of-pairs bin type; `input.len()`
+    /// counts bins and the imaginary parts of DC and Nyquist are ignored.
+    pub(super) fn ordered_pairs_to_unordered<T: ComplexSlot<F>>(
+        &self,
+        input: &[T],
         spec: &mut UnorderedSpectrum<F>,
     ) -> Result<(), FftError> {
         self.check_spectrum(spec)?;

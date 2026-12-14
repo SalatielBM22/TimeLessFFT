@@ -3,7 +3,7 @@
 
 use fearless_simd::Simd;
 
-use crate::simd::SimdVec;
+use crate::simd::{ComplexSlot, SimdVec, SlotVec};
 use crate::types::{Complex, ComplexIn, Float};
 
 use super::backward_last::{radb4_stage_k_const, radb4_stage_k_dyn};
@@ -75,15 +75,17 @@ pub(super) fn radb4_first<S: Simd, F: Float, V: NativeRfftVec<S, F>>(
     let h = F::from_f64(core::f64::consts::FRAC_1_SQRT_2);
     let neg_h = F::from_f64(-core::f64::consts::FRAC_1_SQRT_2);
 
-    match input {
-        ComplexIn::AoS(inp) => {
+    // One body for both array-of-pairs layouts (`Complex<F>` / interleaved `[F; 2]`, #42).
+    macro_rules! pairs_arm {
+        ($pairs:expr) => {{
+            let inp = $pairs;
             let inp = &inp[..=2 * m];
 
             // k = 0 (DC, Nyquist scaled by 0.5; Q1 unscaled)
             {
-                let dc = inp[0].re * half;
-                let nyq = inp[2 * m].re * half;
-                let q1 = inp[m];
+                let dc = inp[0].to_complex().re * half;
+                let nyq = inp[2 * m].to_complex().re * half;
+                let q1 = inp[m].to_complex();
                 let s = dc + nyq;
                 let d = dc - nyq;
                 dst[0] = s + q1.re;
@@ -93,8 +95,8 @@ pub(super) fn radb4_first<S: Simd, F: Float, V: NativeRfftVec<S, F>>(
             }
             // k = m / 2
             {
-                let m0 = inp[half_m];
-                let m1 = inp[m + half_m];
+                let m0 = inp[half_m].to_complex();
+                let m1 = inp[m + half_m].to_complex();
                 let u = (m0.re - m1.re) * h;
                 let v = (m0.im + m1.im) * neg_h;
                 let p = &mut dst[4 * half_m..4 * half_m + 4];
@@ -116,8 +118,8 @@ pub(super) fn radb4_first<S: Simd, F: Float, V: NativeRfftVec<S, F>>(
                 let m_neg = m - k - (w - 1);
                 let m2_neg = 2 * m - k - (w - 1);
 
-                let (y0r, y0i) = V::load_aos_slice::<true>(simd, &inp[k..k + w]);
-                let (y3r_raw, y3i_raw) = V::load_aos_slice::<true>(simd, &inp[m2_neg..m2_neg + w]);
+                let (y0r, y0i) = V::load_slots(simd, &inp[k..k + w]);
+                let (y3r_raw, y3i_raw) = V::load_slots(simd, &inp[m2_neg..m2_neg + w]);
                 let y3r = y3r_raw.reverse(simd);
                 let y3i = y3i_raw.reverse(simd);
 
@@ -126,10 +128,10 @@ pub(super) fn radb4_first<S: Simd, F: Float, V: NativeRfftVec<S, F>>(
                 let ai = y0i - y3i;
                 let ci = y0i + y3i;
 
-                let (y1r_raw, y1i_raw) = V::load_aos_slice::<true>(simd, &inp[m_neg..m_neg + w]);
+                let (y1r_raw, y1i_raw) = V::load_slots(simd, &inp[m_neg..m_neg + w]);
                 let y1r = y1r_raw.reverse(simd);
                 let y1i = y1i_raw.reverse(simd);
-                let (y2r, y2i) = V::load_aos_slice::<true>(simd, &inp[m + k..m + k + w]);
+                let (y2r, y2i) = V::load_slots(simd, &inp[m + k..m + k + w]);
 
                 let br = y2r + y1r;
                 let di = y2r - y1r;
@@ -167,14 +169,23 @@ pub(super) fn radb4_first<S: Simd, F: Float, V: NativeRfftVec<S, F>>(
             for (t_idx, k) in (1 + n_vec * w..half_m).enumerate() {
                 let tw = &last_w[tail_w_off + t_idx * 6..tail_w_off + t_idx * 6 + 6];
                 radb4_first_scalar_bin(
-                    [inp[k], inp[m - k], inp[m + k], inp[2 * m - k]],
+                    [
+                        inp[k].to_complex(),
+                        inp[m - k].to_complex(),
+                        inp[m + k].to_complex(),
+                        inp[2 * m - k].to_complex(),
+                    ],
                     tw,
                     dst,
                     m,
                     k,
                 );
             }
-        }
+        }};
+    }
+    match input {
+        ComplexIn::AoS(inp) => pairs_arm!(inp),
+        ComplexIn::Interleaved(s) => pairs_arm!(s.as_chunks::<2>().0),
         ComplexIn::SoA(in_re, in_im) => {
             let in_re = &in_re[..=2 * m];
             let in_im = &in_im[..=2 * m];
@@ -283,7 +294,6 @@ pub(super) fn radb4_first<S: Simd, F: Float, V: NativeRfftVec<S, F>>(
                 );
             }
         }
-        ComplexIn::Interleaved(_) => unreachable!("Rfft::backward only accepts AoS or SoA"),
     }
 }
 

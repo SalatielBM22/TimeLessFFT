@@ -5,7 +5,7 @@ use fearless_simd::Simd;
 
 use crate::kernels::codelets::radix8_butterfly_fwd_symbolic;
 use crate::plan::CfftState;
-use crate::simd::SimdVec;
+use crate::simd::{ComplexSlot, SimdVec, SlotVec};
 use crate::types::{ComplexIn, ComplexOut, Float};
 
 use super::*;
@@ -98,14 +98,15 @@ pub(super) fn store_aos_r8_o7<
     S: Simd,
     F: Float,
     V: SimdVec<S, F>,
+    T: crate::simd::ComplexSlot<F>,
 >(
-    s: &mut [crate::Complex<F>; 128],
+    s: &mut [T; 128],
     z: [(V, V); 8],
 ) {
     let lanes = V::LANES;
     for (k, &(zr, zi)) in z.iter().enumerate() {
         let base = k * 16 + OFFSET;
-        zr.store_aos_slice::<IS_FORWARD>(zi, &mut s[base..base + lanes]);
+        T::store_vec::<IS_FORWARD, S, V>(zr, zi, &mut s[base..base + lanes]);
     }
 }
 
@@ -129,7 +130,7 @@ fn store_any_r8_o7<
         }
         ComplexOut::AoS(s) => {
             let s: &mut [crate::Complex<F>; 128] = (&mut s[..128]).try_into().unwrap();
-            store_aos_r8_o7::<IS_FORWARD, OFFSET, S, F, V>(s, z);
+            store_aos_r8_o7::<IS_FORWARD, OFFSET, S, F, V, _>(s, z);
         }
         ComplexOut::Interleaved(s) => {
             let s = &mut s[..256];
@@ -474,24 +475,24 @@ fn execute_cfft_order_7_256_lane8_aos<
     mid_i: &mut [F; 128],
     tmp_r: &mut [F; 128],
     tmp_i: &mut [F; 128],
-    input: &[crate::Complex<F>; 128],
-    output: &mut [crate::Complex<F>; 128],
+    input: &[impl ComplexSlot<F>; 128],
+    output: &mut [impl ComplexSlot<F>; 128],
 ) {
     simd.vectorize(
         #[inline(always)]
         || {
             order7_lane8_pass1_r4x4::<S, F, V, _>(
                 simd,
-                |r| V::load_aos_slice::<IS_FORWARD>(simd, &input[r * 8..r * 8 + 8]),
+                |r| V::load_slots_dir::<IS_FORWARD, _>(simd, &input[r * 8..r * 8 + 8]),
                 mid_r,
                 mid_i,
                 tmp_r,
                 tmp_i,
             );
             let z0 = order7_lane8_pass2_compute::<0, 0, S, F, V>(simd, mid_r, mid_i, w);
-            store_aos_r8_o7::<IS_FORWARD, 0, S, F, V>(output, z0);
+            store_aos_r8_o7::<IS_FORWARD, 0, S, F, V, _>(output, z0);
             let z1 = order7_lane8_pass2_compute::<8, 112, S, F, V>(simd, mid_r, mid_i, w);
-            store_aos_r8_o7::<IS_FORWARD, 8, S, F, V>(output, z1);
+            store_aos_r8_o7::<IS_FORWARD, 8, S, F, V, _>(output, z1);
         },
     )
 }
@@ -604,15 +605,15 @@ fn execute_cfft_order_7_256_lane4_aos<
     mid_i: &mut [F; 128],
     tmp_r: &mut [F; 128],
     tmp_i: &mut [F; 128],
-    input: &[crate::Complex<F>; 128],
-    output: &mut [crate::Complex<F>; 128],
+    input: &[impl ComplexSlot<F>; 128],
+    output: &mut [impl ComplexSlot<F>; 128],
 ) {
     simd.vectorize(
         #[inline(always)]
         || {
             order7_lane4_pass1_r4x4::<0, S, F, V, _>(
                 simd,
-                |r| V::load_aos_slice::<IS_FORWARD>(simd, &input[r * 8..r * 8 + 4]),
+                |r| V::load_slots_dir::<IS_FORWARD, _>(simd, &input[r * 8..r * 8 + 4]),
                 mid_r,
                 mid_i,
                 tmp_r,
@@ -620,20 +621,20 @@ fn execute_cfft_order_7_256_lane4_aos<
             );
             order7_lane4_pass1_r4x4::<4, S, F, V, _>(
                 simd,
-                |r| V::load_aos_slice::<IS_FORWARD>(simd, &input[r * 8 + 4..r * 8 + 8]),
+                |r| V::load_slots_dir::<IS_FORWARD, _>(simd, &input[r * 8 + 4..r * 8 + 8]),
                 mid_r,
                 mid_i,
                 tmp_r,
                 tmp_i,
             );
             let z0 = order7_lane4_pass2_compute::<0, 0, S, F, V>(simd, tmp_r, tmp_i, w);
-            store_aos_r8_o7::<IS_FORWARD, 0, S, F, V>(output, z0);
+            store_aos_r8_o7::<IS_FORWARD, 0, S, F, V, _>(output, z0);
             let z1 = order7_lane4_pass2_compute::<4, 56, S, F, V>(simd, tmp_r, tmp_i, w);
-            store_aos_r8_o7::<IS_FORWARD, 4, S, F, V>(output, z1);
+            store_aos_r8_o7::<IS_FORWARD, 4, S, F, V, _>(output, z1);
             let z2 = order7_lane4_pass2_compute::<8, 112, S, F, V>(simd, tmp_r, tmp_i, w);
-            store_aos_r8_o7::<IS_FORWARD, 8, S, F, V>(output, z2);
+            store_aos_r8_o7::<IS_FORWARD, 8, S, F, V, _>(output, z2);
             let z3 = order7_lane4_pass2_compute::<12, 168, S, F, V>(simd, tmp_r, tmp_i, w);
-            store_aos_r8_o7::<IS_FORWARD, 12, S, F, V>(output, z3);
+            store_aos_r8_o7::<IS_FORWARD, 12, S, F, V, _>(output, z3);
         },
     )
 }
@@ -746,6 +747,15 @@ pub(crate) fn execute_cfft_order_7_256<
                     simd, w, mid_r, mid_i, tmp_r, tmp_i, inp, out,
                 );
             }
+            (ComplexIn::Interleaved(inp), ComplexOut::Interleaved(out)) => {
+                // Same kernel on `[F; 2]` bins: bit-identical to AoS (#42).
+                let inp: &[[F; 2]; 128] = (&inp.as_chunks::<2>().0[..128]).try_into().unwrap();
+                let out: &mut [[F; 2]; 128] =
+                    (&mut out.as_chunks_mut::<2>().0[..128]).try_into().unwrap();
+                execute_cfft_order_7_256_lane8_aos::<IS_FORWARD, S, F, V>(
+                    simd, w, mid_r, mid_i, tmp_r, tmp_i, inp, out,
+                );
+            }
             (inp, out) => {
                 execute_cfft_order_7_256_lane8_generic::<IS_FORWARD, S, F, V>(
                     simd, w, mid_r, mid_i, tmp_r, tmp_i, inp, out,
@@ -766,6 +776,15 @@ pub(crate) fn execute_cfft_order_7_256<
             (ComplexIn::AoS(inp), ComplexOut::AoS(out)) => {
                 let inp: &[crate::Complex<F>; 128] = (&inp[..128]).try_into().unwrap();
                 let out: &mut [crate::Complex<F>; 128] = (&mut out[..128]).try_into().unwrap();
+                execute_cfft_order_7_256_lane4_aos::<IS_FORWARD, S, F, V>(
+                    simd, w, mid_r, mid_i, tmp_r, tmp_i, inp, out,
+                );
+            }
+            (ComplexIn::Interleaved(inp), ComplexOut::Interleaved(out)) => {
+                // Same kernel on `[F; 2]` bins: bit-identical to AoS (#42).
+                let inp: &[[F; 2]; 128] = (&inp.as_chunks::<2>().0[..128]).try_into().unwrap();
+                let out: &mut [[F; 2]; 128] =
+                    (&mut out.as_chunks_mut::<2>().0[..128]).try_into().unwrap();
                 execute_cfft_order_7_256_lane4_aos::<IS_FORWARD, S, F, V>(
                     simd, w, mid_r, mid_i, tmp_r, tmp_i, inp, out,
                 );

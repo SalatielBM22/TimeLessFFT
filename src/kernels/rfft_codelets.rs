@@ -14,7 +14,7 @@ use crate::kernels::l1_codelets::{
     load_soa_r8, order6_128_pass1_store, order6_128_pass2_compute, order6_256_core,
     order6_lane4_pass1_store, order6_lane4_pass2_compute, store_soa_r8,
 };
-use crate::simd::{FloatSimd, SimdVec};
+use crate::simd::{ComplexSlot, FloatSimd, SimdVec, SlotVec};
 use crate::types::{Complex, ComplexIn, ComplexOut, Float};
 
 #[inline(always)]
@@ -158,17 +158,17 @@ fn post_soa_to_soa_64<S: Simd, F: Float, V: SimdVec<S, F>>(
 }
 
 #[inline(always)]
-fn post_soa_to_aos_64<S: Simd, F: Float, V: SimdVec<S, F>>(
+fn post_soa_to_aos_64<S: Simd, F: Float, V: SimdVec<S, F>, T: ComplexSlot<F>>(
     simd: S,
     in_re: &[F; 64],
     in_im: &[F; 64],
-    out: &mut [Complex<F>; 65],
+    out: &mut [T; 65],
     rfft_w: &[F; 64],
 ) {
     let r0 = in_re[0];
     let i0 = in_im[0];
-    out[0] = Complex::new(r0 + i0, F::ZERO);
-    out[64] = Complex::new(r0 - i0, F::ZERO);
+    out[0] = T::from_complex(Complex::new(r0 + i0, F::ZERO));
+    out[64] = T::from_complex(Complex::new(r0 - i0, F::ZERO));
 
     let lanes = V::LANES;
     let pair = lanes << 1;
@@ -189,8 +189,8 @@ fn post_soa_to_aos_64<S: Simd, F: Float, V: SimdVec<S, F>>(
             i2,
             &rfft_w[b * pair..(b + 1) * pair],
         );
-        xr_k.store_aos_slice::<true>(xi_k, &mut out[k..k + lanes]);
-        xr_m.store_aos_slice::<true>(xi_m, &mut out[m..m + lanes]);
+        xr_k.store_slots(xi_k, &mut out[k..k + lanes]);
+        xr_m.store_slots(xi_m, &mut out[m..m + lanes]);
         b += 1;
     }
 }
@@ -237,15 +237,15 @@ fn pre_soa_to_soa_64<S: Simd, F: Float, V: SimdVec<S, F>>(
 }
 
 #[inline(always)]
-fn pre_aos_to_soa_64<S: Simd, F: Float, V: SimdVec<S, F>>(
+fn pre_aos_to_soa_64<S: Simd, F: Float, V: SimdVec<S, F>, T: ComplexSlot<F>>(
     simd: S,
-    input: &[Complex<F>; 65],
+    input: &[T; 65],
     out_re: &mut [F; 64],
     out_im: &mut [F; 64],
     rfft_w: &[F; 64],
 ) {
-    let r0 = input[0].re;
-    let r_nyq = input[64].re;
+    let r0 = input[0].to_complex().re;
+    let r_nyq = input[64].to_complex().re;
     out_re[0] = (r0 + r_nyq) * F::HALF;
     out_im[0] = (r0 - r_nyq) * F::HALF;
 
@@ -256,8 +256,8 @@ fn pre_aos_to_soa_64<S: Simd, F: Float, V: SimdVec<S, F>>(
     while b < num_blocks {
         let k = b * lanes + 1;
         let m = 64 - k - lanes + 1;
-        let (r1, i1) = V::load_aos_slice::<true>(simd, &input[k..k + lanes]);
-        let (r2, i2) = V::load_aos_slice::<true>(simd, &input[m..m + lanes]);
+        let (r1, i1) = V::load_slots(simd, &input[k..k + lanes]);
+        let (r2, i2) = V::load_slots(simd, &input[m..m + lanes]);
         let ((zr_k, zi_k), (zr_m, zi_m)) = rfft_bwd_bf_factored::<S, F, V>(
             simd,
             r1,
@@ -312,14 +312,14 @@ fn rfft_order_7_fwd_128_soa<S: Simd, F: FloatSimd<S>>(
 }
 
 #[inline(never)]
-fn rfft_order_7_fwd_128_aos<S: Simd, F: FloatSimd<S>>(
+fn rfft_order_7_fwd_128_aos<S: Simd, F: FloatSimd<S>, T: ComplexSlot<F>>(
     simd: S,
     cfft_w: &[F; 112],
     rfft_w: &[F; 64],
     input: &[F; 128],
     buf_re: &mut [F; 64],
     buf_im: &mut [F; 64],
-    out: &mut [Complex<F>; 65],
+    out: &mut [T; 65],
 ) {
     simd.vectorize(
         #[inline(always)]
@@ -337,7 +337,7 @@ fn rfft_order_7_fwd_128_aos<S: Simd, F: FloatSimd<S>>(
             let z1 = order6_128_pass2_compute::<4, 56, S, F>(simd, &tmp_r, &tmp_i, cfft_w);
             store_soa_r8::<true, 4, S, F, F::Vec>(buf_re, buf_im, z1);
 
-            post_soa_to_aos_64::<S, F, F::Vec>(simd, buf_re, buf_im, out, rfft_w);
+            post_soa_to_aos_64::<S, F, F::Vec, _>(simd, buf_re, buf_im, out, rfft_w);
         },
     )
 }
@@ -375,11 +375,11 @@ fn rfft_order_7_inv_128_soa<S: Simd, F: FloatSimd<S>>(
 }
 
 #[inline(never)]
-fn rfft_order_7_inv_128_aos<S: Simd, F: FloatSimd<S>>(
+fn rfft_order_7_inv_128_aos<S: Simd, F: FloatSimd<S>, T: ComplexSlot<F>>(
     simd: S,
     cfft_w: &[F; 112],
     rfft_w: &[F; 64],
-    input: &[Complex<F>; 65],
+    input: &[T; 65],
     buf_re: &mut [F; 64],
     buf_im: &mut [F; 64],
     output: &mut [F; 128],
@@ -387,7 +387,7 @@ fn rfft_order_7_inv_128_aos<S: Simd, F: FloatSimd<S>>(
     simd.vectorize(
         #[inline(always)]
         || {
-            pre_aos_to_soa_64::<S, F, F::Vec>(simd, input, buf_re, buf_im, rfft_w);
+            pre_aos_to_soa_64::<S, F, F::Vec, _>(simd, input, buf_re, buf_im, rfft_w);
 
             let mut tmp_r = [F::ZERO; 64];
             let mut tmp_i = [F::ZERO; 64];
@@ -432,14 +432,14 @@ fn rfft_order_7_fwd_256_soa<S: Simd, F: Float, V: SimdVec<S, F>>(
 }
 
 #[inline(never)]
-fn rfft_order_7_fwd_256_aos<S: Simd, F: Float, V: SimdVec<S, F>>(
+fn rfft_order_7_fwd_256_aos<S: Simd, F: Float, V: SimdVec<S, F>, T: ComplexSlot<F>>(
     simd: S,
     cfft_w: &[F; 112],
     rfft_w: &[F; 64],
     input: &[F; 128],
     buf_re: &mut [F; 64],
     buf_im: &mut [F; 64],
-    out: &mut [Complex<F>; 65],
+    out: &mut [T; 65],
 ) {
     simd.vectorize(
         #[inline(always)]
@@ -447,7 +447,7 @@ fn rfft_order_7_fwd_256_aos<S: Simd, F: Float, V: SimdVec<S, F>>(
             let x = load_interleaved_r8::<true, 0, S, F, V>(simd, input);
             let z = order6_256_core::<S, F, V>(simd, cfft_w, x);
             store_soa_r8::<true, 0, S, F, V>(buf_re, buf_im, z);
-            post_soa_to_aos_64::<S, F, V>(simd, buf_re, buf_im, out, rfft_w);
+            post_soa_to_aos_64::<S, F, V, _>(simd, buf_re, buf_im, out, rfft_w);
         },
     )
 }
@@ -476,11 +476,11 @@ fn rfft_order_7_inv_256_soa<S: Simd, F: Float, V: SimdVec<S, F>>(
 }
 
 #[inline(never)]
-fn rfft_order_7_inv_256_aos<S: Simd, F: Float, V: SimdVec<S, F>>(
+fn rfft_order_7_inv_256_aos<S: Simd, F: Float, V: SimdVec<S, F>, T: ComplexSlot<F>>(
     simd: S,
     cfft_w: &[F; 112],
     rfft_w: &[F; 64],
-    input: &[Complex<F>; 65],
+    input: &[T; 65],
     buf_re: &mut [F; 64],
     buf_im: &mut [F; 64],
     output: &mut [F; 128],
@@ -488,7 +488,7 @@ fn rfft_order_7_inv_256_aos<S: Simd, F: Float, V: SimdVec<S, F>>(
     simd.vectorize(
         #[inline(always)]
         || {
-            pre_aos_to_soa_64::<S, F, V>(simd, input, buf_re, buf_im, rfft_w);
+            pre_aos_to_soa_64::<S, F, V, _>(simd, input, buf_re, buf_im, rfft_w);
             let x = load_soa_r8::<false, 0, S, F, V>(simd, buf_re, buf_im);
             let z = order6_256_core::<S, F, V>(simd, cfft_w, x);
             store_interleaved_r8::<false, 0, S, F, V>(output, z);
@@ -530,14 +530,14 @@ fn rfft_order_7_fwd_256_lane4_soa<S: Simd, F: Float, V: SimdVec<S, F>>(
 }
 
 #[inline(never)]
-fn rfft_order_7_fwd_256_lane4_aos<S: Simd, F: Float, V: SimdVec<S, F>>(
+fn rfft_order_7_fwd_256_lane4_aos<S: Simd, F: Float, V: SimdVec<S, F>, T: ComplexSlot<F>>(
     simd: S,
     cfft_w: &[F; 112],
     rfft_w: &[F; 64],
     input: &[F; 128],
     buf_re: &mut [F; 64],
     buf_im: &mut [F; 64],
-    out: &mut [Complex<F>; 65],
+    out: &mut [T; 65],
 ) {
     simd.vectorize(
         #[inline(always)]
@@ -555,7 +555,7 @@ fn rfft_order_7_fwd_256_lane4_aos<S: Simd, F: Float, V: SimdVec<S, F>>(
             let z1 = order6_lane4_pass2_compute::<4, 56, S, F, V>(simd, &tmp_r, &tmp_i, cfft_w);
             store_soa_r8::<true, 4, S, F, V>(buf_re, buf_im, z1);
 
-            post_soa_to_aos_64::<S, F, V>(simd, buf_re, buf_im, out, rfft_w);
+            post_soa_to_aos_64::<S, F, V, _>(simd, buf_re, buf_im, out, rfft_w);
         },
     )
 }
@@ -593,11 +593,11 @@ fn rfft_order_7_inv_256_lane4_soa<S: Simd, F: Float, V: SimdVec<S, F>>(
 }
 
 #[inline(never)]
-fn rfft_order_7_inv_256_lane4_aos<S: Simd, F: Float, V: SimdVec<S, F>>(
+fn rfft_order_7_inv_256_lane4_aos<S: Simd, F: Float, V: SimdVec<S, F>, T: ComplexSlot<F>>(
     simd: S,
     cfft_w: &[F; 112],
     rfft_w: &[F; 64],
-    input: &[Complex<F>; 65],
+    input: &[T; 65],
     buf_re: &mut [F; 64],
     buf_im: &mut [F; 64],
     output: &mut [F; 128],
@@ -608,7 +608,7 @@ fn rfft_order_7_inv_256_lane4_aos<S: Simd, F: Float, V: SimdVec<S, F>>(
             let mut tmp_r = [F::ZERO; 64];
             let mut tmp_i = [F::ZERO; 64];
 
-            pre_aos_to_soa_64::<S, F, V>(simd, input, buf_re, buf_im, rfft_w);
+            pre_aos_to_soa_64::<S, F, V, _>(simd, input, buf_re, buf_im, rfft_w);
             let x0 = load_soa_r8::<false, 0, S, F, V>(simd, buf_re, buf_im);
             order6_lane4_pass1_store::<0, S, F, V>(simd, x0, &mut tmp_r, &mut tmp_i);
             let x1 = load_soa_r8::<false, 4, S, F, V>(simd, buf_re, buf_im);
@@ -646,6 +646,25 @@ pub(crate) fn try_rfft_order_7_fwd<S: Simd, F: FloatSimd<S>>(
     let inp: &[F; 128] = (&input[..128]).try_into().unwrap();
     let br: &mut [F; 64] = (&mut buf_re[..64]).try_into().unwrap();
     let bi: &mut [F; 64] = (&mut buf_im[..64]).try_into().unwrap();
+    // One body for both array-of-pairs layouts (`Complex<F>` / interleaved `[F; 2]`, #42).
+    macro_rules! pairs_arm {
+        ($pairs:expr) => {{
+            let out = $pairs;
+            let out: &mut [_; 65] = (&mut out[..65]).try_into().unwrap();
+            if can_256_8 {
+                rfft_order_7_fwd_256_aos::<S, F, F::Vec256, _>(
+                    simd, cfft_w, rfft_w, inp, br, bi, out,
+                );
+            } else if can_256_4 {
+                rfft_order_7_fwd_256_lane4_aos::<S, F, F::Vec256, _>(
+                    simd, cfft_w, rfft_w, inp, br, bi, out,
+                );
+            } else {
+                rfft_order_7_fwd_128_aos::<S, F, _>(simd, cfft_w, rfft_w, inp, br, bi, out);
+            }
+            true
+        }};
+    }
     match output {
         ComplexOut::SoA(ro, io) => {
             let ro: &mut [F; 65] = (&mut ro[..65]).try_into().unwrap();
@@ -663,20 +682,8 @@ pub(crate) fn try_rfft_order_7_fwd<S: Simd, F: FloatSimd<S>>(
             }
             true
         }
-        ComplexOut::AoS(out) => {
-            let out: &mut [Complex<F>; 65] = (&mut out[..65]).try_into().unwrap();
-            if can_256_8 {
-                rfft_order_7_fwd_256_aos::<S, F, F::Vec256>(simd, cfft_w, rfft_w, inp, br, bi, out);
-            } else if can_256_4 {
-                rfft_order_7_fwd_256_lane4_aos::<S, F, F::Vec256>(
-                    simd, cfft_w, rfft_w, inp, br, bi, out,
-                );
-            } else {
-                rfft_order_7_fwd_128_aos::<S, F>(simd, cfft_w, rfft_w, inp, br, bi, out);
-            }
-            true
-        }
-        ComplexOut::Interleaved(_) => false,
+        ComplexOut::AoS(out) => pairs_arm!(out),
+        ComplexOut::Interleaved(s) => pairs_arm!(s.as_chunks_mut::<2>().0),
     }
 }
 
@@ -704,6 +711,25 @@ pub(crate) fn try_rfft_order_7_inv<S: Simd, F: FloatSimd<S>>(
     let out: &mut [F; 128] = (&mut output[..128]).try_into().unwrap();
     let br: &mut [F; 64] = (&mut buf_re[..64]).try_into().unwrap();
     let bi: &mut [F; 64] = (&mut buf_im[..64]).try_into().unwrap();
+    // One body for both array-of-pairs layouts (`Complex<F>` / interleaved `[F; 2]`, #42).
+    macro_rules! pairs_arm {
+        ($pairs:expr) => {{
+            let inp = $pairs;
+            let inp: &[_; 65] = (&inp[..65]).try_into().unwrap();
+            if can_256_8 {
+                rfft_order_7_inv_256_aos::<S, F, F::Vec256, _>(
+                    simd, cfft_w, rfft_w, inp, br, bi, out,
+                );
+            } else if can_256_4 {
+                rfft_order_7_inv_256_lane4_aos::<S, F, F::Vec256, _>(
+                    simd, cfft_w, rfft_w, inp, br, bi, out,
+                );
+            } else {
+                rfft_order_7_inv_128_aos::<S, F, _>(simd, cfft_w, rfft_w, inp, br, bi, out);
+            }
+            true
+        }};
+    }
     match input {
         ComplexIn::SoA(ri, ii) => {
             let ri: &[F; 65] = (&ri[..65]).try_into().unwrap();
@@ -721,19 +747,7 @@ pub(crate) fn try_rfft_order_7_inv<S: Simd, F: FloatSimd<S>>(
             }
             true
         }
-        ComplexIn::AoS(inp) => {
-            let inp: &[Complex<F>; 65] = (&inp[..65]).try_into().unwrap();
-            if can_256_8 {
-                rfft_order_7_inv_256_aos::<S, F, F::Vec256>(simd, cfft_w, rfft_w, inp, br, bi, out);
-            } else if can_256_4 {
-                rfft_order_7_inv_256_lane4_aos::<S, F, F::Vec256>(
-                    simd, cfft_w, rfft_w, inp, br, bi, out,
-                );
-            } else {
-                rfft_order_7_inv_128_aos::<S, F>(simd, cfft_w, rfft_w, inp, br, bi, out);
-            }
-            true
-        }
-        ComplexIn::Interleaved(_) => false,
+        ComplexIn::AoS(inp) => pairs_arm!(inp),
+        ComplexIn::Interleaved(s) => pairs_arm!(s.as_chunks::<2>().0),
     }
 }

@@ -484,15 +484,28 @@ pub(super) fn run_rfft_forward_simd<S: SimdPreferredWidth, F: FloatSimd<S>>(
         return;
     }
     let inp = ComplexIn::Interleaved(input);
-    if S::USE_256
+    let fused = S::USE_256
         && state.num_macro_stages == 0
         && state.bailey.is_none()
         && state.cfft_order >= 9
-        && !rfft_w_k0.is_empty()
-        && let ComplexOut::AoS(out_aos) = output
-    {
+        && !rfft_w_k0.is_empty();
+    if fused && let ComplexOut::AoS(out_aos) = output {
         crate::kernels::radix256::execute_stockham_cfft_256_rfft_fused::<S, F, F::Vec256>(
             simd, state, &inp, buf_re, buf_im, out_aos, rfft_w, rfft_w_k0,
+        );
+        return;
+    }
+    if fused && let ComplexOut::Interleaved(out) = output {
+        // Same fused kernel on `[F; 2]` bins: bit-identical to AoS (#42).
+        crate::kernels::radix256::execute_stockham_cfft_256_rfft_fused::<S, F, F::Vec256>(
+            simd,
+            state,
+            &inp,
+            buf_re,
+            buf_im,
+            out.as_chunks_mut::<2>().0,
+            rfft_w,
+            rfft_w_k0,
         );
         return;
     }

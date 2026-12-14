@@ -20,9 +20,13 @@ exclude = [
 
 [features]
 default = ["std"]
-std = ["fearless_simd/std"]
+std = ["fearless_simd/std", "num-complex?/std"]
+## Zero-copy `num_complex::Complex<f32/f64>` entrypoints (`*_num_complex`) and `From` conversions.
+num-complex = ["dep:num-complex", "dep:bytemuck"]
 
 [dependencies]
 fearless_simd = { version = "1.3", default-features = false, features = ["libm"] }
+num-complex = { version = "0.4", default-features = false, features = ["bytemuck"], optional = true }
+bytemuck = { version = "1", default-features = false, optional = true }
 
 [dev-dependencies]

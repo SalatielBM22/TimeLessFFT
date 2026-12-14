@@ -101,9 +101,36 @@ rfft.forward_aos(&signal, &mut rfft_spec);
 rfft.backward_aos_normalized(&rfft_spec, &mut rfft_rt); // == signal
 ```
 
-### 3. Fast Circular / Partitioned Convolution (`UnorderedSpectrum` + Ordered Bridge)
+### 3. Interleaved `[re, im]` Buffers & Optional Zero-Copy `num-complex`
 
-Use the fast opaque unordered API (`try_forward_unordered_into`, `try_zconvolve_accumulate_typed`, `try_backward_unordered_from`) in real-time callbacks, and convert to or from canonical Hermitian bins whenever you need to inspect or inject an EQ/FIR spectrum (`try_unordered_to_ordered_{aos,soa}`, `try_ordered_{aos,soa}_to_unordered`):
+Raw interleaved `&[F]` buffers (`[re0, im0, re1, im1, ...]`, e.g. from C/FFI) run the same kernels as the AoS methods with zero copies: `Cfft` / `Rfft` `{try_,}{forward,backward}_interleaved{,_normalized}`. An interleaved `Rfft` spectrum holds `2 * (N / 2 + 1)` scalars; the imaginary slots of DC (`[1]`) and Nyquist (`[N + 1]`) are written as `0` and ignored on input.
+
+The opt-in `num-complex` feature (off by default; adds `num-complex 0.4` and `bytemuck 1`, both `no_std`) accepts `&[num_complex::Complex<f32 | f64>]` directly through `bytemuck::try_cast_slice` (no copy, no `unsafe` in this crate, no panic path), plus `From` conversions between both `Complex` types:
+
+```toml
+[dependencies]
+timeless-fft = { version = "0.1", features = ["num-complex"] }
+```
+
+```rust,ignore
+use num_complex::Complex;
+use timeless_fft::{Cfft, Rfft};
+
+let mut cfft = Cfft::<f64>::new(10);
+let x = vec![Complex::new(1.0, 0.0); cfft.size()];
+let mut y = vec![Complex::new(0.0, 0.0); cfft.size()];
+cfft.forward_num_complex(&x, &mut y);
+
+let mut rfft = Rfft::<f32>::new(10);
+let mut bins = vec![Complex::new(0.0f32, 0.0); rfft.spectrum_size()];
+rfft.forward_num_complex(&vec![0.5f32; rfft.size()], &mut bins);
+```
+
+`Complex<F>` also gains `conj`, `mul_i`, `mul_neg_i`, `norm_sqr` and `From` conversions to and from `[F; 2]` and `(F, F)`, with no extra dependency.
+
+### 4. Fast Circular / Partitioned Convolution (`UnorderedSpectrum` + Ordered Bridge)
+
+Use the fast opaque unordered API (`try_forward_unordered_into`, `try_zconvolve_accumulate_typed`, `try_backward_unordered_from`) in real-time callbacks, and convert to or from canonical Hermitian bins whenever you need to inspect or inject an EQ/FIR spectrum (`try_unordered_to_ordered_{aos,soa,num_complex}`, `try_ordered_{aos,soa,num_complex}_to_unordered`):
 
 ```rust
 use timeless_fft::{Complex, FftError, Rfft};
@@ -132,7 +159,7 @@ fn convolve_block() -> Result<(), FftError> {
 }
 ```
 
-### 4. Microarchitecture-Aware Planner & Optional `Wisdom`
+### 5. Microarchitecture-Aware Planner & Optional `Wisdom`
 
 By default, `Cfft::new` / `Rfft::new` use `PlanMode::Deterministic` (zero measurement overhead, host-profile aware). Under `feature = "std"`, you can opt into `PlanMode::Measure` (`< 20 ms` budget/plan) and persist the measured schedules in a host-scoped `Wisdom` text cache (`timeless-fft-wisdom-v1`; foreign CPU fingerprints parse cleanly and are safely ignored):
 

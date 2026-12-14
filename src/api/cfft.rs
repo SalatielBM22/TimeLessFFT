@@ -420,7 +420,7 @@ where
     }
 
     #[inline(always)]
-    fn run<const IS_FORWARD: bool>(
+    pub(super) fn run<const IS_FORWARD: bool>(
         &mut self,
         input: ComplexIn<'_, F>,
         mut output: ComplexOut<'_, F>,

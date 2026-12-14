@@ -13,7 +13,7 @@
 use fearless_simd::Simd;
 
 use crate::kernels::execute::SpectrumIn;
-use crate::simd::SimdVec;
+use crate::simd::{ComplexSlot, SimdVec, SlotVec};
 use crate::types::{ComplexIn, Float};
 
 /// `(cr, ci) + (ar + i ai) * (br + i bi) * scaling` for one SoA vector block.
@@ -298,6 +298,28 @@ pub(crate) fn execute_rfft_native_spec_mul<S, F, V>(
     let re_body = &mut re[..half];
     let im_body = &mut im[..half];
 
+    // One body for both array-of-pairs layouts (`Complex<F>` / interleaved `[F; 2]`, #42);
+    // DC and Nyquist read only `.re`, so their imaginary slots never reach the output.
+    macro_rules! pairs_arm {
+        ($pairs:expr) => {{
+            let h = $pairs;
+            for ((rc, ic), hc) in re_body
+                .chunks_exact_mut(w)
+                .zip(im_body.chunks_exact_mut(w))
+                .zip(h[..half].chunks_exact(w))
+            {
+                let xr = V::load_slice(simd, rc);
+                let xi = V::load_slice(simd, ic);
+                let (br, bi) = V::load_slots(simd, hc);
+                xi.nmadd(bi, xr * br).store_slice_at(rc);
+                xi.madd(br, xr * bi).store_slice_at(ic);
+            }
+            re[0] = dc_re * h[0].to_complex().re;
+            im[0] = F::ZERO;
+            re[half] = re[half] * h[half].to_complex().re;
+            im[half] = F::ZERO;
+        }};
+    }
     match spectrum {
         SpectrumIn::Real(h) => {
             for ((rc, ic), hc) in re_body
@@ -334,23 +356,7 @@ pub(crate) fn execute_rfft_native_spec_mul<S, F, V>(
             re[half] = re[half] * hr[half];
             im[half] = F::ZERO;
         }
-        SpectrumIn::Complex(ComplexIn::AoS(h)) => {
-            for ((rc, ic), hc) in re_body
-                .chunks_exact_mut(w)
-                .zip(im_body.chunks_exact_mut(w))
-                .zip(h[..half].chunks_exact(w))
-            {
-                let xr = V::load_slice(simd, rc);
-                let xi = V::load_slice(simd, ic);
-                let (br, bi) = V::load_aos_slice::<true>(simd, hc);
-                xi.nmadd(bi, xr * br).store_slice_at(rc);
-                xi.madd(br, xr * bi).store_slice_at(ic);
-            }
-            re[0] = dc_re * h[0].re;
-            im[0] = F::ZERO;
-            re[half] = re[half] * h[half].re;
-            im[half] = F::ZERO;
-        }
-        SpectrumIn::Complex(ComplexIn::Interleaved(_)) => {}
+        SpectrumIn::Complex(ComplexIn::AoS(h)) => pairs_arm!(h),
+        SpectrumIn::Complex(ComplexIn::Interleaved(s)) => pairs_arm!(s.as_chunks::<2>().0),
     }
 }

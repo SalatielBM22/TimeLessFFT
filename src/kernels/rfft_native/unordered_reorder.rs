@@ -8,14 +8,15 @@
 //! - Native `radf4_last_unordered` layout (`last_lanes = V::LANES`, `order >= 4`)
 //! - Fallback contiguous SoA layout (`[DC, Nyq, re[1..N/2], im[1..N/2]]`, `layout_id == 0`)
 
+use crate::simd::ComplexSlot;
 use crate::types::{Complex, Float};
 
 /// Convert native unordered spectrum (`1 << order` floats) to ordered Hermitian AoS (`N / 2 + 1`).
-pub(crate) fn native_unordered_to_ordered_aos<F: Float>(
+pub(crate) fn native_unordered_to_ordered_aos<F: Float, T: ComplexSlot<F>>(
     order: usize,
     last_lanes: usize,
     unordered: &[F],
-    output: &mut [Complex<F>],
+    output: &mut [T],
 ) {
     let n = 1usize << order;
     let m = n / 4;
@@ -28,9 +29,9 @@ pub(crate) fn native_unordered_to_ordered_aos<F: Float>(
     let out = &mut output[..=2 * m];
 
     // k = 0 -> DC, Nyquist, X[N/4]
-    out[0] = Complex::new(u[0], F::ZERO);
-    out[2 * m] = Complex::new(u[1], F::ZERO);
-    out[m] = Complex::new(u[2], u[3]);
+    out[0] = T::from_complex(Complex::new(u[0], F::ZERO));
+    out[2 * m] = T::from_complex(Complex::new(u[1], F::ZERO));
+    out[m] = T::from_complex(Complex::new(u[2], u[3]));
 
     // Vectorized bulk: blocks of 8 * w floats [o0r, o0i, o3r, o3i, o1r, o1i, o2r, o2i]
     for (b, ub) in u[4..vec_end].chunks_exact(8 * w).enumerate() {
@@ -45,30 +46,30 @@ pub(crate) fn native_unordered_to_ordered_aos<F: Float>(
 
         for j in 0..w {
             let kj = k + j;
-            out[kj] = Complex::new(o0r[j], o0i[j]);
-            out[2 * m - kj] = Complex::new(o3r[j], o3i[j]);
-            out[m - kj] = Complex::new(o1r[j], o1i[j]);
-            out[m + kj] = Complex::new(o2r[j], o2i[j]);
+            out[kj] = T::from_complex(Complex::new(o0r[j], o0i[j]));
+            out[2 * m - kj] = T::from_complex(Complex::new(o3r[j], o3i[j]));
+            out[m - kj] = T::from_complex(Complex::new(o1r[j], o1i[j]));
+            out[m + kj] = T::from_complex(Complex::new(o2r[j], o2i[j]));
         }
     }
 
     // Scalar tail: k = half_m followed by (y0, y1, y2, y3) AoS quadruples
     let tail = &u[vec_end..n];
-    out[half_m] = Complex::new(tail[0], tail[1]);
-    out[m + half_m] = Complex::new(tail[2], tail[3]);
+    out[half_m] = T::from_complex(Complex::new(tail[0], tail[1]));
+    out[m + half_m] = T::from_complex(Complex::new(tail[2], tail[3]));
     for (k, src8) in (1 + n_vec * w..half_m).zip(tail[4..].as_chunks::<8>().0.iter()) {
-        out[k] = Complex::new(src8[0], src8[1]);
-        out[m - k] = Complex::new(src8[2], src8[3]);
-        out[m + k] = Complex::new(src8[4], src8[5]);
-        out[2 * m - k] = Complex::new(src8[6], src8[7]);
+        out[k] = T::from_complex(Complex::new(src8[0], src8[1]));
+        out[m - k] = T::from_complex(Complex::new(src8[2], src8[3]));
+        out[m + k] = T::from_complex(Complex::new(src8[4], src8[5]));
+        out[2 * m - k] = T::from_complex(Complex::new(src8[6], src8[7]));
     }
 }
 
 /// Convert ordered Hermitian AoS spectrum (`N / 2 + 1`) to native unordered layout (`1 << order`).
-pub(crate) fn native_ordered_aos_to_unordered<F: Float>(
+pub(crate) fn native_ordered_aos_to_unordered<F: Float, T: ComplexSlot<F>>(
     order: usize,
     last_lanes: usize,
-    input: &[Complex<F>],
+    input: &[T],
     unordered: &mut [F],
 ) {
     let n = 1usize << order;
@@ -82,10 +83,10 @@ pub(crate) fn native_ordered_aos_to_unordered<F: Float>(
     let u = &mut unordered[..n];
 
     // k = 0 -> DC, Nyquist, X[N/4]
-    u[0] = inp[0].re;
-    u[1] = inp[2 * m].re;
-    u[2] = inp[m].re;
-    u[3] = inp[m].im;
+    u[0] = inp[0].to_complex().re;
+    u[1] = inp[2 * m].to_complex().re;
+    u[2] = inp[m].to_complex().re;
+    u[3] = inp[m].to_complex().im;
 
     // Vectorized bulk
     for (b, ub) in u[4..vec_end].chunks_exact_mut(8 * w).enumerate() {
@@ -100,10 +101,10 @@ pub(crate) fn native_ordered_aos_to_unordered<F: Float>(
 
         for j in 0..w {
             let kj = k + j;
-            let y0 = inp[kj];
-            let y3 = inp[2 * m - kj];
-            let y1 = inp[m - kj];
-            let y2 = inp[m + kj];
+            let y0 = inp[kj].to_complex();
+            let y3 = inp[2 * m - kj].to_complex();
+            let y1 = inp[m - kj].to_complex();
+            let y2 = inp[m + kj].to_complex();
             o0r[j] = y0.re;
             o0i[j] = y0.im;
             o3r[j] = y3.re;
@@ -117,15 +118,15 @@ pub(crate) fn native_ordered_aos_to_unordered<F: Float>(
 
     // Scalar tail
     let tail = &mut u[vec_end..n];
-    tail[0] = inp[half_m].re;
-    tail[1] = inp[half_m].im;
-    tail[2] = inp[m + half_m].re;
-    tail[3] = inp[m + half_m].im;
+    tail[0] = inp[half_m].to_complex().re;
+    tail[1] = inp[half_m].to_complex().im;
+    tail[2] = inp[m + half_m].to_complex().re;
+    tail[3] = inp[m + half_m].to_complex().im;
     for (k, dst8) in (1 + n_vec * w..half_m).zip(tail[4..].as_chunks_mut::<8>().0.iter_mut()) {
-        let y0 = inp[k];
-        let y1 = inp[m - k];
-        let y2 = inp[m + k];
-        let y3 = inp[2 * m - k];
+        let y0 = inp[k].to_complex();
+        let y1 = inp[m - k].to_complex();
+        let y2 = inp[m + k].to_complex();
+        let y3 = inp[2 * m - k].to_complex();
         dst8[0] = y0.re;
         dst8[1] = y0.im;
         dst8[2] = y1.re;
@@ -268,40 +269,41 @@ pub(crate) fn native_ordered_soa_to_unordered<F: Float>(
 }
 
 /// Convert fallback unordered layout `[DC, Nyq, re[1..N/2], im[1..N/2]]` to ordered AoS (`N/2+1`).
-pub(crate) fn fallback_unordered_to_ordered_aos<F: Float>(
+pub(crate) fn fallback_unordered_to_ordered_aos<F: Float, T: ComplexSlot<F>>(
     n: usize,
     unordered: &[F],
-    output: &mut [Complex<F>],
+    output: &mut [T],
 ) {
     let cfft_size = n / 2;
     let half = cfft_size - 1;
     let u = &unordered[..n];
     let out = &mut output[..=cfft_size];
-    out[0] = Complex::new(u[0], F::ZERO);
-    out[cfft_size] = Complex::new(u[1], F::ZERO);
+    out[0] = T::from_complex(Complex::new(u[0], F::ZERO));
+    out[cfft_size] = T::from_complex(Complex::new(u[1], F::ZERO));
     if half > 0 {
         let (ure, uim) = u[2..n].split_at(half);
         for ((dst, &r), &i) in out[1..cfft_size].iter_mut().zip(ure).zip(uim) {
-            *dst = Complex::new(r, i);
+            *dst = T::from_complex(Complex::new(r, i));
         }
     }
 }
 
 /// Convert ordered AoS (`N/2+1`) to fallback unordered layout `[DC, Nyq, re[1..N/2], im[1..N/2]]`.
-pub(crate) fn fallback_ordered_aos_to_unordered<F: Float>(
+pub(crate) fn fallback_ordered_aos_to_unordered<F: Float, T: ComplexSlot<F>>(
     n: usize,
-    input: &[Complex<F>],
+    input: &[T],
     unordered: &mut [F],
 ) {
     let cfft_size = n / 2;
     let half = cfft_size - 1;
     let inp = &input[..=cfft_size];
     let u = &mut unordered[..n];
-    u[0] = inp[0].re;
-    u[1] = inp[cfft_size].re;
+    u[0] = inp[0].to_complex().re;
+    u[1] = inp[cfft_size].to_complex().re;
     if half > 0 {
         let (ure, uim) = u[2..n].split_at_mut(half);
         for ((c, r), i) in inp[1..cfft_size].iter().zip(ure).zip(uim) {
+            let c = c.to_complex();
             *r = c.re;
             *i = c.im;
         }

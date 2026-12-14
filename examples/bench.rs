@@ -4,7 +4,7 @@
 use std::env;
 use std::hint::black_box;
 use std::time::Instant;
-use timeless_fft::{Cfft, Complex, Rfft, detect_level};
+use timeless_fft::{Cfft, Complex, Float, FloatSimdSealed, Rfft, detect_level};
 
 fn median_secs(rounds: usize, mut f: impl FnMut()) -> f64 {
     let mut times = Vec::with_capacity(rounds);
@@ -105,8 +105,35 @@ fn bench_rfft_f64(order: usize, iters: usize) -> (f64, f64) {
     (us, mflops)
 }
 
+/// Instantiate the interleaved / `num-complex` entrypoints (#42) for the asm audit.
+fn interleaved_audit<F: Float + FloatSimdSealed>(order: usize) {
+    let n = 1usize << order;
+    let x = vec![F::HALF; 2 * n];
+    let (mut y, mut z) = (vec![F::ZERO; 2 * n], vec![F::ZERO; 2 * n]);
+    let mut c = Cfft::<F>::new(order);
+    c.forward_interleaved(black_box(&x), black_box(&mut y));
+    c.backward_interleaved_normalized(black_box(&y), black_box(&mut z));
+    let mut r = Rfft::<F>::new(order);
+    r.forward_interleaved(black_box(&x[..n]), black_box(&mut y[..n + 2]));
+    r.backward_interleaved_normalized(black_box(&y[..n + 2]), black_box(&mut z[..n]));
+    #[cfg(feature = "num-complex")]
+    {
+        let mut s = vec![num_complex::Complex::new(F::ZERO, F::ZERO); n / 2 + 1];
+        r.forward_num_complex(black_box(&x[..n]), black_box(&mut s));
+        r.backward_num_complex(black_box(&s), black_box(&mut z[..n]));
+    }
+    black_box((&y, &z));
+}
+
 fn main() {
     let args: Vec<String> = env::args().collect();
+    if args.iter().any(|a| a == "--interleaved-audit") {
+        for order in [4usize, 6, 7, 8, 9, 10, 12, 14, 16] {
+            interleaved_audit::<f32>(order);
+            interleaved_audit::<f64>(order);
+        }
+        return;
+    }
     if args.iter().any(|a| a == "--unordered-audit") {
         for &order in &[6usize, 8, 9, 10] {
             let n = 1usize << order;

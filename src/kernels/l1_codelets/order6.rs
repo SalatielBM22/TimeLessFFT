@@ -4,7 +4,7 @@
 use fearless_simd::Simd;
 
 use crate::kernels::codelets::radix8_butterfly_fwd_symbolic;
-use crate::simd::{FloatSimd, SimdVec};
+use crate::simd::{ComplexSlot, FloatSimd, SimdVec};
 use crate::types::{ComplexIn, ComplexOut, Float};
 
 use super::*;
@@ -51,8 +51,8 @@ fn execute_cfft_order_6_256_soa<const IS_FORWARD: bool, S: Simd, F: Float, V: Si
 fn execute_cfft_order_6_256_aos<const IS_FORWARD: bool, S: Simd, F: Float, V: SimdVec<S, F>>(
     simd: S,
     w: &[F; 112],
-    input: &[crate::Complex<F>; 64],
-    output: &mut [crate::Complex<F>; 64],
+    input: &[impl ComplexSlot<F>; 64],
+    output: &mut [impl ComplexSlot<F>; 64],
 ) {
     simd.vectorize(
         #[inline(always)]
@@ -123,8 +123,8 @@ fn execute_cfft_order_6_256_lane4_aos<
 >(
     simd: S,
     w: &[F; 112],
-    input: &[crate::Complex<F>; 64],
-    output: &mut [crate::Complex<F>; 64],
+    input: &[impl ComplexSlot<F>; 64],
+    output: &mut [impl ComplexSlot<F>; 64],
 ) {
     simd.vectorize(
         #[inline(always)]
@@ -226,6 +226,30 @@ pub(crate) fn execute_cfft_order_6_256<
                 let out: &mut [crate::Complex<F>; 64] = (&mut out[..64]).try_into().unwrap();
                 execute_cfft_order_6_256_aos::<IS_FORWARD, S, F, V>(simd, w, inp, out);
             }
+            (ComplexIn::Interleaved(inp), ComplexOut::Interleaved(out)) => {
+                // Same kernels on `[F; 2]` bins: bit-identical to AoS (#42).
+                #[cfg(target_arch = "x86_64")]
+                if F::IS_F32
+                    && use_interleaved
+                    && let (Some(inp32), Some(out32)) =
+                        (F::as_f32_slice(inp), F::as_f32_slice_mut(out))
+                {
+                    let inp32: &[[f32; 2]; 64] =
+                        (&inp32.as_chunks::<2>().0[..64]).try_into().unwrap();
+                    let out32: &mut [[f32; 2]; 64] = (&mut out32.as_chunks_mut::<2>().0[..64])
+                        .try_into()
+                        .unwrap();
+                    super::order6_interleaved::execute_cfft_order_6_256_interleaved_aos::<
+                        IS_FORWARD,
+                        S,
+                    >(simd, inp32, out32);
+                    return;
+                }
+                let inp: &[[F; 2]; 64] = (&inp.as_chunks::<2>().0[..64]).try_into().unwrap();
+                let out: &mut [[F; 2]; 64] =
+                    (&mut out.as_chunks_mut::<2>().0[..64]).try_into().unwrap();
+                execute_cfft_order_6_256_aos::<IS_FORWARD, S, F, V>(simd, w, inp, out);
+            }
             (inp, out) => {
                 execute_cfft_order_6_256_generic::<IS_FORWARD, S, F, V>(simd, w, inp, out);
             }
@@ -242,6 +266,13 @@ pub(crate) fn execute_cfft_order_6_256<
             (ComplexIn::AoS(inp), ComplexOut::AoS(out)) => {
                 let inp: &[crate::Complex<F>; 64] = (&inp[..64]).try_into().unwrap();
                 let out: &mut [crate::Complex<F>; 64] = (&mut out[..64]).try_into().unwrap();
+                execute_cfft_order_6_256_lane4_aos::<IS_FORWARD, S, F, V>(simd, w, inp, out);
+            }
+            (ComplexIn::Interleaved(inp), ComplexOut::Interleaved(out)) => {
+                // Same kernel on `[F; 2]` bins: bit-identical to AoS (#42).
+                let inp: &[[F; 2]; 64] = (&inp.as_chunks::<2>().0[..64]).try_into().unwrap();
+                let out: &mut [[F; 2]; 64] =
+                    (&mut out.as_chunks_mut::<2>().0[..64]).try_into().unwrap();
                 execute_cfft_order_6_256_lane4_aos::<IS_FORWARD, S, F, V>(simd, w, inp, out);
             }
             (inp, out) => {
@@ -384,8 +415,8 @@ fn execute_cfft_order_6_128_soa<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>
 fn execute_cfft_order_6_128_aos<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
     simd: S,
     w: &[F; 112],
-    input: &[crate::Complex<F>; 64],
-    output: &mut [crate::Complex<F>; 64],
+    input: &[impl ComplexSlot<F>; 64],
+    output: &mut [impl ComplexSlot<F>; 64],
 ) {
     simd.vectorize(
         #[inline(always)]
@@ -456,6 +487,13 @@ pub(crate) fn execute_cfft_order_6_128<const IS_FORWARD: bool, S: Simd, F: Float
         (ComplexIn::AoS(inp), ComplexOut::AoS(out)) => {
             let inp: &[crate::Complex<F>; 64] = (&inp[..64]).try_into().unwrap();
             let out: &mut [crate::Complex<F>; 64] = (&mut out[..64]).try_into().unwrap();
+            execute_cfft_order_6_128_aos::<IS_FORWARD, S, F>(simd, w, inp, out);
+        }
+        (ComplexIn::Interleaved(inp), ComplexOut::Interleaved(out)) => {
+            // Same kernel on `[F; 2]` bins: bit-identical to AoS (#42).
+            let inp: &[[F; 2]; 64] = (&inp.as_chunks::<2>().0[..64]).try_into().unwrap();
+            let out: &mut [[F; 2]; 64] =
+                (&mut out.as_chunks_mut::<2>().0[..64]).try_into().unwrap();
             execute_cfft_order_6_128_aos::<IS_FORWARD, S, F>(simd, w, inp, out);
         }
         (inp, out) => {
