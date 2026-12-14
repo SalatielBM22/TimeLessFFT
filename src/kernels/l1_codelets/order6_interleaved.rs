@@ -7,6 +7,7 @@
 
 use fearless_simd::{Bytes, Simd, SimdBase, SimdCombine, SimdFloat, SimdSplit, f32x8, f64x4};
 
+use crate::simd::ComplexSlot;
 use crate::types::Complex;
 
 const P1_WR: [[f32; 8]; 12] = [
@@ -473,22 +474,18 @@ const P2_WI_BWD: [[f32; 8]; 3] = [
 ];
 
 #[inline(always)]
-fn load_c4<S: Simd>(simd: S, s: &[Complex<f32>]) -> f32x8<S> {
-    f32x8::from_slice(
-        simd,
-        &[
-            s[0].re, s[0].im, s[1].re, s[1].im, s[2].re, s[2].im, s[3].re, s[3].im,
-        ],
-    )
+fn load_c4<S: Simd>(simd: S, s: &[impl ComplexSlot<f32>]) -> f32x8<S> {
+    let [a, b, c, d] = [0, 1, 2, 3].map(|i| s[i].to_complex());
+    f32x8::from_slice(simd, &[a.re, a.im, b.re, b.im, c.re, c.im, d.re, d.im])
 }
 
 #[inline(always)]
-fn store_c4<S: Simd>(v: f32x8<S>, dst: &mut [Complex<f32>]) {
+fn store_c4<S: Simd, T: ComplexSlot<f32>>(v: f32x8<S>, dst: &mut [T]) {
     let a = v.to_array();
-    dst[0] = Complex::new(a[0], a[1]);
-    dst[1] = Complex::new(a[2], a[3]);
-    dst[2] = Complex::new(a[4], a[5]);
-    dst[3] = Complex::new(a[6], a[7]);
+    dst[0] = T::from_complex(Complex::new(a[0], a[1]));
+    dst[1] = T::from_complex(Complex::new(a[2], a[3]));
+    dst[2] = T::from_complex(Complex::new(a[4], a[5]));
+    dst[3] = T::from_complex(Complex::new(a[6], a[7]));
 }
 
 #[inline(always)]
@@ -571,8 +568,8 @@ fn transpose_c4x4<S: Simd>(
 #[inline(never)]
 pub(super) fn execute_cfft_order_6_256_interleaved_aos<const IS_FORWARD: bool, S: Simd>(
     simd: S,
-    input: &[Complex<f32>; 64],
-    output: &mut [Complex<f32>; 64],
+    input: &[impl ComplexSlot<f32>; 64],
+    output: &mut [impl ComplexSlot<f32>; 64],
 ) {
     simd.vectorize(
         #[inline(always)]

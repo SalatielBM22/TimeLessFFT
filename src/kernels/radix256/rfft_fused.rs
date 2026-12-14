@@ -3,7 +3,7 @@
 
 use fearless_simd::Simd;
 
-use crate::simd::SimdVec;
+use crate::simd::{ComplexSlot, SimdVec, SlotVec};
 use crate::types::{Complex, ComplexIn, Float};
 
 use crate::plan::{CfftState, StageType};
@@ -21,8 +21,8 @@ fn rfft_unpack_tile_aos_256<S: Simd, F: Float, V: SimdVec<S, F>>(
     re2: &[F],
     im2: &[F],
     w_tile: &[F],
-    out_k: &mut [Complex<F>],
-    out_m: &mut [Complex<F>],
+    out_k: &mut [impl ComplexSlot<F>],
+    out_m: &mut [impl ComplexSlot<F>],
 ) {
     let lanes = V::LANES;
     let pair = lanes << 1;
@@ -48,9 +48,8 @@ fn rfft_unpack_tile_aos_256<S: Simd, F: Float, V: SimdVec<S, F>>(
         let xi_k = dr.nmadd(wc, si.nmadd(ws, i1));
         let xr_m = dr.madd(ws, si.nmadd(wc, r2));
         let xi_m = dr.nmadd(wc, si.nmadd(ws, i2));
-        xr_k.store_aos_slice::<true>(xi_k, dk);
-        xr_m.reverse(simd)
-            .store_aos_slice::<true>(xi_m.reverse(simd), dm);
+        xr_k.store_slots(xi_k, dk);
+        xr_m.reverse(simd).store_slots(xi_m.reverse(simd), dm);
     }
 }
 
@@ -62,7 +61,7 @@ fn rfft_unpack_tile_aos_overlap_256<S: Simd, F: Float, V: SimdVec<S, F>>(
     re2: &[F],
     im2: &[F],
     w_tile: &[F],
-    out: &mut [Complex<F>],
+    out: &mut [impl ComplexSlot<F>],
     k_base: usize,
     m_base: usize,
     b: usize,
@@ -93,9 +92,9 @@ fn rfft_unpack_tile_aos_overlap_256<S: Simd, F: Float, V: SimdVec<S, F>>(
         let xi_m = dr.nmadd(wc, si.nmadd(ws, i2));
         let k_idx = k_base + u;
         let m_idx = m_base + b - lanes - u;
-        xr_k.store_aos_slice::<true>(xi_k, &mut out[k_idx..k_idx + lanes]);
+        xr_k.store_slots(xi_k, &mut out[k_idx..k_idx + lanes]);
         xr_m.reverse(simd)
-            .store_aos_slice::<true>(xi_m.reverse(simd), &mut out[m_idx..m_idx + lanes]);
+            .store_slots(xi_m.reverse(simd), &mut out[m_idx..m_idx + lanes]);
         u += lanes;
     }
 }
@@ -108,7 +107,7 @@ fn rfft_unpack_scalar<F: Float>(
     i2: F,
     wc: F,
     ws: F,
-    output: &mut [Complex<F>],
+    output: &mut [impl ComplexSlot<F>],
     idx_k: usize,
     idx_m: usize,
 ) {
@@ -118,8 +117,8 @@ fn rfft_unpack_scalar<F: Float>(
     let xi_k = i1 - si * ws - dr * wc;
     let xr_m = r2 - si * wc + dr * ws;
     let xi_m = i2 - si * ws - dr * wc;
-    output[idx_k] = Complex::new(xr_k, xi_k);
-    output[idx_m] = Complex::new(xr_m, xi_m);
+    output[idx_k] = ComplexSlot::from_complex(Complex::new(xr_k, xi_k));
+    output[idx_m] = ComplexSlot::from_complex(Complex::new(xr_m, xi_m));
 }
 
 #[inline(never)]
@@ -128,7 +127,7 @@ fn radix4_last_256_rfft_fused<S: Simd, F: Float, V: SimdVec<S, F>>(
     in_aosoa: &[F],
     buf_re: &mut [F],
     buf_im: &mut [F],
-    output: &mut [Complex<F>],
+    output: &mut [impl ComplexSlot<F>],
     n: usize,
     w: &[F],
     rfft_w: &[F],
@@ -366,8 +365,8 @@ fn radix4_last_256_rfft_fused<S: Simd, F: Float, V: SimdVec<S, F>>(
                 );
             }
 
-            output[0] = Complex::new(z0_r + z0_i, F::ZERO);
-            output[n] = Complex::new(z0_r - z0_i, F::ZERO);
+            output[0] = ComplexSlot::from_complex(Complex::new(z0_r + z0_i, F::ZERO));
+            output[n] = ComplexSlot::from_complex(Complex::new(z0_r - z0_i, F::ZERO));
         },
     )
 }
@@ -378,7 +377,7 @@ fn radix8_last_256_rfft_fused<S: Simd, F: Float, V: SimdVec<S, F>>(
     in_aosoa: &[F],
     buf_re: &mut [F],
     buf_im: &mut [F],
-    output: &mut [Complex<F>],
+    output: &mut [impl ComplexSlot<F>],
     n: usize,
     w: &[F],
     rfft_w: &[F],
@@ -616,8 +615,8 @@ fn radix8_last_256_rfft_fused<S: Simd, F: Float, V: SimdVec<S, F>>(
                 );
             }
 
-            output[0] = Complex::new(z0_r + z0_i, F::ZERO);
-            output[n] = Complex::new(z0_r - z0_i, F::ZERO);
+            output[0] = ComplexSlot::from_complex(Complex::new(z0_r + z0_i, F::ZERO));
+            output[n] = ComplexSlot::from_complex(Complex::new(z0_r - z0_i, F::ZERO));
         },
     )
 }
@@ -631,7 +630,7 @@ pub(crate) fn execute_stockham_cfft_256_rfft_fused<S: Simd, F: Float, V: SimdVec
     input: &ComplexIn<'_, F>,
     buf_re: &mut [F],
     buf_im: &mut [F],
-    output: &mut [Complex<F>],
+    output: &mut [impl ComplexSlot<F>],
     rfft_w: &[F],
     rfft_w_k0: &[F],
 ) {

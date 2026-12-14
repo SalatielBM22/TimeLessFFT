@@ -8,6 +8,9 @@ use fearless_simd::Level;
 pub(crate) mod cfft;
 pub(crate) mod dispatch_rfft;
 pub(crate) mod dispatch_sealed;
+mod interleaved;
+#[cfg(feature = "num-complex")]
+mod num_complex;
 pub(crate) mod rfft;
 pub(crate) mod rfft_fdl;
 pub(crate) mod rfft_unordered;

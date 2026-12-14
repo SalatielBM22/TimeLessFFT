@@ -22,7 +22,7 @@ use crate::kernels::radix256::{
     radix8_stage_256,
 };
 use crate::plan::CfftState;
-use crate::simd::SimdVec;
+use crate::simd::{ComplexSlot, SimdVec, SlotVec};
 use crate::types::{ComplexIn, ComplexOut, Float};
 
 pub(crate) use order6::{execute_cfft_order_6_128, execute_cfft_order_6_256};
@@ -139,18 +139,18 @@ pub(super) fn load_aos_r8<
     V: SimdVec<S, F>,
 >(
     simd: S,
-    s: &[crate::Complex<F>; 64],
+    s: &[impl ComplexSlot<F>; 64],
 ) -> [(V, V); 8] {
     let lanes = V::LANES;
     [
-        V::load_aos_slice::<IS_FORWARD>(simd, &s[OFFSET..OFFSET + lanes]),
-        V::load_aos_slice::<IS_FORWARD>(simd, &s[8 + OFFSET..8 + OFFSET + lanes]),
-        V::load_aos_slice::<IS_FORWARD>(simd, &s[16 + OFFSET..16 + OFFSET + lanes]),
-        V::load_aos_slice::<IS_FORWARD>(simd, &s[24 + OFFSET..24 + OFFSET + lanes]),
-        V::load_aos_slice::<IS_FORWARD>(simd, &s[32 + OFFSET..32 + OFFSET + lanes]),
-        V::load_aos_slice::<IS_FORWARD>(simd, &s[40 + OFFSET..40 + OFFSET + lanes]),
-        V::load_aos_slice::<IS_FORWARD>(simd, &s[48 + OFFSET..48 + OFFSET + lanes]),
-        V::load_aos_slice::<IS_FORWARD>(simd, &s[56 + OFFSET..56 + OFFSET + lanes]),
+        V::load_slots_dir::<IS_FORWARD, _>(simd, &s[OFFSET..OFFSET + lanes]),
+        V::load_slots_dir::<IS_FORWARD, _>(simd, &s[8 + OFFSET..8 + OFFSET + lanes]),
+        V::load_slots_dir::<IS_FORWARD, _>(simd, &s[16 + OFFSET..16 + OFFSET + lanes]),
+        V::load_slots_dir::<IS_FORWARD, _>(simd, &s[24 + OFFSET..24 + OFFSET + lanes]),
+        V::load_slots_dir::<IS_FORWARD, _>(simd, &s[32 + OFFSET..32 + OFFSET + lanes]),
+        V::load_slots_dir::<IS_FORWARD, _>(simd, &s[40 + OFFSET..40 + OFFSET + lanes]),
+        V::load_slots_dir::<IS_FORWARD, _>(simd, &s[48 + OFFSET..48 + OFFSET + lanes]),
+        V::load_slots_dir::<IS_FORWARD, _>(simd, &s[56 + OFFSET..56 + OFFSET + lanes]),
     ]
 }
 
@@ -162,26 +162,26 @@ pub(super) fn store_aos_r8<
     F: Float,
     V: SimdVec<S, F>,
 >(
-    s: &mut [crate::Complex<F>; 64],
+    s: &mut [impl ComplexSlot<F>; 64],
     z: [(V, V); 8],
 ) {
     let lanes = V::LANES;
     z[0].0
-        .store_aos_slice::<IS_FORWARD>(z[0].1, &mut s[OFFSET..OFFSET + lanes]);
+        .store_slots_dir::<IS_FORWARD, _>(z[0].1, &mut s[OFFSET..OFFSET + lanes]);
     z[1].0
-        .store_aos_slice::<IS_FORWARD>(z[1].1, &mut s[8 + OFFSET..8 + OFFSET + lanes]);
+        .store_slots_dir::<IS_FORWARD, _>(z[1].1, &mut s[8 + OFFSET..8 + OFFSET + lanes]);
     z[2].0
-        .store_aos_slice::<IS_FORWARD>(z[2].1, &mut s[16 + OFFSET..16 + OFFSET + lanes]);
+        .store_slots_dir::<IS_FORWARD, _>(z[2].1, &mut s[16 + OFFSET..16 + OFFSET + lanes]);
     z[3].0
-        .store_aos_slice::<IS_FORWARD>(z[3].1, &mut s[24 + OFFSET..24 + OFFSET + lanes]);
+        .store_slots_dir::<IS_FORWARD, _>(z[3].1, &mut s[24 + OFFSET..24 + OFFSET + lanes]);
     z[4].0
-        .store_aos_slice::<IS_FORWARD>(z[4].1, &mut s[32 + OFFSET..32 + OFFSET + lanes]);
+        .store_slots_dir::<IS_FORWARD, _>(z[4].1, &mut s[32 + OFFSET..32 + OFFSET + lanes]);
     z[5].0
-        .store_aos_slice::<IS_FORWARD>(z[5].1, &mut s[40 + OFFSET..40 + OFFSET + lanes]);
+        .store_slots_dir::<IS_FORWARD, _>(z[5].1, &mut s[40 + OFFSET..40 + OFFSET + lanes]);
     z[6].0
-        .store_aos_slice::<IS_FORWARD>(z[6].1, &mut s[48 + OFFSET..48 + OFFSET + lanes]);
+        .store_slots_dir::<IS_FORWARD, _>(z[6].1, &mut s[48 + OFFSET..48 + OFFSET + lanes]);
     z[7].0
-        .store_aos_slice::<IS_FORWARD>(z[7].1, &mut s[56 + OFFSET..56 + OFFSET + lanes]);
+        .store_slots_dir::<IS_FORWARD, _>(z[7].1, &mut s[56 + OFFSET..56 + OFFSET + lanes]);
 }
 
 #[inline(always)]

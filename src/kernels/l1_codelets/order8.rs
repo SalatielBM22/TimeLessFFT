@@ -4,7 +4,7 @@
 use fearless_simd::Simd;
 
 use crate::plan::CfftState;
-use crate::simd::SimdVec;
+use crate::simd::{ComplexSlot, SimdVec, SlotVec};
 use crate::types::{ComplexIn, ComplexOut, Float};
 
 use super::order7::{bfly4_fwd, cmul_w16};
@@ -223,8 +223,8 @@ fn execute_cfft_order_8_256_aos<const IS_FORWARD: bool, S: Simd, F: Float, V: Si
     mid_i: &mut [F; 128],
     scr_r: &mut [F; 128],
     scr_i: &mut [F; 128],
-    inp: &[crate::Complex<F>; 256],
-    out: &mut [crate::Complex<F>; 256],
+    inp: &[impl ComplexSlot<F>; 256],
+    out: &mut [impl ComplexSlot<F>; 256],
 ) {
     simd.vectorize(
         #[inline(always)]
@@ -235,7 +235,9 @@ fn execute_cfft_order_8_256_aos<const IS_FORWARD: bool, S: Simd, F: Float, V: Si
                     simd,
                     c0,
                     #[inline(always)]
-                    |r| V::load_aos_slice::<IS_FORWARD>(simd, &inp[r * 16 + c0..r * 16 + c0 + 8]),
+                    |r| {
+                        V::load_slots_dir::<IS_FORWARD, _>(simd, &inp[r * 16 + c0..r * 16 + c0 + 8])
+                    },
                     mid_r,
                     mid_i,
                     scr_r,
@@ -255,7 +257,7 @@ fn execute_cfft_order_8_256_aos<const IS_FORWARD: bool, S: Simd, F: Float, V: Si
                     mid_r,
                     mid_i,
                     |row, yr, yi| {
-                        yr.store_aos_slice::<IS_FORWARD>(
+                        yr.store_slots_dir::<IS_FORWARD, _>(
                             yi,
                             &mut out[row * 16 + p0..row * 16 + p0 + 8],
                         );
@@ -371,7 +373,7 @@ fn execute_cfft_order_8_256_generic<const IS_FORWARD: bool, S: Simd, F: Float, V
                         let base = row * 16 + p0;
                         match output {
                             ComplexOut::AoS(s) => {
-                                yr.store_aos_slice::<IS_FORWARD>(yi, &mut s[base..base + 8]);
+                                yr.store_slots_dir::<IS_FORWARD, _>(yi, &mut s[base..base + 8]);
                             }
                             ComplexOut::SoA(re, im) => {
                                 let (a, b) = if IS_FORWARD { (yr, yi) } else { (yi, yr) };
@@ -422,6 +424,15 @@ pub(crate) fn execute_cfft_order_8_256<
         (ComplexIn::AoS(inp), ComplexOut::AoS(out)) => {
             let inp: &[crate::Complex<F>; 256] = (&inp[..256]).try_into().unwrap();
             let out: &mut [crate::Complex<F>; 256] = (&mut out[..256]).try_into().unwrap();
+            execute_cfft_order_8_256_aos::<IS_FORWARD, S, F, V>(
+                simd, w, tmp_r, tmp_i, mid_r, mid_i, scr_r, scr_i, inp, out,
+            );
+        }
+        (ComplexIn::Interleaved(inp), ComplexOut::Interleaved(out)) => {
+            // Same kernel on `[F; 2]` bins: bit-identical to AoS (#42).
+            let inp: &[[F; 2]; 256] = (&inp.as_chunks::<2>().0[..256]).try_into().unwrap();
+            let out: &mut [[F; 2]; 256] =
+                (&mut out.as_chunks_mut::<2>().0[..256]).try_into().unwrap();
             execute_cfft_order_8_256_aos::<IS_FORWARD, S, F, V>(
                 simd, w, tmp_r, tmp_i, mid_r, mid_i, scr_r, scr_i, inp, out,
             );

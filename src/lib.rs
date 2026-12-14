@@ -16,6 +16,9 @@
 //!   (`forward_sqr_mag`), ordered frequency-domain convolution (`convolve_aos`,
 //!   `convolve_soa`, `convolve_real`), and unordered frequency-domain convolution
 //!   (`forward_unordered`, `zconvolve_accumulate`, `backward_unordered`).
+//! - Interleaved `[re, im]` `&[F]` entrypoints (`*_interleaved`) on both plans, and with the
+//!   opt-in `num-complex` feature zero-copy `num_complex::Complex<f32/f64>` entrypoints
+//!   (`*_num_complex`, via `bytemuck::try_cast_slice`) and `From` conversions.
 //!
 //! # Scaling Conventions
 //!

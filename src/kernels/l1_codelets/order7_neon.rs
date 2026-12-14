@@ -8,8 +8,8 @@
 use fearless_simd::Simd;
 
 use crate::plan::CfftState;
-use crate::simd::SimdVec;
-use crate::types::{Complex, Float};
+use crate::simd::{ComplexSlot, SimdVec};
+use crate::types::Float;
 
 use super::order7::{
     neon_subpass_fence, o7_scratch, order7_lane4_pass1_r4x4, order7_lane4_pass2_compute,
@@ -22,38 +22,45 @@ pub(crate) fn execute_cfft_order_7_128_aos<
     S: Simd,
     F: Float,
     V: SimdVec<S, F>,
+    T: ComplexSlot<F>,
 >(
     simd: S,
     state: &mut CfftState<F>,
-    inp: &[Complex<F>],
-    out: &mut [Complex<F>],
+    inp: &[T],
+    out: &mut [T],
 ) {
     let (w, mid_r, mid_i, tmp_r, tmp_i) = o7_scratch(state);
-    let input: &[Complex<F>; 128] = (&inp[..128]).try_into().unwrap();
-    let output: &mut [Complex<F>; 128] = (&mut out[..128]).try_into().unwrap();
-    order7_128_aos_kernel::<IS_FORWARD, S, F, V>(
+    let input: &[T; 128] = (&inp[..128]).try_into().unwrap();
+    let output: &mut [T; 128] = (&mut out[..128]).try_into().unwrap();
+    order7_128_aos_kernel::<IS_FORWARD, S, F, V, T>(
         simd, w, mid_r, mid_i, tmp_r, tmp_i, input, output,
     );
 }
 
 #[inline(never)]
 #[allow(clippy::too_many_arguments)]
-fn order7_128_aos_kernel<const IS_FORWARD: bool, S: Simd, F: Float, V: SimdVec<S, F>>(
+fn order7_128_aos_kernel<
+    const IS_FORWARD: bool,
+    S: Simd,
+    F: Float,
+    V: SimdVec<S, F>,
+    T: ComplexSlot<F>,
+>(
     simd: S,
     w: &[F; 224],
     mid_r: &mut [F; 128],
     mid_i: &mut [F; 128],
     tmp_r: &mut [F; 128],
     tmp_i: &mut [F; 128],
-    input: &[Complex<F>; 128],
-    output: &mut [Complex<F>; 128],
+    input: &[T; 128],
+    output: &mut [T; 128],
 ) {
     simd.vectorize(
         #[inline(always)]
         || {
             order7_lane4_pass1_r4x4::<0, S, F, V, _>(
                 simd,
-                |r| V::load_aos_slice::<IS_FORWARD>(simd, &input[r * 8..r * 8 + 4]),
+                |r| T::load_vec::<IS_FORWARD, S, V>(simd, &input[r * 8..r * 8 + 4]),
                 mid_r,
                 mid_i,
                 tmp_r,
@@ -61,7 +68,7 @@ fn order7_128_aos_kernel<const IS_FORWARD: bool, S: Simd, F: Float, V: SimdVec<S
             );
             order7_lane4_pass1_r4x4::<4, S, F, V, _>(
                 simd,
-                |r| V::load_aos_slice::<IS_FORWARD>(simd, &input[r * 8 + 4..r * 8 + 8]),
+                |r| T::load_vec::<IS_FORWARD, S, V>(simd, &input[r * 8 + 4..r * 8 + 8]),
                 mid_r,
                 mid_i,
                 tmp_r,
@@ -71,16 +78,16 @@ fn order7_128_aos_kernel<const IS_FORWARD: bool, S: Simd, F: Float, V: SimdVec<S
             // live vectors (without them the aarch64-linux-gnu frame grew to 1056 B > 1024 B).
             neon_subpass_fence();
             let z0 = order7_lane4_pass2_compute::<0, 0, S, F, V>(simd, tmp_r, tmp_i, w);
-            store_aos_r8_o7::<IS_FORWARD, 0, S, F, V>(output, z0);
+            store_aos_r8_o7::<IS_FORWARD, 0, S, F, V, _>(output, z0);
             neon_subpass_fence();
             let z1 = order7_lane4_pass2_compute::<4, 56, S, F, V>(simd, tmp_r, tmp_i, w);
-            store_aos_r8_o7::<IS_FORWARD, 4, S, F, V>(output, z1);
+            store_aos_r8_o7::<IS_FORWARD, 4, S, F, V, _>(output, z1);
             neon_subpass_fence();
             let z2 = order7_lane4_pass2_compute::<8, 112, S, F, V>(simd, tmp_r, tmp_i, w);
-            store_aos_r8_o7::<IS_FORWARD, 8, S, F, V>(output, z2);
+            store_aos_r8_o7::<IS_FORWARD, 8, S, F, V, _>(output, z2);
             neon_subpass_fence();
             let z3 = order7_lane4_pass2_compute::<12, 168, S, F, V>(simd, tmp_r, tmp_i, w);
-            store_aos_r8_o7::<IS_FORWARD, 12, S, F, V>(output, z3);
+            store_aos_r8_o7::<IS_FORWARD, 12, S, F, V, _>(output, z3);
         },
     )
 }

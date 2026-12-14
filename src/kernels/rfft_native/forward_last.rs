@@ -3,6 +3,7 @@
 
 use fearless_simd::Simd;
 
+use crate::simd::{ComplexSlot, SlotVec};
 use crate::types::{Complex, ComplexOut, Float};
 
 use super::plan::*;
@@ -56,7 +57,7 @@ pub(super) fn radf4_last_scalar_bin<F: Float>(
     radf4_last_scalar_planes(re, im, tw)
 }
 
-/// Final `radf4_last` stage (`l1 = 4 -> 1`, `m = n / 4`) writing directly to `ComplexOut::AoS` or `SoA`.
+/// Final `radf4_last` stage (`l1 = 4 -> 1`, `m = n / 4`) writing directly to `ComplexOut::{AoS, Interleaved, SoA}`.
 #[inline(always)]
 pub(super) fn radf4_last<S: Simd, F: Float, V: NativeRfftVec<S, F>>(
     simd: S,
@@ -94,13 +95,15 @@ pub(super) fn radf4_last<S: Simd, F: Float, V: NativeRfftVec<S, F>>(
         )
     };
 
-    match output {
-        ComplexOut::AoS(out) => {
-            out[0] = dc;
-            out[m] = q1_0;
-            out[2 * m] = nyq;
-            out[half_m] = mid0;
-            out[m + half_m] = mid1;
+    // One body for both array-of-pairs layouts (`Complex<F>` / interleaved `[F; 2]`, #42).
+    macro_rules! pairs_arm {
+        ($pairs:expr) => {{
+            let out = $pairs;
+            out[0] = ComplexSlot::from_complex(dc);
+            out[m] = ComplexSlot::from_complex(q1_0);
+            out[2 * m] = ComplexSlot::from_complex(nyq);
+            out[half_m] = ComplexSlot::from_complex(mid0);
+            out[m + half_m] = ComplexSlot::from_complex(mid1);
             let out = &mut out[..=2 * m];
             let src = &src[..4 * m];
 
@@ -133,32 +136,35 @@ pub(super) fn radf4_last<S: Simd, F: Float, V: NativeRfftVec<S, F>>(
 
                 let ar = c0r + t2r;
                 let ai = c0i + t2i;
-                (ar + cr).store_aos_slice::<true>(ai + ci, &mut out[k..k + w]);
+                (ar + cr).store_slots(ai + ci, &mut out[k..k + w]);
                 let m2_neg = 2 * m - k - (w - 1);
                 (ar - cr)
                     .reverse(simd)
-                    .store_aos_slice::<true>((ci - ai).reverse(simd), &mut out[m2_neg..m2_neg + w]);
+                    .store_slots((ci - ai).reverse(simd), &mut out[m2_neg..m2_neg + w]);
 
                 let br = c0r - t2r;
                 let bi = c0i - t2i;
                 let bi_neg = t2i - c0i;
                 let m_neg = m - k - (w - 1);
-                (br - di).reverse(simd).store_aos_slice::<true>(
-                    (bi_neg - dr).reverse(simd),
-                    &mut out[m_neg..m_neg + w],
-                );
-                (br + di).store_aos_slice::<true>(bi - dr, &mut out[m + k..m + k + w]);
+                (br - di)
+                    .reverse(simd)
+                    .store_slots((bi_neg - dr).reverse(simd), &mut out[m_neg..m_neg + w]);
+                (br + di).store_slots(bi - dr, &mut out[m + k..m + k + w]);
             }
 
             for (t_idx, k) in (1 + n_vec * w..half_m).enumerate() {
                 let tw = &last_w[tail_w_off + t_idx * 6..tail_w_off + t_idx * 6 + 6];
                 let (y0, y1, y2, y3) = radf4_last_scalar_bin(src, m, k, tw);
-                out[k] = y0;
-                out[m - k] = y1;
-                out[m + k] = y2;
-                out[2 * m - k] = y3;
+                out[k] = ComplexSlot::from_complex(y0);
+                out[m - k] = ComplexSlot::from_complex(y1);
+                out[m + k] = ComplexSlot::from_complex(y2);
+                out[2 * m - k] = ComplexSlot::from_complex(y3);
             }
-        }
+        }};
+    }
+    match output {
+        ComplexOut::AoS(out) => pairs_arm!(out),
+        ComplexOut::Interleaved(s) => pairs_arm!(s.as_chunks_mut::<2>().0),
         ComplexOut::SoA(out_re, out_im) => {
             out_re[0] = dc.re;
             out_im[0] = dc.im;
@@ -233,7 +239,6 @@ pub(super) fn radf4_last<S: Simd, F: Float, V: NativeRfftVec<S, F>>(
                 out_im[2 * m - k] = y3.im;
             }
         }
-        ComplexOut::Interleaved(_) => unreachable!("Rfft::forward only outputs AoS or SoA"),
     }
 }
 
@@ -299,12 +304,12 @@ fn radf4_last_strided_inner<S: Simd, F: Float, V: NativeRfftVec<S, F>>(
     };
 
     #[inline(always)]
-    fn butterfly_aos<S: Simd, F: Float, V: NativeRfftVec<S, F>>(
+    fn butterfly_aos<S: Simd, F: Float, V: NativeRfftVec<S, F>, T: ComplexSlot<F>>(
         simd: S,
         re_planes: &[F],
         im_planes: &[F],
         tw: &[F],
-        out: &mut [Complex<F>],
+        out: &mut [T],
         m: usize,
         k: usize,
     ) {
@@ -345,13 +350,13 @@ fn radf4_last_strided_inner<S: Simd, F: Float, V: NativeRfftVec<S, F>>(
         let ar = c0r + t2r;
         let ai = c0i + t2i;
         if let Some(dst) = out.get_mut(k..k + w) {
-            (ar + cr).store_aos_slice::<true>(ai + ci, dst);
+            (ar + cr).store_slots(ai + ci, dst);
         }
         let m2_neg = (2 * m).saturating_sub(k + w - 1);
         if let Some(dst) = out.get_mut(m2_neg..m2_neg + w) {
             (ar - cr)
                 .reverse(simd)
-                .store_aos_slice::<true>((ci - ai).reverse(simd), dst);
+                .store_slots((ci - ai).reverse(simd), dst);
         }
 
         let br = c0r - t2r;
@@ -361,10 +366,10 @@ fn radf4_last_strided_inner<S: Simd, F: Float, V: NativeRfftVec<S, F>>(
         if let Some(dst) = out.get_mut(m_neg..m_neg + w) {
             (br - di)
                 .reverse(simd)
-                .store_aos_slice::<true>((bi_neg - dr).reverse(simd), dst);
+                .store_slots((bi_neg - dr).reverse(simd), dst);
         }
         if let Some(dst) = out.get_mut(m + k..m + k + w) {
-            (br + di).store_aos_slice::<true>(bi - dr, dst);
+            (br + di).store_slots(bi - dr, dst);
         }
     }
 
@@ -454,25 +459,27 @@ fn radf4_last_strided_inner<S: Simd, F: Float, V: NativeRfftVec<S, F>>(
         return;
     };
 
-    match output {
-        ComplexOut::AoS(out) => {
+    // One body for both array-of-pairs layouts (`Complex<F>` / interleaved `[F; 2]`, #42).
+    macro_rules! pairs_arm {
+        ($pairs:expr) => {{
+            let out = $pairs;
             let Some(out) = out.get_mut(..=2 * m) else {
                 return;
             };
             if let Some(s) = out.get_mut(0) {
-                *s = dc;
+                *s = ComplexSlot::from_complex(dc);
             }
             if let Some(s) = out.get_mut(m) {
-                *s = q1_0;
+                *s = ComplexSlot::from_complex(q1_0);
             }
             if let Some(s) = out.get_mut(2 * m) {
-                *s = nyq;
+                *s = ComplexSlot::from_complex(nyq);
             }
             if let Some(s) = out.get_mut(half_m) {
-                *s = mid0;
+                *s = ComplexSlot::from_complex(mid0);
             }
             if let Some(s) = out.get_mut(m + half_m) {
-                *s = mid1;
+                *s = ComplexSlot::from_complex(mid1);
             }
 
             for &(src_re, src_im, b_start, b_end, k_base) in &[
@@ -489,7 +496,7 @@ fn radf4_last_strided_inner<S: Simd, F: Float, V: NativeRfftVec<S, F>>(
                     ) else {
                         break;
                     };
-                    butterfly_aos::<S, F, V>(simd, re_p, im_p, tw, out, m, k);
+                    butterfly_aos::<S, F, V, _>(simd, re_p, im_p, tw, out, m, k);
                 }
             }
             for l in 0..w {
@@ -515,16 +522,16 @@ fn radf4_last_strided_inner<S: Simd, F: Float, V: NativeRfftVec<S, F>>(
                 let tw = [t0, t1, t2, t3, t4, t5];
                 let (y0, y1, y2, y3) = radf4_last_scalar_planes(re_p, im_p, &tw);
                 if let Some(slot) = out.get_mut(k) {
-                    *slot = y0;
+                    *slot = ComplexSlot::from_complex(y0);
                 }
                 if let Some(slot) = out.get_mut(m.saturating_sub(k)) {
-                    *slot = y1;
+                    *slot = ComplexSlot::from_complex(y1);
                 }
                 if let Some(slot) = out.get_mut(m + k) {
-                    *slot = y2;
+                    *slot = ComplexSlot::from_complex(y2);
                 }
                 if let Some(slot) = out.get_mut((2 * m).saturating_sub(k)) {
-                    *slot = y3;
+                    *slot = ComplexSlot::from_complex(y3);
                 }
             }
             for (t_idx, k) in (1 + n_vec * w..half_m).enumerate() {
@@ -538,19 +545,23 @@ fn radf4_last_strided_inner<S: Simd, F: Float, V: NativeRfftVec<S, F>>(
                 };
                 let (y0, y1, y2, y3) = radf4_last_scalar_planes(re_p, im_p, tw);
                 if let Some(slot) = out.get_mut(k) {
-                    *slot = y0;
+                    *slot = ComplexSlot::from_complex(y0);
                 }
                 if let Some(slot) = out.get_mut(m.saturating_sub(k)) {
-                    *slot = y1;
+                    *slot = ComplexSlot::from_complex(y1);
                 }
                 if let Some(slot) = out.get_mut(m + k) {
-                    *slot = y2;
+                    *slot = ComplexSlot::from_complex(y2);
                 }
                 if let Some(slot) = out.get_mut((2 * m).saturating_sub(k)) {
-                    *slot = y3;
+                    *slot = ComplexSlot::from_complex(y3);
                 }
             }
-        }
+        }};
+    }
+    match output {
+        ComplexOut::AoS(out) => pairs_arm!(out),
+        ComplexOut::Interleaved(s) => pairs_arm!(s.as_chunks_mut::<2>().0),
         ComplexOut::SoA(out_re, out_im) => {
             let (Some(out_re), Some(out_im)) = (out_re.get_mut(..=2 * m), out_im.get_mut(..=2 * m))
             else {
@@ -665,6 +676,5 @@ fn radf4_last_strided_inner<S: Simd, F: Float, V: NativeRfftVec<S, F>>(
                 }
             }
         }
-        ComplexOut::Interleaved(_) => unreachable!("Rfft::forward only outputs AoS or SoA"),
     }
 }

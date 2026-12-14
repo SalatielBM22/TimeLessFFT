@@ -20,6 +20,82 @@ impl<F> Complex<F> {
     }
 }
 
+impl<F: Float> Complex<F> {
+    /// Complex conjugate `re - i * im`.
+    #[inline(always)]
+    pub fn conj(self) -> Self {
+        Self::new(self.re, -self.im)
+    }
+
+    /// Multiplication by `i`: `(re + i * im) * i = -im + i * re` (exact: swap and negate).
+    #[inline(always)]
+    pub fn mul_i(self) -> Self {
+        Self::new(-self.im, self.re)
+    }
+
+    /// Multiplication by `-i`: `(re + i * im) * (-i) = im - i * re` (exact: swap and negate).
+    #[inline(always)]
+    pub fn mul_neg_i(self) -> Self {
+        Self::new(self.im, -self.re)
+    }
+
+    /// Squared magnitude `re * re + im * im` (no square root, no overflow scaling).
+    #[inline(always)]
+    pub fn norm_sqr(self) -> F {
+        self.re * self.re + self.im * self.im
+    }
+}
+
+impl<F> From<[F; 2]> for Complex<F> {
+    #[inline(always)]
+    fn from([re, im]: [F; 2]) -> Self {
+        Self { re, im }
+    }
+}
+
+impl<F> From<(F, F)> for Complex<F> {
+    #[inline(always)]
+    fn from((re, im): (F, F)) -> Self {
+        Self { re, im }
+    }
+}
+
+// Concrete impls: a generic `impl<F> From<Complex<F>> for [F; 2]` leaves `F` uncovered (E0210).
+macro_rules! impl_complex_into {
+    ($($f:ty),*) => {$(
+        impl From<Complex<$f>> for [$f; 2] {
+            #[inline(always)]
+            fn from(c: Complex<$f>) -> Self {
+                [c.re, c.im]
+            }
+        }
+
+        impl From<Complex<$f>> for ($f, $f) {
+            #[inline(always)]
+            fn from(c: Complex<$f>) -> Self {
+                (c.re, c.im)
+            }
+        }
+
+        #[cfg(feature = "num-complex")]
+        impl From<num_complex::Complex<$f>> for Complex<$f> {
+            #[inline(always)]
+            fn from(c: num_complex::Complex<$f>) -> Self {
+                Self::new(c.re, c.im)
+            }
+        }
+
+        #[cfg(feature = "num-complex")]
+        impl From<Complex<$f>> for num_complex::Complex<$f> {
+            #[inline(always)]
+            fn from(c: Complex<$f>) -> Self {
+                Self::new(c.re, c.im)
+            }
+        }
+    )*};
+}
+impl_complex_into!(f32, f64);
+
 /// Read-only complex buffer view supporting both AoS and SoA layouts.
 #[derive(Copy, Clone)]
 pub enum ComplexIn<'a, F> {
@@ -163,9 +239,57 @@ pub(crate) mod sealed {
         fn as_complex_f32_slice_mut(_s: &mut [Complex<Self>]) -> Option<&mut [Complex<f32>]> {
             None
         }
+
+        #[inline(always)]
+        fn as_f32_slice(_s: &[Self]) -> Option<&[f32]> {
+            None
+        }
+
+        #[inline(always)]
+        fn as_f32_slice_mut(_s: &mut [Self]) -> Option<&mut [f32]> {
+            None
+        }
+
+        /// Zero-copy interleaved `[re, im, ...]` view of a `num_complex` slice.
+        #[cfg(feature = "num-complex")]
+        fn num_complex_as_flat(s: &[num_complex::Complex<Self>]) -> &[Self];
+
+        /// Zero-copy mutable interleaved view of a `num_complex` slice.
+        #[cfg(feature = "num-complex")]
+        fn num_complex_as_flat_mut(s: &mut [num_complex::Complex<Self>]) -> &mut [Self];
+    }
+
+    // `Complex<F> -> F` never fails (`align_of::<F>()` and `size_of::<F>()` divide those of
+    // `Complex<F>`); an impossible error degrades to an empty view, i.e. a `LengthMismatch`.
+    macro_rules! impl_num_complex_views {
+        () => {
+            #[cfg(feature = "num-complex")]
+            #[inline(always)]
+            fn num_complex_as_flat(s: &[num_complex::Complex<Self>]) -> &[Self] {
+                bytemuck::try_cast_slice(s).unwrap_or_default()
+            }
+
+            #[cfg(feature = "num-complex")]
+            #[inline(always)]
+            fn num_complex_as_flat_mut(s: &mut [num_complex::Complex<Self>]) -> &mut [Self] {
+                bytemuck::try_cast_slice_mut(s).unwrap_or_default()
+            }
+        };
     }
 
     impl Sealed for f32 {
+        impl_num_complex_views!();
+
+        #[inline(always)]
+        fn as_f32_slice(s: &[Self]) -> Option<&[f32]> {
+            Some(s)
+        }
+
+        #[inline(always)]
+        fn as_f32_slice_mut(s: &mut [Self]) -> Option<&mut [f32]> {
+            Some(s)
+        }
+
         #[inline(always)]
         fn as_complex_f32_slice(s: &[Complex<Self>]) -> Option<&[Complex<f32>]> {
             Some(s)
@@ -177,7 +301,9 @@ pub(crate) mod sealed {
         }
     }
 
-    impl Sealed for f64 {}
+    impl Sealed for f64 {
+        impl_num_complex_views!();
+    }
 }
 
 /// Sealed trait for floating-point sample types supported by `timeless-fft` (`f32` and `f64`).

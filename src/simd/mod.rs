@@ -12,6 +12,9 @@ use fearless_simd::{
 
 use crate::types::{Complex, ComplexIn, ComplexOut, Float};
 
+mod complex_slot;
+pub(crate) use complex_slot::{ComplexSlot, SlotVec};
+
 /// Compile-time preferred SIMD width selector (`true` on 256-bit+ backends like AVX2/AVX-512).
 pub(crate) trait SimdPreferredWidth: Simd {
     const USE_256: bool;
