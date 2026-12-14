@@ -5,8 +5,8 @@ use fearless_simd::Simd;
 
 use crate::kernels::bailey::execute_bailey_cfft;
 use crate::kernels::l1_codelets::{
-    execute_cfft_l1_256, execute_cfft_order_6_256, execute_cfft_order_7_256,
-    execute_cfft_order_8_256,
+    execute_cfft_l1_256, execute_cfft_order_6_256, execute_cfft_order_7_128_aos,
+    execute_cfft_order_7_256, execute_cfft_order_8_256,
 };
 use crate::kernels::radix128::{radix4_dif_aosoa_depth_first, radix4_first_pass_dif_fused_aosoa};
 use crate::kernels::radix256::execute_stockham_cfft_256;
@@ -193,6 +193,14 @@ pub(crate) fn execute_cfft<const IS_FORWARD: bool, S: SimdPreferredWidth, F: Flo
                     );
                 }
             }
+        } else if F::IS_F32
+            && state.micro_order == 7
+            && crate::plan::tuning::current_tuning().allow_128_radix16_first
+            && let (ComplexIn::AoS(inp), ComplexOut::AoS(out)) = (input, &mut *output)
+        {
+            // H-D2c (#37): the 16x8 L1 codelet's 4-lane path also fits 128-bit f32x4; its
+            // R16First + R8Last twiddle table is the one the 128-bit plan already builds.
+            execute_cfft_order_7_128_aos::<IS_FORWARD, S, F, F::Vec>(simd, state, inp, out);
         } else {
             execute_stockham_cfft::<IS_FORWARD, S, F>(simd, state, input, output);
         }

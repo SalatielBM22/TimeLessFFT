@@ -92,7 +92,7 @@ fn store_soa_r8_o7<
 }
 
 #[inline(always)]
-fn store_aos_r8_o7<
+pub(super) fn store_aos_r8_o7<
     const IS_FORWARD: bool,
     const OFFSET: usize,
     S: Simd,
@@ -144,6 +144,14 @@ fn store_any_r8_o7<
 
 /// Zero-spill 4x4 Radix-4 decomposition of the 16-point first pass for `order = 7` (`N = 128`,
 /// `V::LANES == 8`), holding at most 8-10 YMM registers live instead of 32 YMM.
+/// Sub-pass boundary on the 128-bit NEON route (#37): stops LLVM forwarding the `mid` round trip
+/// through registers (LLVM 23: 32 live vectors, 1184 B frame). Emits no instruction; x86 unchanged.
+#[inline(always)]
+pub(super) fn neon_subpass_fence() {
+    #[cfg(target_arch = "aarch64")]
+    core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+}
+
 #[inline(always)]
 fn order7_lane8_pass1_r4x4<S: Simd, F: Float, V: SimdVec<S, F>, L: Fn(usize) -> (V, V)>(
     simd: S,
@@ -250,7 +258,7 @@ fn order7_lane8_pass1_r4x4<S: Simd, F: Float, V: SimdVec<S, F>, L: Fn(usize) -> 
 /// `V::LANES == 4`, `f64x4`), holding at most 8-10 YMM registers live instead of 32 YMM.
 #[cfg_attr(target_arch = "x86_64", inline(never))]
 #[cfg_attr(not(target_arch = "x86_64"), inline(always))]
-fn order7_lane4_pass1_r4x4<
+pub(super) fn order7_lane4_pass1_r4x4<
     const J: usize,
     S: Simd,
     F: Float,
@@ -281,6 +289,7 @@ fn order7_lane4_pass1_r4x4<
                     ti.store_slice_at(&mut mid_i[off..off + 4]);
                 }
             }
+            neon_subpass_fence();
             // Sub-pass 1b: store Y[0..16] into mid[64..128]
             for k0 in 0..4 {
                 let ld_mid = |r0: usize| {
@@ -301,6 +310,7 @@ fn order7_lane4_pass1_r4x4<
                     yi.store_slice_at(&mut mid_i[off..off + 4]);
                 }
             }
+            neon_subpass_fence();
             // 4x4 transpose each block b in 0..4 from mid[64..] -> tmp
             for b in 0..4 {
                 let p = b * 4;
@@ -372,7 +382,7 @@ fn order7_lane8_pass2_compute<
 }
 
 #[inline(always)]
-fn order7_lane4_pass2_compute<
+pub(super) fn order7_lane4_pass2_compute<
     const P: usize,
     const W_OFF: usize,
     S: Simd,
@@ -676,6 +686,30 @@ fn execute_cfft_order_7_256_lane4_generic<
     )
 }
 
+pub(super) type O7Scratch<'a, F> = (
+    &'a [F; 224],
+    &'a mut [F; 128],
+    &'a mut [F; 128],
+    &'a mut [F; 128],
+    &'a mut [F; 128],
+);
+
+/// Twiddles (`R16First + R8Last` table) and the four 128-float workspace planes.
+#[inline(always)]
+pub(super) fn o7_scratch<F: Float>(state: &mut CfftState<F>) -> O7Scratch<'_, F> {
+    let w: &[F; 224] = (&state.micro_w[..224]).try_into().unwrap();
+    let (ws0, rest) = state.workspace.split_at_mut(128);
+    let (ws1, rest) = rest.split_at_mut(128);
+    let (ws2, ws3) = rest.split_at_mut(128);
+    (
+        w,
+        ws2.try_into().unwrap(),
+        (&mut ws3[..128]).try_into().unwrap(),
+        ws0.try_into().unwrap(),
+        ws1.try_into().unwrap(),
+    )
+}
+
 /// 2-pass `N = 128` (`16x8`) L1-resident CFFT codelet for 256-bit `f32x8` (`V::LANES == 8`)
 /// and `f64x4` (`V::LANES == 4`). Uses `state.workspace` as the intermediate buffer
 /// (zero stack buffer allocation, cutting 1 full memory pass vs. 3-pass `8x4x4`) with a
@@ -692,14 +726,7 @@ pub(crate) fn execute_cfft_order_7_256<
     input: &ComplexIn<'_, F>,
     output: &mut ComplexOut<'_, F>,
 ) {
-    let w: &[F; 224] = (&state.micro_w[..224]).try_into().unwrap();
-    let (ws0, rest) = state.workspace.split_at_mut(128);
-    let (ws1, rest) = rest.split_at_mut(128);
-    let (ws2, ws3) = rest.split_at_mut(128);
-    let tmp_r: &mut [F; 128] = ws0.try_into().unwrap();
-    let tmp_i: &mut [F; 128] = ws1.try_into().unwrap();
-    let mid_r: &mut [F; 128] = ws2.try_into().unwrap();
-    let mid_i: &mut [F; 128] = (&mut ws3[..128]).try_into().unwrap();
+    let (w, mid_r, mid_i, tmp_r, tmp_i) = o7_scratch(state);
 
     if V::LANES == 8 {
         match (input, output) {

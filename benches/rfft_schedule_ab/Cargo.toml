@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 SalatielBM22
+
+[package]
+name = "rfft_schedule_ab"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+timeless-fft = { path = "../.." }
+
+[workspace]

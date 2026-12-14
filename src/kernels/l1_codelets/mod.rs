@@ -12,6 +12,7 @@ mod order6;
 #[cfg(target_arch = "x86_64")]
 mod order6_interleaved;
 mod order7;
+mod order7_neon;
 mod order8;
 
 use fearless_simd::Simd;
@@ -30,6 +31,7 @@ pub(super) use order6::{
     order6_lane4_pass2_compute,
 };
 pub(crate) use order7::execute_cfft_order_7_256;
+pub(crate) use order7_neon::execute_cfft_order_7_128_aos;
 pub(crate) use order8::execute_cfft_order_8_256;
 
 #[inline(always)]

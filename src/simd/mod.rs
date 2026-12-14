@@ -247,21 +247,24 @@ impl<S: Simd> SimdVec<S, f32> for f32x4<S> {
 
     #[inline(always)]
     fn load_aos_slice<const IS_FORWARD: bool>(simd: S, s: &[Complex<f32>]) -> (Self, Self) {
-        let [c0, c1, c2, c3] = [s[0], s[1], s[2], s[3]];
-        let re = f32x4::from_slice(simd, &[c0.re, c1.re, c2.re, c3.re]);
-        let im = f32x4::from_slice(simd, &[c0.im, c1.im, c2.im, c3.im]);
+        // Memory-order loads + unzip: field-by-field gathers lowered to per-lane `ld1 {v.s}[k]`.
+        let s = &s[..4];
+        let lo = f32x4::from_slice(simd, &[s[0].re, s[0].im, s[1].re, s[1].im]);
+        let hi = f32x4::from_slice(simd, &[s[2].re, s[2].im, s[3].re, s[3].im]);
+        let (re, im) = (lo.unzip_low(hi), lo.unzip_high(hi));
         if IS_FORWARD { (re, im) } else { (im, re) }
     }
 
     #[inline(always)]
     fn store_aos_slice<const IS_FORWARD: bool>(self, i: Self, s: &mut [Complex<f32>]) {
         let (a, b) = if IS_FORWARD { (self, i) } else { (i, self) };
-        let ra = a.to_array();
-        let rb = b.to_array();
-        s[0] = Complex::new(ra[0], rb[0]);
-        s[1] = Complex::new(ra[1], rb[1]);
-        s[2] = Complex::new(ra[2], rb[2]);
-        s[3] = Complex::new(ra[3], rb[3]);
+        let lo = a.zip_low(b).to_array();
+        let hi = a.zip_high(b).to_array();
+        let s = &mut s[..4];
+        s[0] = Complex::new(lo[0], lo[1]);
+        s[1] = Complex::new(lo[2], lo[3]);
+        s[2] = Complex::new(hi[0], hi[1]);
+        s[3] = Complex::new(hi[2], hi[3]);
     }
 
     #[inline(always)]

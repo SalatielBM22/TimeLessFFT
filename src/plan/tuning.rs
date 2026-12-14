@@ -62,8 +62,10 @@ impl ArchTuning {
                 stockham_256_limit_f32: 15,
                 stockham_256_limit_f64: 16,
                 bailey_128_start: 16,
-                native_rfft_max_order_f32: 14,
-                native_rfft_max_order_f64: 13,
+                // H-D3b (#37): native RFFT beat cfft-backed at N = 16k..64k on Cortex-A78
+                // (forward 1.08-1.28x, backward 1.10-1.30x, outside the A/A band).
+                native_rfft_max_order_f32: 16,
+                native_rfft_max_order_f64: 16,
                 bailey_vert_policy: BaileyVertPolicy::Wide32Reg,
                 bailey_256_batch: 4,
                 bailey_256_batch_force: false,
