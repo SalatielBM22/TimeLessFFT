@@ -186,6 +186,96 @@ def run_got_call_self_test() -> None:
     assert len(_hot_call_errors(nested, "x86_64")) == 1, "nested outlined closure must fail"
 
 
+def _panic_errors(asm: str, arch: str) -> list[str]:
+    errs, _, _, _ = audit_disassembly(asm, arch, 4096, True, True, False)
+    return [e for e in errs if "inner-loop panic" in e]
+
+
+def run_panic_self_test() -> None:
+    relocs = (
+        "DYNAMIC RELOCATION RECORDS\n"
+        "OFFSET           TYPE                     VALUE\n"
+        "00000000000f1000 R_X86_64_RELATIVE        *ABS*+0xf0000\n\n"
+        "00000000000f0000 <core::panicking::panic_bounds_check>:\n"
+        "   f0000: 0f 0b                    ud2\n\n"
+    )
+    tile = "timeless_fft::kernels::execute::hybrid::transpose_hybrid_tile::<true, Avx2, f32>"
+    assert HOT_KERNEL_RE.search(tile), "transpose_hybrid_tile must be a hot kernel"
+    # Issue #63: a GOT-routed `panic_bounds_check` (`callq *X(%rip)  # <writev+..>`) taken from
+    # inside a genuine CFG cycle -> MUST FAIL `--check-hot-panics` once the slot is resolved.
+    got_in_loop = (
+        f"00000000000e0000 <{tile}>:\n"
+        "   e0000: 48 39 c8                 cmpq %rcx, %rax\n"
+        "   e0003: 73 0c                    jae 0xe0011\n"
+        "   e0005: c5 fc 58 c1              vaddps %ymm1, %ymm0, %ymm0\n"
+        "   e0009: 48 ff c9                 decq %rcx\n"
+        "   e000c: 75 f2                    jne 0xe0000\n"
+        "   e000e: c3                       retq\n"
+        "   e000f: 90                       nop\n"
+        "   e0010: 90                       nop\n"
+        "   e0011: 48 89 c7                 movq %rax, %rdi\n"
+        "   e0014: ff 15 e6 0f 01 00        callq *0x10fe6(%rip)  # 0xf1000 <writev+0xf1000>\n"
+    )
+    errs = _panic_errors(relocs + got_in_loop, "x86_64")
+    assert len(errs) == 1 and "0xe0003: jae" in errs[0], f"GOT panic in loop must fail: {errs}"
+    # Same stub reached only from an entry check outside the cycle (cold landing pad) -> PASS.
+    got_entry = got_in_loop.replace(
+        "   e0000: 48 39 c8                 cmpq %rcx, %rax\n   e0003: 73 0c                    jae 0xe0011\n",
+        "   e0000: 48 39 c8                 cmpq %rcx, %rax\n   e0003: 73 0c                    jae 0xe0005\n",
+    ).replace("jne 0xe0000", "jne 0xe0005")
+    got_entry = got_entry.replace(
+        "   e000e: c3                       retq\n",
+        "   e000e: c3                       retq\n   e000f: 72 00                    jb 0xe0011\n",
+    ).replace("   e000f: 90                       nop\n", "", 1)
+    assert not _panic_errors(relocs + got_entry, "x86_64"), "GOT panic landing pad outside cycle"
+    # Cold panic block with > 4 argument-setup instructions (missed by a short walk-back).
+    long_setup = (
+        "0000000000010000 <timeless_fft::kernels::radix128::dif::radix4_dif_aosoa_depth_first::<Neon, f32>>:\n"
+        "   10000: eb01001f     cmp x0, x1\n"
+        "   10004: 540000c8     b.hi 0x1001c\n"
+        "   10008: 4e20cc00     fmla v0.4s, v1.4s, v2.4s\n"
+        "   1000c: f1000442     subs x2, x2, #0x1\n"
+        "   10010: 54ffff81     b.ne 0x10000\n"
+        "   10014: d65f03c0     ret\n"
+        "   10018: d503201f     nop\n"
+        "   1001c: aa0003e2     mov x2, x0\n"
+        "   10020: aa0103e3     mov x3, x1\n"
+        "   10024: 90000000     adrp x0, 0x10000\n"
+        "   10028: 91000000     add x0, x0, #0x0\n"
+        "   1002c: aa0203e1     mov x1, x2\n"
+        "   10030: 94000010     bl 0x10070 <core::slice::index::slice_index_fail>\n"
+    )
+    errs = _panic_errors(long_setup, "aarch64")
+    assert len(errs) == 1 and "0x10004: b.hi" in errs[0], f"long-setup panic block must fail: {errs}"
+    # Fall-through layout: the loop skips forward over a cold block laid out inside `[lo, hi]`.
+    fallthrough = (
+        "0000000000020000 <timeless_fft::kernels::radix128::radix4::radix4_aosoa::<Neon, f32>>:\n"
+        "   20000: eb01001f     cmp x0, x1\n"
+        "   20004: 54000063     b.lo 0x20010\n"
+        "   20008: aa0003e0     mov x0, x0\n"
+        "   2000c: 94000010     bl 0x20060 <core::panicking::panic_bounds_check>\n"
+        "   20010: 4e20cc00     fmla v0.4s, v1.4s, v2.4s\n"
+        "   20014: f1000442     subs x2, x2, #0x1\n"
+        "   20018: 54ffff41     b.ne 0x20000\n"
+        "   2001c: d65f03c0     ret\n"
+    )
+    errs = _panic_errors(fallthrough, "aarch64")
+    assert len(errs) == 1 and "0x20004: b.lo" in errs[0], f"fall-through panic must fail: {errs}"
+    # Cold block inside `[lo, hi]` reached only by the entry check: not loop code -> PASS.
+    entry_only = (
+        "0000000000030000 <timeless_fft::kernels::radix128::radix4::radix4_aosoa::<Neon, f64>>:\n"
+        "   30000: eb01001f     cmp x0, x1\n"
+        "   30004: 54000042     b.hs 0x3000c\n"
+        "   30008: 14000002     b 0x30010\n"
+        "   3000c: 94000010     bl 0x30060 <core::panicking::panic_bounds_check>\n"
+        "   30010: 4e20cc00     fmla v0.4s, v1.4s, v2.4s\n"
+        "   30014: f1000442     subs x2, x2, #0x1\n"
+        "   30018: 54ffff81     b.ne 0x30008\n"
+        "   3001c: d65f03c0     ret\n"
+    )
+    assert not _panic_errors(entry_only, "aarch64"), "entry-only cold block must not be loop code"
+
+
 def run_self_test() -> int:
     # 1. Clean AArch64 hot kernel with entry-only panic check outside the loop
     clean_arm = (
@@ -325,6 +415,7 @@ def run_self_test() -> int:
         assert HOT_KERNEL_RE.search(sym), f"CMAC dispatch not covered: {sym}"
 
     run_hot_call_self_test()
+    run_panic_self_test()
     print("check_asm: self-test PASS")
     return 0
 

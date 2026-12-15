@@ -1,12 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 SalatielBM22
 
-use fearless_simd::Simd;
-
 use crate::kernels::codelets::radix8_butterfly_fwd_symbolic;
-use crate::plan::CfftState;
-use crate::simd::{ComplexSlot, SimdVec, SlotVec};
-use crate::types::{ComplexIn, ComplexOut, Float};
+use crate::kernels::layout::FixedIn;
 
 use super::*;
 
@@ -511,7 +507,7 @@ fn execute_cfft_order_7_256_lane8_generic<
     mid_i: &mut [F; 128],
     tmp_r: &mut [F; 128],
     tmp_i: &mut [F; 128],
-    input: &ComplexIn<'_, F>,
+    fin: FixedIn<'_, F, 128>,
     output: &mut ComplexOut<'_, F>,
 ) {
     simd.vectorize(
@@ -519,7 +515,7 @@ fn execute_cfft_order_7_256_lane8_generic<
         || {
             order7_lane8_pass1_r4x4::<S, F, V, _>(
                 simd,
-                |r| V::load_complex::<IS_FORWARD>(simd, input, r * 8),
+                |r| fin.load::<IS_FORWARD, S, V>(simd, r * 8),
                 mid_r,
                 mid_i,
                 tmp_r,
@@ -653,7 +649,7 @@ fn execute_cfft_order_7_256_lane4_generic<
     mid_i: &mut [F; 128],
     tmp_r: &mut [F; 128],
     tmp_i: &mut [F; 128],
-    input: &ComplexIn<'_, F>,
+    fin: FixedIn<'_, F, 128>,
     output: &mut ComplexOut<'_, F>,
 ) {
     simd.vectorize(
@@ -661,7 +657,7 @@ fn execute_cfft_order_7_256_lane4_generic<
         || {
             order7_lane4_pass1_r4x4::<0, S, F, V, _>(
                 simd,
-                |r| V::load_complex::<IS_FORWARD>(simd, input, r * 8),
+                |r| fin.load::<IS_FORWARD, S, V>(simd, r * 8),
                 mid_r,
                 mid_i,
                 tmp_r,
@@ -669,7 +665,7 @@ fn execute_cfft_order_7_256_lane4_generic<
             );
             order7_lane4_pass1_r4x4::<4, S, F, V, _>(
                 simd,
-                |r| V::load_complex::<IS_FORWARD>(simd, input, r * 8 + 4),
+                |r| fin.load::<IS_FORWARD, S, V>(simd, r * 8 + 4),
                 mid_r,
                 mid_i,
                 tmp_r,
@@ -757,6 +753,8 @@ pub(crate) fn execute_cfft_order_7_256<
                 );
             }
             (inp, out) => {
+                // Fixed 128-bin view (#63): the out-of-line pass-1 row loads are in range.
+                let Some(inp) = FixedIn::new(inp) else { return };
                 execute_cfft_order_7_256_lane8_generic::<IS_FORWARD, S, F, V>(
                     simd, w, mid_r, mid_i, tmp_r, tmp_i, inp, out,
                 );
@@ -790,6 +788,7 @@ pub(crate) fn execute_cfft_order_7_256<
                 );
             }
             (inp, out) => {
+                let Some(inp) = FixedIn::new(inp) else { return };
                 execute_cfft_order_7_256_lane4_generic::<IS_FORWARD, S, F, V>(
                     simd, w, mid_r, mid_i, tmp_r, tmp_i, inp, out,
                 );

@@ -5,8 +5,11 @@
 
 Audits `llvm-objdump -d --demangle` disassembly of hot FFT kernels on AArch64 and x86-64:
 1. Zero inner-loop panic / bounds-check edges (`--check-hot-panics`):
-   Detects every backward-branching loop body `[target_addr..branch_addr]` and fails if any
-   instruction inside a loop body branches to a panic/bounds-check stub or cold panic block.
+   Fails if any instruction on a genuine CFG cycle (reachable from a back-edge target and
+   reaching its branch, so cold blocks laid out inside `[target_addr..branch_addr]` are not
+   loop code) calls a panic/bounds-check stub or branches (taken or fall-through) into a cold
+   panic block: any instruction from which every CFG path ends in a panic call. On x86-64 the
+   GOT-routed panic stubs (`callq *X(%rip)`) are resolved first (see item 6).
 2. Zero heap allocation calls (`--check-no-alloc`) inside hot FFT execution kernels.
 3. Zero NEON `fneg` regressions (`--forbid-neon-fneg`) on AArch64 complex multiplications.
 4. Bounded stack frames (`--max-stack`, default 1024 B) on prologue allocations.
@@ -41,6 +44,7 @@ X86_UNCOND_TERM_RE = re.compile(r"^\s*(?:retq?\b|jmpq?\s|ud2\b)")
 
 HOT_KERNEL_RE = re.compile(
     r"(?:timeless_fft::(?:kernels::(?:execute::(?:(?:[a-z0-9_]+::)?execute_stockham_(?:cfft_fixed|micro\b)"
+    r"|hybrid::transpose_hybrid_tile\b"
     r"|rfft_post::(?:[a-z0-9_]+::)?execute_rfft_"
     r"|rfft_conv::(?:[a-z0-9_]+::)?execute_rfft_)"
     r"|radix128::(?:[a-z0-9_]+::)?radix(?:4|8|16)_(?:aosoa|width4_aosoa|first_|last_|dif_aosoa_depth_first|dif_aosoa_block)"
@@ -127,9 +131,6 @@ HOT_CALL_ALLOWLIST = (
         r"::radix128::dif::radix4_dif_aosoa_(?:block|depth_first)\b",
     ),
 )
-# Allowlisted stage callees not yet in `HOT_KERNEL_RE` because of known pre-existing in-loop
-# bounds checks (aarch64: 6-8 edges per instantiation). Debt: audit once those are removed.
-UNAUDITED_STAGE_CALLEE_RE = re.compile(r"::execute::hybrid::transpose_hybrid_tile\b")
 HOT_CALL_ALLOWLIST_RE = tuple((re.compile(o), re.compile(c)) for o, c in HOT_CALL_ALLOWLIST)
 # `simd.vectorize(|| ..)` trampoline of a stage kernel: its own closure is the kernel body.
 VECTORIZE_TRAMPOLINE_RE = re.compile(r"Simd>::vectorize(?:::vectorize_\w+)?::<timeless_fft::")
@@ -277,13 +278,8 @@ def find_backward_loops(arch: str, insns: list[tuple[int, str]]) -> list[tuple[i
     ]
 
 
-def find_loop_body(arch: str, insns: list[tuple[int, str]]) -> set[int]:
-    """Indices of instructions on a genuine CFG cycle: reachable from a back-edge target AND
-    able to reach its back-edge branch (excludes cold blocks laid out inside `[lo, hi]`)."""
-    if not insns:
-        return set()
-    succ, back = _build_cfg(arch, insns)
-    pred: list[list[int]] = [[] for _ in insns]
+def _cycle_body(succ: list[list[int]], back: list[tuple[int, int]]) -> set[int]:
+    pred: list[list[int]] = [[] for _ in succ]
     for idx, nxts in enumerate(succ):
         for nxt in nxts:
             pred[nxt].append(idx)
@@ -295,42 +291,45 @@ def find_loop_body(arch: str, insns: list[tuple[int, str]]) -> set[int]:
     return body
 
 
-def find_panic_block_starts(insns: list[tuple[int, str]]) -> set[int]:
-    """Identify cold panic block start addresses inside a function."""
-    panic_addrs: set[int] = set()
-    # A cold panic block is typically a short sequence ending in `bl/call <panic>`
-    for idx, (addr, insn) in enumerate(insns):
-        if PANIC_SYM_RE.search(insn):
-            panic_addrs.add(addr)
-            # Walk back up to 4 setup instructions (adrp/add/mov/lea) inside the cold stub
-            for back in range(1, min(5, idx + 1)):
-                prev_addr, prev_insn = insns[idx - back]
-                if re.search(r"\b(ret|b\b|b\.[a-z]+|bl\b|jmp|j[a-z]+|callq?|ud2|brk)\b", prev_insn):
-                    break
-                panic_addrs.add(prev_addr)
-    return panic_addrs
+def find_loop_body(arch: str, insns: list[tuple[int, str]]) -> set[int]:
+    """Indices of instructions on a genuine CFG cycle: reachable from a back-edge target AND
+    able to reach its back-edge branch (excludes cold blocks laid out inside `[lo, hi]`)."""
+    if not insns:
+        return set()
+    return _cycle_body(*_build_cfg(arch, insns))
+
+
+def find_cold_panic_insns(insns: list[tuple[int, str]], succ: list[list[int]]) -> list[bool]:
+    """Per instruction: True if every CFG path from it ends in a panic call (a cold panic block,
+    whatever the length of its argument setup or whether it is reached taken or by fall-through)."""
+    cold = [bool(PANIC_SYM_RE.search(insn)) for _, insn in insns]
+    changed = True
+    while changed:
+        changed = False
+        for idx in range(len(insns) - 1, -1, -1):
+            if not cold[idx] and succ[idx] and all(cold[nxt] for nxt in succ[idx]):
+                cold[idx] = changed = True
+    return cold
 
 
 def find_loop_panic_edges(arch: str, insns: list[tuple[int, str]]) -> list[str]:
-    """Return any panic/bounds-check edges reachable from inside a backward-branching loop."""
+    """Return every panic call or edge into a cold panic block from an instruction on a CFG cycle."""
     if not insns:
         return []
-    loops = find_backward_loops(arch, insns)
-    if not loops:
+    succ, back = _build_cfg(arch, insns)
+    body = _cycle_body(succ, back)
+    if not body:
         return []
-
-    panic_addrs = find_panic_block_starts(insns)
+    cold = find_cold_panic_insns(insns, succ)
     violations: list[str] = []
-    for addr, insn in insns:
-        in_loop = any(lo <= addr <= hi for lo, hi in loops)
-        if not in_loop:
-            continue
+    for idx in sorted(body):
+        addr, insn = insns[idx]
         if PANIC_SYM_RE.search(insn):
             violations.append(f"0x{addr:x}: {insn}")
             continue
-        tgt = _extract_branch_target(arch, insn)
-        if tgt is not None and tgt in panic_addrs:
-            violations.append(f"0x{addr:x}: {insn} -> cold panic block 0x{tgt:x}")
+        hit = next((nxt for nxt in succ[idx] if cold[nxt]), None)
+        if hit is not None:
+            violations.append(f"0x{addr:x}: {insn} -> cold panic block 0x{insns[hit][0]:x}")
     return violations
 
 
@@ -341,8 +340,7 @@ def _call_operand(arch: str, insn: str) -> str | None:
 
 def _allowed_loop_callee(name: str, callee: str) -> bool:
     body = VECTORIZE_CLOSURE_TAIL_RE.sub(">", callee) if VECTORIZE_TRAMPOLINE_RE.search(callee) else callee
-    audited = HOT_KERNEL_RE.search(callee) or UNAUDITED_STAGE_CALLEE_RE.search(callee)
-    if FORBIDDEN_LOOP_CALLEE_RE.search(body) or not audited:
+    if FORBIDDEN_LOOP_CALLEE_RE.search(body) or not HOT_KERNEL_RE.search(callee):
         return False
     return any(orch.search(name) and ok.search(callee) for orch, ok in HOT_CALL_ALLOWLIST_RE)
 
@@ -425,13 +423,11 @@ def audit_disassembly(
     peak_stack = 0
     peak_fn = "<none>"
 
-    funcs = parse_objdump(text)
-    # Only the call audit sees resolved GOT targets: `--check-hot-panics` keeps its historical
-    # x86-64 view (GOT-routed panic stubs are invisible to it; see ARCHITECTURE_AND_LIMITATIONS).
-    call_funcs = (
-        parse_objdump(resolve_got_calls(text)) if check_hot_calls and arch == "x86_64" else funcs
-    )
-    for (name, insns), (_, call_insns) in zip(funcs, call_funcs):
+    # x86-64 PIE: name GOT-routed callees (panic stubs, allocator, stage kernels) for the panic
+    # and call audits alike; without this, GOT-routed panic stubs are invisible.
+    if arch == "x86_64" and (check_hot_panics or check_hot_calls):
+        text = resolve_got_calls(text)
+    for name, insns in parse_objdump(text):
         if not HOT_KERNEL_RE.search(name):
             continue
         checked += 1
@@ -484,7 +480,7 @@ def audit_disassembly(
                 )
 
         if check_hot_calls:
-            for edge in find_loop_call_edges(arch, name, call_insns):
+            for edge in find_loop_call_edges(arch, name, insns):
                 errors.append(f"hot kernel `{name}` emits unexpected in-loop call at {edge}")
 
     if checked == 0:

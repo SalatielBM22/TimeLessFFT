@@ -3,14 +3,16 @@
 
 use fearless_simd::Simd;
 
+use crate::kernels::split::{seg, seg_mut, tail};
 use crate::simd::{ComplexSlot, SimdVec, SlotVec};
 use crate::types::{Complex, ComplexIn, Float};
 
 use crate::plan::{CfftState, StageType};
 
+use super::first_pass::{radix4_first_256, radix8_first_256};
 use super::stockham::{
-    cmul_load_256, complex_in_addr, r8_tw_bfly_256_streaming, radix4_first_256, radix4_stage_256,
-    radix8_first_256, radix8_stage_256, split_colored_cfft_workspace,
+    cmul_load_256, complex_in_addr, r8_tw_bfly_256_streaming, radix4_stage_256, radix8_stage_256,
+    split_colored_cfft_workspace,
 };
 
 #[inline(always)]
@@ -68,7 +70,9 @@ fn rfft_unpack_tile_aos_overlap_256<S: Simd, F: Float, V: SimdVec<S, F>>(
 ) {
     let lanes = V::LANES;
     let pair = lanes << 1;
-    let out = &mut out[..=m_base + b];
+    let Some(out) = out.get_mut(..=m_base + b) else {
+        return;
+    };
     let mut u = 0usize;
     for ((((r1s, i1s), r2s), i2s), wb) in re1
         .chunks_exact(lanes)
@@ -92,9 +96,15 @@ fn rfft_unpack_tile_aos_overlap_256<S: Simd, F: Float, V: SimdVec<S, F>>(
         let xi_m = dr.nmadd(wc, si.nmadd(ws, i2));
         let k_idx = k_base + u;
         let m_idx = m_base + b - lanes - u;
-        xr_k.store_slots(xi_k, &mut out[k_idx..k_idx + lanes]);
-        xr_m.reverse(simd)
-            .store_slots(xi_m.reverse(simd), &mut out[m_idx..m_idx + lanes]);
+        // Single centre tile per transform; k/m ranges may interleave, so stay index-based.
+        let Some(dk) = out.get_mut(k_idx..k_idx + lanes) else {
+            return;
+        };
+        xr_k.store_slots(xi_k, dk);
+        let Some(dm) = out.get_mut(m_idx..m_idx + lanes) else {
+            return;
+        };
+        xr_m.reverse(simd).store_slots(xi_m.reverse(simd), dm);
         u += lanes;
     }
 }
@@ -186,12 +196,12 @@ fn radix4_last_256_rfft_fused<S: Simd, F: Float, V: SimdVec<S, F>>(
                 let (im2, im3) = rem_im.split_at_mut(stride);
 
                 let mut u = 0usize;
-                for ((((c0, c1), c2), c3), wb) in q0[..b << 1]
+                for ((((c0, c1), c2), c3), wb) in seg(q0, 0, b << 1)
                     .chunks_exact(pair)
-                    .zip(q1[..b << 1].chunks_exact(pair))
-                    .zip(q2[..b << 1].chunks_exact(pair))
-                    .zip(q3[..b << 1].chunks_exact(pair))
-                    .zip(w[..(b / lanes) * w_step].chunks_exact(w_step))
+                    .zip(seg(q1, 0, b << 1).chunks_exact(pair))
+                    .zip(seg(q2, 0, b << 1).chunks_exact(pair))
+                    .zip(seg(q3, 0, b << 1).chunks_exact(pair))
+                    .zip(seg(w, 0, (b / lanes) * w_step).chunks_exact(w_step))
                 {
                     let (w1_r, rest) = wb.split_at(lanes);
                     let (w1_i, rest) = rest.split_at(lanes);
@@ -237,11 +247,11 @@ fn radix4_last_256_rfft_fused<S: Simd, F: Float, V: SimdVec<S, F>>(
 
                 fill_r4_tile::<S, F, V>(
                     simd,
-                    &q0[l_off..],
-                    &q1[l_off..],
-                    &q2[l_off..],
-                    &q3[l_off..],
-                    &w[l_woff..],
+                    tail(q0, l_off),
+                    tail(q1, l_off),
+                    tail(q2, l_off),
+                    tail(q3, l_off),
+                    tail(w, l_woff),
                     l_re_all,
                     l_im_all,
                     b,
@@ -249,11 +259,11 @@ fn radix4_last_256_rfft_fused<S: Simd, F: Float, V: SimdVec<S, F>>(
                 );
                 fill_r4_tile::<S, F, V>(
                     simd,
-                    &q0[r_off..],
-                    &q1[r_off..],
-                    &q2[r_off..],
-                    &q3[r_off..],
-                    &w[r_woff..],
+                    tail(q0, r_off),
+                    tail(q1, r_off),
+                    tail(q2, r_off),
+                    tail(q3, r_off),
+                    tail(w, r_woff),
                     r_re_all,
                     r_im_all,
                     r_stride,
@@ -287,16 +297,21 @@ fn radix4_last_256_rfft_fused<S: Simd, F: Float, V: SimdVec<S, F>>(
                     let k1_base = m * q_c + base_l;
                     let m1_base = m_mir * q_c + base_r + 1;
                     {
-                        let (out_lo, out_hi) = output[..=n].split_at_mut(half_n_c);
-                        let out_k = &mut out_lo[k1_base..k1_base + b];
-                        let out_m = &mut out_hi[m1_base - half_n_c..m1_base - half_n_c + b];
+                        let Some((out_lo, out_hi)) = output
+                            .get_mut(..=n)
+                            .and_then(|o| o.split_at_mut_checked(half_n_c))
+                        else {
+                            return;
+                        };
+                        let out_k = seg_mut(out_lo, k1_base, b);
+                        let out_m = seg_mut(out_hi, m1_base.wrapping_sub(half_n_c), b);
                         rfft_unpack_tile_aos_256::<S, F, V>(
                             simd,
                             lr_m,
                             li_m,
                             rr_mir,
                             ri_mir,
-                            &rfft_w_k0[k1_base << 1..(k1_base + b) << 1],
+                            seg(rfft_w_k0, k1_base << 1, b << 1),
                             out_k,
                             out_m,
                         );
@@ -310,16 +325,21 @@ fn radix4_last_256_rfft_fused<S: Simd, F: Float, V: SimdVec<S, F>>(
                     let m2_base = m_mir * q_c + base_l;
                     let w2_base = (k2_base - 1) << 1;
                     if k2_base + b <= half_n_c {
-                        let (out_lo, out_hi) = output[..=n].split_at_mut(half_n_c);
-                        let out_k = &mut out_lo[k2_base..k2_base + b];
-                        let out_m = &mut out_hi[m2_base - half_n_c..m2_base - half_n_c + b];
+                        let Some((out_lo, out_hi)) = output
+                            .get_mut(..=n)
+                            .and_then(|o| o.split_at_mut_checked(half_n_c))
+                        else {
+                            return;
+                        };
+                        let out_k = seg_mut(out_lo, k2_base, b);
+                        let out_m = seg_mut(out_hi, m2_base.wrapping_sub(half_n_c), b);
                         rfft_unpack_tile_aos_256::<S, F, V>(
                             simd,
                             rr_m,
                             ri_m,
                             lr_mir,
                             li_mir,
-                            &rfft_w[w2_base..w2_base + (b << 1)],
+                            seg(rfft_w, w2_base, b << 1),
                             out_k,
                             out_m,
                         );
@@ -330,7 +350,7 @@ fn radix4_last_256_rfft_fused<S: Simd, F: Float, V: SimdVec<S, F>>(
                             ri_m,
                             lr_mir,
                             li_mir,
-                            &rfft_w[w2_base..w2_base + (b << 1)],
+                            seg(rfft_w, w2_base, b << 1),
                             output,
                             k2_base,
                             m2_base,
@@ -437,16 +457,16 @@ fn radix8_last_256_rfft_fused<S: Simd, F: Float, V: SimdVec<S, F>>(
                 let pair = lanes << 1;
                 let w_step = lanes * 14;
                 let mut u = 0usize;
-                for ((((((((c0, c1), c2), c3), c4), c5), c6), c7), wb) in q0[..b << 1]
+                for ((((((((c0, c1), c2), c3), c4), c5), c6), c7), wb) in seg(q0, 0, b << 1)
                     .chunks_exact(pair)
-                    .zip(q1[..b << 1].chunks_exact(pair))
-                    .zip(q2[..b << 1].chunks_exact(pair))
-                    .zip(q3[..b << 1].chunks_exact(pair))
-                    .zip(q4[..b << 1].chunks_exact(pair))
-                    .zip(q5[..b << 1].chunks_exact(pair))
-                    .zip(q6[..b << 1].chunks_exact(pair))
-                    .zip(q7[..b << 1].chunks_exact(pair))
-                    .zip(w[..(b / lanes) * w_step].chunks_exact(w_step))
+                    .zip(seg(q1, 0, b << 1).chunks_exact(pair))
+                    .zip(seg(q2, 0, b << 1).chunks_exact(pair))
+                    .zip(seg(q3, 0, b << 1).chunks_exact(pair))
+                    .zip(seg(q4, 0, b << 1).chunks_exact(pair))
+                    .zip(seg(q5, 0, b << 1).chunks_exact(pair))
+                    .zip(seg(q6, 0, b << 1).chunks_exact(pair))
+                    .zip(seg(q7, 0, b << 1).chunks_exact(pair))
+                    .zip(seg(w, 0, (b / lanes) * w_step).chunks_exact(w_step))
                 {
                     r8_tw_bfly_256_streaming::<S, F, V>(
                         simd,
@@ -480,15 +500,15 @@ fn radix8_last_256_rfft_fused<S: Simd, F: Float, V: SimdVec<S, F>>(
 
                 fill_r8_tile::<S, F, V>(
                     simd,
-                    &q0[l_off..],
-                    &q1[l_off..],
-                    &q2[l_off..],
-                    &q3[l_off..],
-                    &q4[l_off..],
-                    &q5[l_off..],
-                    &q6[l_off..],
-                    &q7[l_off..],
-                    &w[l_woff..],
+                    tail(q0, l_off),
+                    tail(q1, l_off),
+                    tail(q2, l_off),
+                    tail(q3, l_off),
+                    tail(q4, l_off),
+                    tail(q5, l_off),
+                    tail(q6, l_off),
+                    tail(q7, l_off),
+                    tail(w, l_woff),
                     l_re_all,
                     l_im_all,
                     b,
@@ -496,15 +516,15 @@ fn radix8_last_256_rfft_fused<S: Simd, F: Float, V: SimdVec<S, F>>(
                 );
                 fill_r8_tile::<S, F, V>(
                     simd,
-                    &q0[r_off..],
-                    &q1[r_off..],
-                    &q2[r_off..],
-                    &q3[r_off..],
-                    &q4[r_off..],
-                    &q5[r_off..],
-                    &q6[r_off..],
-                    &q7[r_off..],
-                    &w[r_woff..],
+                    tail(q0, r_off),
+                    tail(q1, r_off),
+                    tail(q2, r_off),
+                    tail(q3, r_off),
+                    tail(q4, r_off),
+                    tail(q5, r_off),
+                    tail(q6, r_off),
+                    tail(q7, r_off),
+                    tail(w, r_woff),
                     r_re_all,
                     r_im_all,
                     r_stride,
@@ -538,16 +558,21 @@ fn radix8_last_256_rfft_fused<S: Simd, F: Float, V: SimdVec<S, F>>(
                     let k1_base = m * oct_c + base_l;
                     let m1_base = m_mir * oct_c + base_r + 1;
                     {
-                        let (out_lo, out_hi) = output[..=n].split_at_mut(half_n_c);
-                        let out_k = &mut out_lo[k1_base..k1_base + b];
-                        let out_m = &mut out_hi[m1_base - half_n_c..m1_base - half_n_c + b];
+                        let Some((out_lo, out_hi)) = output
+                            .get_mut(..=n)
+                            .and_then(|o| o.split_at_mut_checked(half_n_c))
+                        else {
+                            return;
+                        };
+                        let out_k = seg_mut(out_lo, k1_base, b);
+                        let out_m = seg_mut(out_hi, m1_base.wrapping_sub(half_n_c), b);
                         rfft_unpack_tile_aos_256::<S, F, V>(
                             simd,
                             lr_m,
                             li_m,
                             rr_mir,
                             ri_mir,
-                            &rfft_w_k0[k1_base << 1..(k1_base + b) << 1],
+                            seg(rfft_w_k0, k1_base << 1, b << 1),
                             out_k,
                             out_m,
                         );
@@ -561,16 +586,21 @@ fn radix8_last_256_rfft_fused<S: Simd, F: Float, V: SimdVec<S, F>>(
                     let m2_base = m_mir * oct_c + base_l;
                     let w2_base = (k2_base - 1) << 1;
                     if k2_base + b <= half_n_c {
-                        let (out_lo, out_hi) = output[..=n].split_at_mut(half_n_c);
-                        let out_k = &mut out_lo[k2_base..k2_base + b];
-                        let out_m = &mut out_hi[m2_base - half_n_c..m2_base - half_n_c + b];
+                        let Some((out_lo, out_hi)) = output
+                            .get_mut(..=n)
+                            .and_then(|o| o.split_at_mut_checked(half_n_c))
+                        else {
+                            return;
+                        };
+                        let out_k = seg_mut(out_lo, k2_base, b);
+                        let out_m = seg_mut(out_hi, m2_base.wrapping_sub(half_n_c), b);
                         rfft_unpack_tile_aos_256::<S, F, V>(
                             simd,
                             rr_m,
                             ri_m,
                             lr_mir,
                             li_mir,
-                            &rfft_w[w2_base..w2_base + (b << 1)],
+                            seg(rfft_w, w2_base, b << 1),
                             out_k,
                             out_m,
                         );
@@ -581,7 +611,7 @@ fn radix8_last_256_rfft_fused<S: Simd, F: Float, V: SimdVec<S, F>>(
                             ri_m,
                             lr_mir,
                             li_mir,
-                            &rfft_w[w2_base..w2_base + (b << 1)],
+                            seg(rfft_w, w2_base, b << 1),
                             output,
                             k2_base,
                             m2_base,
@@ -659,26 +689,42 @@ pub(crate) fn execute_stockham_cfft_256_rfft_fused<S: Simd, F: Float, V: SimdVec
     let mut w_off = 0usize;
     let mut in_is_buf0 = false;
 
-    for i in 1..(stages.len() - 1) {
-        match stages[i] {
+    for (stage, &stride) in stages[1..stages.len() - 1].iter().zip(&w_strides[1..]) {
+        match *stage {
             StageType::Radix8 => {
                 if in_is_buf0 {
-                    radix8_stage_256::<S, F, V>(simd, buf0, buf1, n, width, &w[w_off..]);
+                    radix8_stage_256::<S, F, V>(simd, buf0, buf1, n, width, tail(w, w_off));
                 } else {
-                    radix8_stage_256::<S, F, V>(simd, buf1, buf0, n, width, &w[w_off..]);
+                    radix8_stage_256::<S, F, V>(simd, buf1, buf0, n, width, tail(w, w_off));
                 }
                 width <<= 3;
             }
             _ => {
                 if in_is_buf0 {
-                    radix4_stage_256::<S, F, V>(simd, buf0, buf1, n, width, &w[w_off..], (n) >> 1);
+                    radix4_stage_256::<S, F, V>(
+                        simd,
+                        buf0,
+                        buf1,
+                        n,
+                        width,
+                        tail(w, w_off),
+                        (n) >> 1,
+                    );
                 } else {
-                    radix4_stage_256::<S, F, V>(simd, buf1, buf0, n, width, &w[w_off..], (n) >> 1);
+                    radix4_stage_256::<S, F, V>(
+                        simd,
+                        buf1,
+                        buf0,
+                        n,
+                        width,
+                        tail(w, w_off),
+                        (n) >> 1,
+                    );
                 }
                 width <<= 2;
             }
         }
-        w_off += w_strides[i];
+        w_off += stride;
         in_is_buf0 = !in_is_buf0;
     }
 
@@ -693,7 +739,7 @@ pub(crate) fn execute_stockham_cfft_256_rfft_fused<S: Simd, F: Float, V: SimdVec
                 buf_im,
                 output,
                 n,
-                &w[w_off..],
+                tail(w, w_off),
                 rfft_w,
                 rfft_w_k0,
             );
@@ -706,7 +752,7 @@ pub(crate) fn execute_stockham_cfft_256_rfft_fused<S: Simd, F: Float, V: SimdVec
                 buf_im,
                 output,
                 n,
-                &w[w_off..],
+                tail(w, w_off),
                 rfft_w,
                 rfft_w_k0,
             );

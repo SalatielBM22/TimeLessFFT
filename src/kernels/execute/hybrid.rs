@@ -10,6 +10,7 @@ use crate::kernels::l1_codelets::{
 };
 use crate::kernels::radix128::{radix4_dif_aosoa_depth_first, radix4_first_pass_dif_fused_aosoa};
 use crate::kernels::radix256::execute_stockham_cfft_256;
+use crate::kernels::split::{seg, seg_mut, strided_parts, tail};
 use crate::plan::{CfftState, K_HYBRID_TRANSPOSE_TILE_ROWS, get_transpose_padding};
 use crate::simd::{FloatSimd, SimdPreferredWidth, SimdVec};
 use crate::types::{ComplexIn, ComplexOut};
@@ -17,7 +18,13 @@ use crate::types::{ComplexIn, ComplexOut};
 use super::stockham::{execute_stockham_cfft, execute_stockham_micro};
 
 /// Transpose one tile of micro-FFT outputs and store into the final output buffer.
+///
+/// Tile row `r` (`micro_fft_size_padded` apart) holds micro-FFT `tile_row_begin + r`; tile
+/// column `c` goes to output bins `c * num_micro_ffts + tile_row_begin + r`. Columns are the
+/// outer loop (as before #63) so each output row is written sequentially; a `lanes x lanes`
+/// block is read through total `strided_parts` views (no bounds checks, #63).
 #[inline(never)]
+#[allow(clippy::too_many_arguments)]
 fn transpose_hybrid_tile<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
     simd: S,
     num_micro_ffts: usize,
@@ -33,106 +40,66 @@ fn transpose_hybrid_tile<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
         #[inline(always)]
         || {
             let lanes = F::LANES;
-
-            let mut tile_col = 0usize;
-            while tile_col < micro_fft_size {
-                let mut tile_row = 0usize;
-                while tile_row < num_tile_rows {
-                    let tile_offset = tile_row * micro_fft_size_padded + tile_col;
-                    let output_offset = tile_col * num_micro_ffts + tile_row_begin + tile_row;
-
+            let n = num_micro_ffts;
+            let padded = micro_fft_size_padded;
+            let blk = (lanes * padded).max(1);
+            let cols = output
+                .chunks_exact_mut(lanes * n)
+                .take(micro_fft_size / lanes);
+            for (c, mut out_blk) in cols.enumerate() {
+                let (tr, ti) = (
+                    tail(transpose_tile_r, c * lanes),
+                    tail(transpose_tile_i, c * lanes),
+                );
+                let blocks = tr
+                    .chunks(blk)
+                    .zip(ti.chunks(blk))
+                    .take(num_tile_rows / lanes);
+                for (rb, (br, bi)) in blocks.enumerate() {
+                    let at = tile_row_begin + rb * lanes;
                     if lanes == 4 {
-                        let rr0 = F::Vec::load(simd, transpose_tile_r, tile_offset);
-                        let rr1 = F::Vec::load(
-                            simd,
-                            transpose_tile_r,
-                            tile_offset + micro_fft_size_padded,
-                        );
-                        let rr2 = F::Vec::load(
-                            simd,
-                            transpose_tile_r,
-                            tile_offset + 2 * micro_fft_size_padded,
-                        );
-                        let rr3 = F::Vec::load(
-                            simd,
-                            transpose_tile_r,
-                            tile_offset + 3 * micro_fft_size_padded,
-                        );
-                        let (r0, r1, r2, r3) = F::Vec::transpose_4x4(simd, rr0, rr1, rr2, rr3);
-
-                        let ii0 = F::Vec::load(simd, transpose_tile_i, tile_offset);
-                        let ii1 = F::Vec::load(
-                            simd,
-                            transpose_tile_i,
-                            tile_offset + micro_fft_size_padded,
-                        );
-                        let ii2 = F::Vec::load(
-                            simd,
-                            transpose_tile_i,
-                            tile_offset + 2 * micro_fft_size_padded,
-                        );
-                        let ii3 = F::Vec::load(
-                            simd,
-                            transpose_tile_i,
-                            tile_offset + 3 * micro_fft_size_padded,
-                        );
-                        let (i0, i1, i2, i3) = F::Vec::transpose_4x4(simd, ii0, ii1, ii2, ii3);
-
-                        F::Vec::store_complex::<IS_FORWARD>(simd, output, output_offset, r0, i0);
-                        F::Vec::store_complex::<IS_FORWARD>(
-                            simd,
-                            output,
-                            output_offset + num_micro_ffts,
-                            r1,
-                            i1,
-                        );
-                        F::Vec::store_complex::<IS_FORWARD>(
-                            simd,
-                            output,
-                            output_offset + 2 * num_micro_ffts,
-                            r2,
-                            i2,
-                        );
-                        F::Vec::store_complex::<IS_FORWARD>(
-                            simd,
-                            output,
-                            output_offset + 3 * num_micro_ffts,
-                            r3,
-                            i3,
-                        );
+                        let (Some([r0, r1, r2, r3]), Some([i0, i1, i2, i3])) = (
+                            strided_parts::<4, _>(br, padded, 4),
+                            strided_parts::<4, _>(bi, padded, 4),
+                        ) else {
+                            return;
+                        };
+                        let ld = |c: &[F]| F::Vec::load_slice(simd, c);
+                        let (a0, a1, a2, a3) =
+                            F::Vec::transpose_4x4(simd, ld(r0), ld(r1), ld(r2), ld(r3));
+                        let (b0, b1, b2, b3) =
+                            F::Vec::transpose_4x4(simd, ld(i0), ld(i1), ld(i2), ld(i3));
+                        for (j, (r, i)) in [(a0, b0), (a1, b1), (a2, b2), (a3, b3)]
+                            .into_iter()
+                            .enumerate()
+                        {
+                            let Some(mut dst) = out_blk.sub_mut(j * n + at, 4) else {
+                                return;
+                            };
+                            F::Vec::store_complex::<IS_FORWARD>(simd, &mut dst, 0, r, i);
+                        }
                     } else {
                         // lanes == 2 (f64)
-                        let rr0 = F::Vec::load(simd, transpose_tile_r, tile_offset);
-                        let rr1 = F::Vec::load(
-                            simd,
-                            transpose_tile_r,
-                            tile_offset + micro_fft_size_padded,
-                        );
-                        let r0 = rr0.interleave_low(rr1);
-                        let r1 = rr0.interleave_high(rr1);
-
-                        let ii0 = F::Vec::load(simd, transpose_tile_i, tile_offset);
-                        let ii1 = F::Vec::load(
-                            simd,
-                            transpose_tile_i,
-                            tile_offset + micro_fft_size_padded,
-                        );
-                        let i0 = ii0.interleave_low(ii1);
-                        let i1 = ii0.interleave_high(ii1);
-
-                        F::Vec::store_complex::<IS_FORWARD>(simd, output, output_offset, r0, i0);
-                        F::Vec::store_complex::<IS_FORWARD>(
-                            simd,
-                            output,
-                            output_offset + num_micro_ffts,
-                            r1,
-                            i1,
-                        );
+                        let (Some([r0, r1]), Some([i0, i1])) = (
+                            strided_parts::<2, _>(br, padded, 2),
+                            strided_parts::<2, _>(bi, padded, 2),
+                        ) else {
+                            return;
+                        };
+                        let ld = |c: &[F]| F::Vec::load_slice(simd, c);
+                        let (rr0, rr1, ii0, ii1) = (ld(r0), ld(r1), ld(i0), ld(i1));
+                        let pairs = [
+                            (rr0.interleave_low(rr1), ii0.interleave_low(ii1)),
+                            (rr0.interleave_high(rr1), ii0.interleave_high(ii1)),
+                        ];
+                        for (j, (r, i)) in pairs.into_iter().enumerate() {
+                            let Some(mut dst) = out_blk.sub_mut(j * n + at, 2) else {
+                                return;
+                            };
+                            F::Vec::store_complex::<IS_FORWARD>(simd, &mut dst, 0, r, i);
+                        }
                     }
-
-                    tile_row += lanes;
                 }
-                tile_col += lanes;
             }
         },
     )
@@ -266,25 +233,23 @@ fn execute_hybrid_cfft<const IS_FORWARD: bool, S: Simd, F: FloatSimd<S>>(
                     (tile_row_begin + K_HYBRID_TRANSPOSE_TILE_ROWS).min(state.num_micro_ffts);
                 let num_tile_rows = tile_row_end - tile_row_begin;
 
-                for tile_row in 0..num_tile_rows {
-                    let output_row = tile_row_begin + tile_row;
-                    let macro_leaf_index = state.radix4_digit_reversal[output_row];
-                    let leaf_start = 2 * macro_leaf_index * micro_fft_size;
-                    let leaf_end = leaf_start + 2 * micro_fft_size;
-
-                    let row_start = tile_row * micro_fft_size_padded;
-                    let row_end = row_start + micro_fft_size;
-
+                // One micro-FFT per tile row; total slicing keeps this row loop panic-free (#63).
+                let leaves = seg(&state.radix4_digit_reversal, tile_row_begin, num_tile_rows);
+                let rows = transpose_tile_r
+                    .chunks_exact_mut(micro_fft_size_padded.max(1))
+                    .zip(transpose_tile_i.chunks_exact_mut(micro_fft_size_padded.max(1)));
+                for (&macro_leaf_index, (row_r, row_i)) in leaves.iter().zip(rows) {
+                    let leaf = 2 * macro_leaf_index * micro_fft_size;
                     execute_stockham_micro::<S, F>(
                         simd,
                         state.micro_order,
                         &state.micro_stages,
                         &state.micro_w,
                         &state.micro_w_strides,
-                        &mut macro_ws[leaf_start..leaf_end],
+                        seg_mut(macro_ws, leaf, 2 * micro_fft_size),
                         micro_ws,
-                        &mut transpose_tile_r[row_start..row_end],
-                        &mut transpose_tile_i[row_start..row_end],
+                        seg_mut(row_r, 0, micro_fft_size),
+                        seg_mut(row_i, 0, micro_fft_size),
                     );
                 }
 

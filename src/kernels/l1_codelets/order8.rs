@@ -3,6 +3,7 @@
 
 use fearless_simd::Simd;
 
+use crate::kernels::layout::FixedIn;
 use crate::plan::CfftState;
 use crate::simd::{ComplexSlot, SimdVec, SlotVec};
 use crate::types::{ComplexIn, ComplexOut, Float};
@@ -344,13 +345,17 @@ fn execute_cfft_order_8_256_generic<const IS_FORWARD: bool, S: Simd, F: Float, V
     simd.vectorize(
         #[inline(always)]
         || {
+            // Fixed 256-bin view (#63): the out-of-line pass-1 row loads are statically in range.
+            let Some(fin) = FixedIn::<F, 256>::new(input) else {
+                return;
+            };
             for col_block in 0..2usize {
                 let c0 = col_block * 8;
                 order8_lane8_pass1_block::<S, F, V, _>(
                     simd,
                     c0,
                     #[inline(always)]
-                    |r| V::load_complex::<IS_FORWARD>(simd, input, r * 16 + c0),
+                    |r| fin.load::<IS_FORWARD, S, V>(simd, r * 16 + c0),
                     mid_r,
                     mid_i,
                     scr_r,
