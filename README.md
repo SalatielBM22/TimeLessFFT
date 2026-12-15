@@ -40,9 +40,9 @@ All CI runners and physical hosts run the **same unified v2 single-process FFI h
 <!-- BENCH_SYNC:START -->
 | Target (Hardware) | Peak `RFFT f32` | `CFFT f32` (C++ / PFFFT / RustFFT / PhastFT) | `CFFT f64` (C++ / PFFFT / RustFFT / PhastFT) | `RFFT f32` (C++ / PFFFT / realfft / PhastFT) | `RFFT f64` (C++ / PFFFT / realfft / PhastFT) |
 | :--- | ---: | :---: | :---: | :---: | :---: |
-| **CI `x86_64-sse42`** (EPYC 7763, runtime AVX2) | **49.53 GFLOPS** | `0.94×` / **`1.02×`** / `0.96×` / **`1.32×`** | **`1.00×`** / `0.79×` / **`1.01×`** / **`1.46×`** | **`1.09×`** / `0.98×` / **`1.56×`** / **`1.71×`** | **`1.16×`** / `0.73×` / **`1.26×`** / **`1.73×`** |
-| **CI `x86_64-avx2-fma-256bit`** (EPYC 9V45) | **99.97 GFLOPS** | **`1.09×`** / **`1.17×`** / `0.85×` / **`1.42×`** | **`1.23×`** / `0.87×` / `0.95×` / **`1.39×`** | **`1.23×`** / **`1.13×`** / **`1.72×`** / **`1.73×`** | **`1.59×`** / `0.93×` / **`1.66×`** / **`1.96×`** |
-| **CI `aarch64-neon-128bit`** (Neoverse-N2) | **27.20 GFLOPS** | `0.90×` / `0.93×` / **`1.42×`** / **`1.38×`** | **`1.04×`** / **`1.00×`** / **`1.52×`** / **`1.60×`** | **`1.14×`** / `0.91×` / **`2.06×`** / **`1.67×`** | **`1.18×`** / `0.86×` / **`1.76×`** / **`1.71×`** |
+| **CI `x86_64-sse42`** (EPYC 9V74, runtime AVX2) | **50.95 GFLOPS** | **`1.06×`** / **`1.16×`** / **`1.09×`** / **`1.52×`** | **`1.08×`** / `0.84×` / **`1.07×`** / **`1.48×`** | **`1.05×`** / `0.96×` / **`1.55×`** / **`1.60×`** | **`1.32×`** / `0.84×` / **`1.55×`** / **`1.84×`** |
+| **CI `x86_64-avx2-fma-256bit`** (Xeon 6973P-C) | **68.35 GFLOPS** | `0.90×` / `0.94×` / `0.77×` / **`1.38×`** | `0.99×` / `0.69×` / `0.80×` / **`1.23×`** | **`1.06×`** / **`1.00×`** / **`1.35×`** / **`1.72×`** | **`1.45×`** / `0.85×` / **`1.37×`** / **`1.79×`** |
+| **CI `aarch64-neon-128bit`** (Neoverse-N2) | **27.38 GFLOPS** | `0.93×` / `0.96×` / **`1.45×`** / **`1.39×`** | **`1.04×`** / `0.99×` / **`1.51×`** / **`1.56×`** | **`1.17×`** / `0.93×` / **`2.11×`** / **`1.71×`** | **`1.23×`** / `0.90×` / **`1.83×`** / **`1.76×`** |
 | **Host `ryzen-2300u-zen1-avx2`** (Zen 1, core 2) | **27.58 GFLOPS** | `0.81×` / `0.84×` / **`1.10×`** / **`1.36×`** | `0.84×` / `0.93×` / **`1.07×`** / **`1.41×`** | `0.90×` / `0.85×` / **`1.51×`** / **`1.67×`** | **`1.01×`** / `0.93×` / **`1.39×`** / **`1.77×`** |
 | **Host `cortex-a78-neon-128bit`** (Dimensity 7030, `cpu7`) | **19.72 GFLOPS** | `0.94×` / `0.89×` / **`1.35×`** / **`1.32×`** | **`1.02×`** / `0.91×` / **`1.37×`** / **`1.44×`** | **`1.08×`** / `0.94×` / **`2.02×`** / **`1.61×`** | **`1.10×`** / `0.83×` / **`1.66×`** / **`1.58×`** |
 <!-- BENCH_SYNC:END -->
@@ -56,7 +56,7 @@ Full `forward_unordered` + `zconvolve_accumulate` + `backward_unordered` pipelin
 | **`f32`** | **`1.119×`** (`+11.9%`) | **`1.079×`** (`1.08×`) | `1.229×` (`N = 512`) / `1.459×` on Cortex-A78 NEON |
 | **`f64`** | **`1.148×`** (`+14.8%`) | **`1.104×`** (`1.10×`, 9/9 wins) | `1.242×` (`N = 512`) / `1.159×` on Cortex-A78 NEON |
 
-![Throughput — x86_64-sse42 (AMD EPYC 7763 64-Core Processor, +sse4.2 binary with runtime AVX2)](https://raw.githubusercontent.com/SalatielBM22/TimeLessFFT/main/docs/benchmarks/ci/x86_64-sse42/throughput_x86_64-sse42.png)
+![Throughput — x86_64-sse42 (AMD EPYC 9V74 80-Core Processor, +sse4.2 binary with runtime AVX2)](https://raw.githubusercontent.com/SalatielBM22/TimeLessFFT/main/docs/benchmarks/ci/x86_64-sse42/throughput_x86_64-sse42.png)
 
 **Deep-Dive Documentation:**
 - [`docs/ARCHITECTURE_AND_LIMITATIONS.md`](https://github.com/SalatielBM22/TimeLessFFT/blob/main/docs/ARCHITECTURE_AND_LIMITATIONS.md) — Modular `src/` layout, execution tiers, microarch planner & `Wisdom`, exact dyadic scaling, `UnorderedSpectrum` bridge, metrology, and known limitations.
