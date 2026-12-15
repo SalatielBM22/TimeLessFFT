@@ -3,9 +3,32 @@ name: Benchmarks (Multi-ISA Comparative)
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "*.md"
+      - "docs/**"
+      - "CLA.md"
+      - "CONTRIBUTING.md"
+      - "LICENSE"
+      - "NOTICE"
+      - "signatures/**"
   pull_request:
     branches: [main]
+    paths-ignore:
+      - "*.md"
+      - "docs/**"
+      - "CLA.md"
+      - "CONTRIBUTING.md"
+      - "LICENSE"
+      - "NOTICE"
+      - "signatures/**"
   workflow_dispatch:
+
+concurrency:
+  group: bench-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -153,3 +176,70 @@ jobs:
         with:
           name: bench-${{ matrix.label }}
           path: bench_artifacts/${{ matrix.label }}/
+
+  publish-benchmarks:
+    name: Auto-Commit CI CSVs, Charts & Synced Docs
+    needs: benchmark
+    if: >-
+      always() &&
+      needs.benchmark.result == 'success' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 1
+
+      - name: Download Multi-ISA benchmark artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: bench-*
+          path: downloaded_bench
+
+      - name: Sync docs/benchmarks/ci/*, README.md & commit to main
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          git reset --hard origin/main
+
+          for target in x86_64-sse42 x86_64-avx2-fma-256bit aarch64-neon-128bit; do
+            src_dir="downloaded_bench/bench-${target}"
+            dst_dir="docs/benchmarks/ci/${target}"
+            mkdir -p "$dst_dir"
+            cp -f "$src_dir/bench_${target}.csv" "$dst_dir/"
+            cp -f "$src_dir/manifest.json" "$dst_dir/"
+            cp -f "$src_dir/summary.md" "$dst_dir/"
+            cp -f "$src_dir/throughput_${target}.png" "$dst_dir/"
+            cp -f "$src_dir/speedup_${target}.png" "$dst_dir/"
+          done
+
+          python3 scripts/sync_bench_docs.py
+          python3 scripts/sync_bench_docs.py --check
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/benchmarks/ci docs/benchmarks/README.md README.md
+
+          if git diff --cached --quiet; then
+            echo "No benchmark artifact changes to commit."
+            exit 0
+          fi
+
+          git commit -m "docs(benchmarks): auto-sync Multi-ISA CI CSVs, charts & summaries (run ${GITHUB_RUN_ID}) [skip ci]"
+          for attempt in 1 2 3; do
+            if git push origin HEAD:main; then
+              exit 0
+            fi
+            echo "Push attempt ${attempt} conflicted; rebasing onto origin/main..."
+            git pull --rebase origin main
+            python3 scripts/sync_bench_docs.py
+            python3 scripts/sync_bench_docs.py --check
+            git add docs/benchmarks/ci docs/benchmarks/README.md README.md
+            git commit --amend --no-edit || true
+          done
+          exit 1
